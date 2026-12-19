@@ -482,7 +482,7 @@ async function resolveImageAdmission(ctx: Context, exec: ToolExecution): Promise
   }
   let info: Awaited<ReturnType<typeof llm.resolveModelInfo>>
   try {
-    info = await llm.resolveModelInfo(provider, model, exec.signal)
+    info = await llm.resolveModelInfo(provider, model, exec.signal, exec.agent?.id)
   } catch {
     throw new Error('the current model route could not be verified')
   }

@@ -104,7 +104,7 @@ export class AcpSession {
     private readonly notify: (notification: SessionNotification) => Promise<void>,
   ) {
     this.agent = handle.agent
-    this.modelControl = new AcpModelControl(ctx.llm, handle.agent.model)
+    this.modelControl = new AcpModelControl(ctx.llm, handle.agent.model, handle.agent.id)
     this.disposeAgent = () => handle.dispose()
   }
 
@@ -263,6 +263,7 @@ export class AcpSession {
           promptSelection,
           params.prompt,
           imageEnabled,
+          this.agent.id,
           admissionController.signal,
         )
         admissionController.signal.throwIfAborted()

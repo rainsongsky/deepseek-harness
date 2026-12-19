@@ -29,7 +29,9 @@ import {
 import { resolveDesktopPaths } from './paths.ts'
 import { DesktopProjectManager } from './project-manager.ts'
 import { DesktopHostFatalError, DesktopHostProcess, DesktopHostUncleanExitError } from './host-process.ts'
-import { DesktopPlatformView, PLATFORM_IPC, platformBounds } from './platform-view.ts'
+import {
+  DesktopUouoWorkWindows, parseUouoModeLink, UouoAuthorizationPageLoadError, type UouoModeAction,
+} from './uouowork-window.ts'
 import { installDesktopFileDrag } from './file-drag.ts'
 import { installDesktopDirectoryPicker } from './directory-picker.ts'
 import { installMicrophonePermissions } from './microphone-permissions.ts'
@@ -59,6 +61,8 @@ import { desktopErrorState } from './startup-error.ts'
 import { readDesktopLoginShellEnvironment, resolveDesktopLoginShellConfig } from './login-shell-environment.ts'
 import { DesktopMandatoryUpdatePolicy, resolveDesktopPolicyConfig, type DesktopPolicyState } from './mandatory-update-policy.ts'
 import { desktopClientMetadata, desktopClientVersion } from './client-metadata.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { UouoLoginAttemptId, UouoTenantId, UouoWorkPage } from '@deepseek-ai/dsh-uouowork-account/types'
 import { DesktopMandatoryUpdateWindow } from './mandatory-update-window.ts'
 import { DesktopPolicyTestAuth } from './policy-test-auth.ts'
 import { readDesktopSettings } from './settings.ts'
@@ -72,7 +76,18 @@ import { DesktopQuitConfirmation } from './quit-confirmation.ts'
 import { DesktopTray } from './tray.ts'
 import { DesktopBackgroundNotice } from './background-notice.ts'
 
+/** Accept only account menu destinations understood by the Desktop Office window. */
+function isUouoWorkPage(value: unknown): value is UouoWorkPage {
+  return value === 'messages' || value === 'settings' || value === 'profile' || value === 'admin'
+}
+
 let focusPrimaryWindow = (): void => {}
+const pendingDesktopDeepLinks: string[] = []
+let routeDesktopDeepLink = (value: string): void => { pendingDesktopDeepLinks.push(value) }
+app.on('open-url', (event, url) => {
+  event.preventDefault()
+  routeDesktopDeepLink(url)
+})
 let stopForRecovery = async (): Promise<void> => { await stopOperationReports() }
 let shuttingDown = false
 /**
@@ -206,7 +221,7 @@ interface RuntimeResources {
 }
 
 function runtimeResources(): RuntimeResources {
-  const development = !app.isPackaged
+  const development = !app.isPackaged || process.env.DSH_DESKTOP_DEV_APP === '1'
   const node = process.execPath
   const nodeBin = development ? join(app.getAppPath(), 'scripts', 'node-bin') : join(process.resourcesPath, 'runtime', 'bin')
   const pnpm = (development ? process.env.DSH_DESKTOP_PNPM_ENTRY : undefined)
@@ -247,20 +262,6 @@ function chromeFallbackFill(): string {
   return nativeTheme.shouldUseDarkColors ? '#1b1b1c' : '#f9fafb'
 }
 
-/**
- * Add the effective Desktop palette to a Platform authorization URL so the
- * login page opens in the application's theme. `system` resolves through
- * `nativeTheme.shouldUseDarkColors`, which follows the theme source the
- * application preload publishes.
- * @param authorizeUrl - validated Platform authorization URL.
- * @returns the authorization URL carrying `theme=light` or `theme=dark`.
- */
-function platformLoginUrl(authorizeUrl: string): string {
-  const url = new URL(authorizeUrl)
-  url.searchParams.set('theme', nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
-  return url.href
-}
-
 function createWindow(preload: string, show = false, primary = false): BrowserWindow {
   const window = new BrowserWindow({
     width: 1280,
@@ -274,11 +275,10 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
       titleBarOverlay: { height: WINDOWS_TITLEBAR_HEIGHT, color: chromeFallbackFill(),
         symbolColor: nativeTheme.shouldUseDarkColors ? '#f9fafb' : '#0f1115' },
     } : {}),
-    // hiddenInset places traffic lights inside the sidebar; sidebar vibrancy
-    // needs a transparent window background to show through the page.
+    // Keep the native macOS titlebar above the shared app topbar. Sidebar vibrancy
+    // still needs a transparent window background to show through the page.
     ...(process.platform === 'darwin' ? {
-      titleBarStyle: 'hiddenInset' as const,
-      trafficLightPosition: { x: 16, y: 18 },
+      titleBarStyle: 'default' as const,
       vibrancy: 'sidebar' as const,
       // 'active' keeps the vibrancy material stable when the window blurs;
       // 'followWindow' washes the sidebar out behind an unfocused window.
@@ -385,7 +385,7 @@ async function main(): Promise<void> {
   const updateJournal = journalDirectory === undefined ? undefined : new DesktopUpdateJournal(journalDirectory, app.getVersion())
   const resources = runtimeResources()
   const paths = resolveDesktopPaths()
-  const development = !app.isPackaged
+  const development = !app.isPackaged || process.env.DSH_DESKTOP_DEV_APP === '1'
   const primaryRuntime = development
     ? developmentPrimaryRuntime()
     : join(process.resourcesPath, 'runtime', 'primary-runtime')
@@ -402,7 +402,11 @@ async function main(): Promise<void> {
     return result.environment
   })
   let hostEnvironment: NodeJS.ProcessEnv = process.env
-  const prepareHostEnvironment = async (): Promise<void> => { hostEnvironment = await loginShell }
+  const prepareHostEnvironment = async (): Promise<void> => {
+    const environment = await loginShell
+    const extraCaCerts = process.env.DSH_DESKTOP_NODE_EXTRA_CA_CERTS ?? process.env.NODE_EXTRA_CA_CERTS
+    hostEnvironment = extraCaCerts === undefined ? environment : { ...environment, NODE_EXTRA_CA_CERTS: extraCaCerts }
+  }
   let quitting = false
   let startup: Promise<void> | undefined
   let workspaceRecovery: Promise<void> | undefined
@@ -493,18 +497,22 @@ async function main(): Promise<void> {
   let injections: readonly unknown[] = []
   let welcomeBackend: DesktopWelcomeBackend | undefined
   let reportedLaunch = false
-  let analyticsEnabled = false
+  const readAnalyticsPolicy = async (): Promise<boolean> => {
+    try { return await welcomeBackend?.analyticsEnabled() ?? false }
+    catch (_policyUnavailable) { return false }
+  }
   const track = async <K extends keyof ProductEventMap>(eventName: K, attributes: ProductEventMap[K]): Promise<void> => {
     const event = { eventName, attributes, timestamp: Date.now() } as ProductEvent
     try {
-      if (analyticsEnabled) await welcomeBackend?.report(event)
+      if (await readAnalyticsPolicy()) await welcomeBackend?.report(event)
     } catch (_error) { /* Analytics cannot interrupt native actions. */ }
   }
   let stopAccount: (() => void) | undefined
-  let openedAttempt: string | undefined
-  let returnedAttempt: string | undefined
+  const uouoLoginUrls = new Map<UouoLoginAttemptId, string>()
+  let returnedAttempt: UouoLoginAttemptId | undefined
   let pendingWelcomeNotice: WelcomeNotice | undefined
   let previousAccountStatus: string | undefined
+  let toggleUouoOffice = async (): Promise<void> => {}
   const assertProductSender = (event: IpcMainInvokeEvent): BrowserWindow => {
     assertDesktopSender(event, ['app'])
     if (mainWindow === undefined || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
@@ -528,15 +536,16 @@ async function main(): Promise<void> {
     navigation = next
     return next.promise
   }
-  const platformView = new DesktopPlatformView(join(app.getAppPath(), 'lib', 'preload-platform-account.cjs'),
-    () => locale.id === 'zh-CN' ? 'zh_CN' : 'en_US', process.platform === 'win32' ? 'win32' : 'darwin',
-    owner => isMandatory() || updateOverlays.input(owner).blocked)
+  let handleUouoModeAction: (action: UouoModeAction) => Promise<void> = async () => {}
+  const uouoWindows = new DesktopUouoWorkWindows((action) => {
+    void handleUouoModeAction(action).catch((error: unknown) => { console.error('desktop Uouo mode action failed', error) })
+  })
   const backend = new DesktopBackendController((onFailure) => {
     const hostInspectPort = developmentHostInspectPort(development)
     const host = new DesktopHostProcess(resources.node, resources.dsh, activeProject,
       hostInspectPort, { ...hostEnvironment, DSH_CLIENT_VERSION: desktopClientVersion() }, onFailure,
       primaryRuntime,
-      resources, (next) => { platformView.setSession(next) }, (record) => {
+      resources, undefined, (record) => {
         operationJournal ??= new OperationJournal(join(app.getPath('userData'), 'plugin-operations'), {
           segmentBytes: 256 * 1024, recordBytes: 4096, queuedBytes: 64 * 1024,
         })
@@ -553,55 +562,31 @@ async function main(): Promise<void> {
         if (ready.injections === undefined) throw new Error('Desktop Host did not provide boot injections')
         injections = ready.injections
         welcomeBackend = connectDesktopWelcome(ready.url, cookie)
-        analyticsEnabled = await welcomeBackend.analyticsEnabled().catch(() => false)
         if (!reportedLaunch) { reportedLaunch = true; void track('desktop_app_launch', {}) }
         stopAccount?.()
         const accountBackend = welcomeBackend.account
         stopAccount = accountBackend.watch((state) => {
           if (quitting) return
           if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) welcomeWindow.webContents.send(WELCOME_IPC.state, state)
-          const attempt = state.attempt
-          if (attempt?.phase === 'waiting-browser' && attempt.authorizeUrl !== undefined && openedAttempt !== attempt.id) {
-            openedAttempt = attempt.id
-            void shell.openExternal(platformLoginUrl(attempt.authorizeUrl)).catch(() => undefined)
+          if (state.status === 'signed-in') {
+            uouoWindows.closeAuthorization()
+            if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) void enterWorkspace({ activate: false }).catch(() => undefined)
           }
-          if ((attempt?.phase === 'failed' || attempt?.phase === 'expired') && returnedAttempt !== attempt.id) {
+          const attempt = state.attempt
+          if (attempt?.phase === 'failed' && returnedAttempt !== attempt.id) {
             returnedAttempt = attempt.id
+            uouoWindows.closeAuthorization()
             focusPrimaryWindow()
           }
-          if (state.status === 'credential-stored' && attempt?.phase === 'succeeded' && welcomeWindow !== undefined) void enterWorkspace({ activate: false }).catch(() => undefined)
-          if (previousAccountStatus === 'credential-stored' && state.status === 'signed-out') {
-            void readWelcomeState().then(async (value) => {
-              if (needsWelcome(value) && !quitting) {
-                if (enteredWorkspace) {
-                  enteredWorkspace = false
-                  refreshApplicationMenu()
-                }
-                await showWelcome()
-                if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) welcomeWindow.webContents.send(WELCOME_IPC.state, state)
-              }
-              return undefined
-            }).catch(() => undefined)
+          if (previousAccountStatus === 'signed-in' && state.status === 'signed-out') {
+            void completeUnifiedSignOut().catch((error: unknown) => { console.error('desktop Uouo sign-out cleanup failed', error) })
           }
           previousAccountStatus = state.status
         }, () => {
           // The stream reconnects; a transport failure does not change account state.
-        }, () => {
-          void readWelcomeState().then(async (value) => {
-            if (!needsWelcome(value) || quitting) return
-            pendingWelcomeNotice = 'session-expired'
-            if (enteredWorkspace) {
-              enteredWorkspace = false
-              refreshApplicationMenu()
-            }
-            await showWelcome()
-            const state = await accountBackend.state()
-            if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) welcomeWindow.webContents.send(WELCOME_IPC.state, state)
-          }).catch(() => undefined)
-        }, (enabled) => { analyticsEnabled = enabled })
+        })
       },
       stop: async () => {
-        analyticsEnabled = false
         stopAccount?.()
         try { await host.stop(requireCleanStop) }
         catch (error) {
@@ -740,8 +725,6 @@ async function main(): Promise<void> {
         const stillActive = await host.updateTasks('lock')
         if (stillActive && !active) throw new DesktopUpdatePreparationError('tasks-changed', locale.messages.updateTasksChanged)
         mandatoryUI?.preparingRestart(stillActive)
-        // The embedded Platform document holds credentials issued by the Host that is about to stop.
-        await platformView.closeAndWait()
         await disposeFileDrag().catch((error: unknown) => { console.error(error) })
         requireCleanStop = true
         updateStopFailure = undefined
@@ -865,24 +848,48 @@ async function main(): Promise<void> {
   const assertMainApplication = (event: IpcMainInvokeEvent): BrowserWindow => {
     const owner = mainWindow
     if (owner === undefined || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame
-      || !event.senderFrame.url.startsWith('dsh-app://app/')) throw new Error('Rejected Platform command')
+      || !event.senderFrame.url.startsWith('dsh-app://app/')) throw new Error('Rejected Desktop command')
     return owner
   }
   installFileActions(assertMainApplication, () => hostUrl)
-  ipcMain.on(PLATFORM_IPC.bootstrap, (event) => {
-    try { event.returnValue = platformView.bootstrap(event) }
-    catch { event.returnValue = null }
+  ipcMain.handle(DESKTOP_IPC.uouoworkOfficeOpen, (event) => {
+    assertProductSender(event)
+    return openOfficeMode()
   })
-  ipcMain.handle(PLATFORM_IPC.open, (event, page: unknown, bounds: unknown) => {
-    const owner = assertMainApplication(event)
-    if (page !== 'usage' && page !== 'top-up') throw new Error('Invalid Platform page')
-    return platformView.open(owner, page, platformBounds(bounds))
+  ipcMain.handle(DESKTOP_IPC.uouoworkOfficePageOpen, (event, page: unknown) => {
+    assertProductSender(event)
+    if (!isUouoWorkPage(page)) throw new Error('desktop Uouo page: invalid destination')
+    return openOfficeMode(page)
   })
-  ipcMain.handle(PLATFORM_IPC.bounds, (event, bounds: unknown) => {
-    assertMainApplication(event)
-    platformView.setBounds(platformBounds(bounds))
+  ipcMain.handle(DESKTOP_IPC.uouoworkAuthorizationOpen, async (event, authorizeUrl: unknown, redirectUri: unknown) => {
+    assertProductSender(event)
+    if (typeof authorizeUrl !== 'string' || typeof redirectUri !== 'string' || welcomeBackend === undefined) {
+      throw new Error('desktop Uouo login: invalid authorization request')
+    }
+    const origin = await welcomeBackend.account.getServiceOrigin()
+    try { await uouoWindows.openAuthorization(authorizeUrl, redirectUri, origin) }
+    catch (error) {
+      if (!(error instanceof UouoAuthorizationPageLoadError)) throw error
+      console.error('desktop Uouo authorization page failed to load', error.code)
+      uouoWindows.closeAuthorization()
+      try { await shell.openExternal(authorizeUrl) }
+      catch (fallbackError) {
+        console.error('desktop Uouo system browser fallback failed',
+          fallbackError instanceof Error ? fallbackError.name : 'non-error rejection')
+        throw fallbackError
+      }
+    }
   })
-  ipcMain.handle(PLATFORM_IPC.close, (event) => { assertMainApplication(event); platformView.close() })
+  ipcMain.handle(DESKTOP_IPC.uouoworkAuthorizationClose, (event) => {
+    assertProductSender(event)
+    uouoWindows.closeAuthorization()
+  })
+  ipcMain.handle(DESKTOP_IPC.uouoworkLogout, async (event) => {
+    assertProductSender(event)
+    if (welcomeBackend === undefined) throw new Error('desktop Uouo account is unavailable')
+    await welcomeBackend.account.logout()
+    await completeUnifiedSignOut()
+  })
   // Only the main window may synchronize its palette with the native material.
   ipcMain.on(DESKTOP_IPC.nativeThemeSet, (event, source: unknown) => {
     if (mainWindow === undefined || event.sender !== mainWindow.webContents
@@ -907,7 +914,6 @@ async function main(): Promise<void> {
     writeDesktopLocaleCache(app.getPath('userData'), current.id)
     if (current.id === locale.id) return
     locale = current
-    platformView.notifyLocaleChanged()
     windowsLanguage = locale.id
     refreshApplicationMenu()
   })
@@ -1216,6 +1222,8 @@ async function main(): Promise<void> {
     { type: 'separator' },
     shortcuts.settingsMenuItem(currentDesktopLocale().messages.settingsMenu,
       enteredWorkspace && !isMandatory(), () => { focusPrimaryWindow() }),
+    { label: currentDesktopLocale().messages.switchModeMenu,
+      click: () => { void toggleUouoOffice().catch((error: unknown) => { console.error(error) }) } },
     { type: 'separator' },
     { label: currentDesktopLocale().messages.checkUpdatesMenu, click: () => { void openUpdatePrompt(true) } },
     ...process.platform === 'darwin' || process.platform === 'win32'
@@ -1413,7 +1421,7 @@ async function main(): Promise<void> {
     openingWelcome ??= (async () => {
       welcomeWindow = await openWelcomeWindow(locale, {
         analytics: track,
-        analyticsEnabled: () => Promise.resolve(analyticsEnabled),
+        analyticsEnabled: readAnalyticsPolicy,
         takeNotice: () => {
           const notice = pendingWelcomeNotice
           pendingWelcomeNotice = undefined
@@ -1421,32 +1429,65 @@ async function main(): Promise<void> {
         },
         startSignIn: async () => {
           if (welcomeBackend === undefined) throw new Error('desktop welcome: backend unavailable')
-          return welcomeBackend.account.start(desktopClientMetadata(locale.id))
+          const account = welcomeBackend.account
+          const request = await account.startLogin()
+          uouoLoginUrls.set(request.attemptId, request.authorizeUrl)
+          try {
+            const origin = new URL(request.authorizeUrl).origin
+            await uouoWindows.openAuthorization(request.authorizeUrl, request.redirectUri, origin)
+          } catch (error) {
+            if (error instanceof UouoAuthorizationPageLoadError) {
+              console.error('desktop Uouo authorization page failed to load', error.code)
+              uouoWindows.closeAuthorization()
+              try { await shell.openExternal(request.authorizeUrl) }
+              catch (fallbackError) {
+                console.error('desktop Uouo system browser fallback failed',
+                  fallbackError instanceof Error ? fallbackError.name : 'non-error rejection')
+                focusPrimaryWindow()
+              }
+              return account.getSnapshot()
+            }
+            await account.cancelLogin(request.attemptId).catch(() => undefined)
+            uouoLoginUrls.delete(request.attemptId)
+            throw error
+          }
+          return account.getSnapshot()
         },
         cancelSignIn: async (id) => {
           if (welcomeBackend === undefined) throw new Error('desktop welcome: backend unavailable')
-          return welcomeBackend.account.cancel(id)
+          const state = await welcomeBackend.account.cancelLogin(id)
+          uouoLoginUrls.delete(id)
+          uouoWindows.closeAuthorization()
+          return state
         },
         copySignInLink: async (id) => {
-          const state = await welcomeBackend?.account.state()
-          if (state?.attempt?.id !== id || state.attempt.phase !== 'waiting-browser' || state.attempt.authorizeUrl === undefined) {
+          const state = await welcomeBackend?.account.getSnapshot()
+          const authorizeUrl = uouoLoginUrls.get(id)
+          if (state?.attempt?.id !== id || state.attempt.phase !== 'waiting' || authorizeUrl === undefined) {
             throw new Error('desktop welcome: login link is unavailable')
           }
-          await clipboard.writeText(platformLoginUrl(state.attempt.authorizeUrl))
+          const url = new URL(authorizeUrl)
+          url.searchParams.set('theme', nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
+          await clipboard.writeText(url.href)
         },
         saveApiKey: async (apiKey) => {
           if (backend.host === undefined || welcomeBackend === undefined) return { ok: false }
           const saved = await welcomeBackend.save(apiKey)
-          if (!saved.ok) return saved
-          await enterWorkspace()
-          return { ok: true }
+          return saved
         },
-        skip: enterWorkspace,
+        skip: async () => {
+          if (welcomeBackend === undefined || (await welcomeBackend.account.getSnapshot()).status !== 'signed-in') return
+          await enterWorkspace()
+        },
       })
       const window = welcomeWindow
       window.once('closed', () => {
-        void welcomeBackend?.account.state().then((state) => {
-          if (state.attempt !== null && !enteredWorkspace) return welcomeBackend?.account.cancel(state.attempt.id)
+        void welcomeBackend?.account.getSnapshot().then((state) => {
+          if (state.attempt !== null && !enteredWorkspace) {
+            uouoWindows.closeAuthorization()
+            uouoLoginUrls.delete(state.attempt.id)
+            return welcomeBackend?.account.cancelLogin(state.attempt.id)
+          }
           return undefined
         }).catch(() => undefined)
       })
@@ -1462,6 +1503,53 @@ async function main(): Promise<void> {
       else mainWindow?.hide()
     })().finally(() => { openingWelcome = undefined })
     return openingWelcome
+  }
+  let signOutCleanup: Promise<void> | undefined
+  const completeUnifiedSignOut = (): Promise<void> => {
+    signOutCleanup ??= (async () => {
+      enteredWorkspace = false
+      uouoWindows.closeAuthorization()
+      uouoWindows.closeOffice(false)
+      if (welcomeBackend !== undefined) {
+        const origin = await welcomeBackend.account.getServiceOrigin()
+        await uouoWindows.clearAccountStorage(origin)
+      }
+      uouoLoginUrls.clear()
+      refreshApplicationMenu()
+      if (!quitting) await showWelcome()
+    })().finally(() => { signOutCleanup = undefined })
+    return signOutCleanup
+  }
+  const openOfficeMode = async (page: UouoWorkPage = 'messages'): Promise<void> => {
+    if (welcomeBackend === undefined) {
+      await showWelcome()
+      return
+    }
+    const account = await welcomeBackend.account.getSnapshot()
+    if (account.status !== 'signed-in') { await showWelcome(); return }
+    const owner = mainWindow ?? createMainWindow()
+    await uouoWindows.openOffice(owner, await welcomeBackend.account.getServiceOrigin(), account.activeTenantId, page)
+  }
+  toggleUouoOffice = async () => {
+    if (uouoWindows.isOfficeOpen()) uouoWindows.closeOffice(true)
+    else await openOfficeMode()
+  }
+  handleUouoModeAction = async (action) => {
+    if (action.mode === 'agent') {
+      if (welcomeBackend === undefined || (await welcomeBackend.account.getSnapshot()).status !== 'signed-in') {
+        await showWelcome()
+        return
+      }
+      uouoWindows.closeOffice(true)
+      return
+    }
+    if (welcomeBackend === undefined) throw new Error('desktop Uouo account is unavailable')
+    if (action.mode === 'tenant') {
+      await welcomeBackend.account.switchTenant(brandString<UouoTenantId>(action.tenantId))
+      return
+    }
+    await welcomeBackend.account.logout()
+    await completeUnifiedSignOut()
   }
   const openInitialWindow = async (): Promise<void> => {
     if (quitting || recovery.active) return
@@ -1483,6 +1571,7 @@ async function main(): Promise<void> {
   focusPrimaryWindow = () => {
     if (quitting) return
     if (isMandatory()) { mandatoryUI?.focus(); return }
+    if (uouoWindows.focusOffice()) return
     const window = welcomeWindow ?? mainWindow
     if (window === undefined || window.isDestroyed()) {
       try { createMainWindow() } catch (error) { reportFatal(error, 'main'); return }
@@ -1497,10 +1586,15 @@ async function main(): Promise<void> {
   }
 
   if (app.isPackaged || process.env.DSH_DESKTOP_DEV_APP === '1') app.setAsDefaultProtocolClient('dsh')
-  app.on('open-url', (event, url) => {
-    event.preventDefault()
-    if (url === 'dsh://open' || url === 'dsh://open/') focusPrimaryWindow()
-  })
+  const dispatchDeepLink = (value: string): void => {
+    const action = parseUouoModeLink(value)
+    if (action !== undefined) {
+      void handleUouoModeAction(action).catch((error: unknown) => { console.error('desktop Uouo mode action failed', error) })
+      return
+    }
+    if (value === 'dsh://open' || value === 'dsh://open/') focusPrimaryWindow()
+  }
+  routeDesktopDeepLink = dispatchDeepLink
 
   app.on('activate', (_event, hasVisibleWindows) => {
     if (!hasVisibleWindows) focusPrimaryWindow()
@@ -1509,6 +1603,10 @@ async function main(): Promise<void> {
     if (process.platform !== 'darwin') app.quit()
   })
   if (process.platform !== 'win32') powerMonitor.on('shutdown', () => { sessionEnding = true })
+  const disposeUouoWindows = (): Promise<void> => {
+    uouoWindows.dispose()
+    return Promise.resolve()
+  }
   const finishQuit = (): void => {
     quitting = true
     shuttingDown = true
@@ -1527,7 +1625,7 @@ async function main(): Promise<void> {
         await operationJournal?.drain(500)
         throw error
       }),
-      platformView.dispose(),
+      disposeUouoWindows(),
       disposeFileDrag(),
     ].map(cleanup => cleanup.catch((error: unknown) => { console.error(error) })))
       .then(() => { app.quit() })
@@ -1541,8 +1639,7 @@ async function main(): Promise<void> {
       tray?.dispose()
       updateDialog.dispose()
       mandatoryUI?.dispose()
-      // Installation preparation already awaited Platform storage cleanup.
-      void platformView.dispose().catch((error: unknown) => { console.error(error) })
+      uouoWindows.dispose()
       return
     }
     if (quitting) return
@@ -1579,6 +1676,8 @@ async function main(): Promise<void> {
       if (state.error !== 'authentication-required') policyAuthenticationQueued = false
       if (state.blocking) {
         for (const controller of ordinaryDialogs) controller.abort()
+        uouoWindows.closeAuthorization()
+        uouoWindows.closeOffice(false)
         if (!wasBlocking) updateDialog.cancel()
       }
       mandatoryUI?.sync()
@@ -1606,6 +1705,11 @@ async function main(): Promise<void> {
   }
   automaticCheck()
   await reconcileBackend().catch(() => undefined)
+  const initialDeepLinks = new Set([
+    ...pendingDesktopDeepLinks.splice(0),
+    ...process.argv.filter(argument => argument.startsWith('dsh://')),
+  ])
+  for (const deepLink of initialDeepLinks) dispatchDeepLink(deepLink)
   // Window lifecycle callbacks run while backend startup is pending.
   if (isQuitting()) return
   const window = currentMainWindow()
@@ -1615,7 +1719,11 @@ async function main(): Promise<void> {
   publishUpdate(updateState)
 }
 
-const ownsDesktopInstance = claimDesktopSingleInstance(app, () => { focusPrimaryWindow() })
+const ownsDesktopInstance = claimDesktopSingleInstance(app, (commandLine) => {
+  const deepLink = commandLine.find(argument => argument.startsWith('dsh://'))
+  if (deepLink === undefined) focusPrimaryWindow()
+  else routeDesktopDeepLink(deepLink)
+})
 
 if (ownsDesktopInstance) void app.whenReady().then(main).catch(async (error: unknown) => {
   const message = error instanceof Error ? error.message : String(error)

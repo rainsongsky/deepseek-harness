@@ -261,7 +261,7 @@ export async function executeSessionTitleLlm(
   }, callDeadline.signal, (controls, model) => {
     const effort = prepared.selectReasoningEffort(model)
     return { ...controls, ...effort === undefined ? {} : { reasoningEffort: effort } }
-  })
+  }, request.session.id)
   const options: GenerateOptions = deepFreeze({
     ...call.config,
     messages,

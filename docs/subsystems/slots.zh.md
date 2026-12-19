@@ -20,6 +20,8 @@ root 作用域的 list `sidebar.panellist.actions`、`conversation.session.heade
 
 ## 声明与生命周期
 
+`ui-layout` 声明位于三列上方、root 作用域的单一 `shell.topbar` 行。`ui-sidebar` 占用该行，并声明 `shell.topbar.leading`、`shell.topbar.actions` 与 `shell.topbar.account`，分别用于租户/模式控件、快捷操作和账号控件。侧栏品牌外壳还声明 root 作用域 single slot `sidebar.brand.trailing`，供品牌操作之后的独立控件使用；它只在展开态渲染，因此控件位于新建会话按钮之外。
+
 `SlotMap` 是编译期注册表。包通过声明合并写入 key、cardinality（基数）、scope、owner props、keyed props 与可选的 slot 级 inject face。运行时声明则是拥有该渲染位置的组件在 `children` 中给出的对应条目。
 
 声明一个 child 会同时产生三种效果：令该 child key 生效、授权 parent entry 调用 `renderSlot` 或 `renderSlotChain`，以及记录运行时 dispatch 规格。每个声明只能有一个存活 owner。向未声明 slot 注册，或重复声明其他 entry 已拥有的 child，都会在插件激活时失败。

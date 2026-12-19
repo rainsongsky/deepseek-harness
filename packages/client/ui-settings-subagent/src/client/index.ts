@@ -74,6 +74,10 @@ export function apply(ctx: ClientContext): void {
     'ui-settings-subagent: adapter invalidations',
   )
   ctx.effect(
+    () => ctx.remote.$on('llm/models-updated', () => { models.refreshCatalog() }),
+    'ui-settings-subagent: model catalog invalidations',
+  )
+  ctx.effect(
     () => ctx.remote.$on('settings/document-updated', () => { models.refreshCatalog() }),
     'ui-settings-subagent: settings invalidations',
   )

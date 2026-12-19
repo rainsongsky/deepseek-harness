@@ -941,7 +941,7 @@ describe('web e2e: one-use QR browser login', () => {
       await phonePage.getByRole('button', { name: '账号菜单', exact: true, includeHidden: true }).waitFor({ state: 'attached' })
       expect(phonePage.url()).toBe(secure.url)
       expect((await phone.cookies()).filter(cookie => cookie.name.startsWith('dsh-remote-'))).toEqual([
-        expect.objectContaining({ httpOnly: true, secure: true, sameSite: 'Strict', domain: 'qr-login.test' }),
+        expect.objectContaining({ httpOnly: true, secure: true, sameSite: 'Lax', domain: 'qr-login.test' }),
       ])
       expect((await phone.cookies()).filter(cookie => cookie.name.startsWith('dsh-auth-'))).toEqual([])
       expect(await phonePage.evaluate(async () => (await fetch('./', {
@@ -1455,7 +1455,7 @@ describe('web e2e: one-use QR browser login', () => {
       await phonePage.getByRole('button', { name: '账号菜单', exact: true, includeHidden: true }).waitFor({ state: 'attached' })
       expect(phonePage.url()).toBe(fixture.url)
       expect((await phone.cookies()).filter(cookie => cookie.name.startsWith('dsh-remote-'))).toEqual([
-        expect.objectContaining({ httpOnly: true, secure: false, sameSite: 'Strict', domain: 'qr-login.test' }),
+        expect.objectContaining({ httpOnly: true, secure: false, sameSite: 'Lax', domain: 'qr-login.test' }),
       ])
       expect((await phone.cookies()).filter(cookie => cookie.name.startsWith('dsh-auth-'))).toEqual([])
       expect(await phonePage.evaluate(async () => (await fetch('./', {

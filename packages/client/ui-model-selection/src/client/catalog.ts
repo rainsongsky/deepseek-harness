@@ -1,6 +1,7 @@
-/** One Host-generation model catalog shared by every Session selector. */
+/** One Session-bound model catalog for the Session selector. */
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ModelCatalog, ModelSelection, ModelProviderGroup } from '@deepseek-ai/dsh-api-remotes/client'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 
@@ -11,7 +12,7 @@ export interface ModelCatalogState {
   error: string | null
 }
 
-/** Loads at most one model catalog for the current Host generation. */
+/** Loads at most one model catalog for this Session and Host generation. */
 export class ModelCatalogDirectory {
   /** Current shared catalog value and load lifecycle. */
   readonly store: SnapshotStore<ModelCatalogState> = createSnapshotStore({
@@ -36,13 +37,14 @@ export class ModelCatalogDirectory {
 
   /**
    * @param ctx - the providing plugin's context, whose `remote.session`
-   * namespace carries the Host-generation catalog.
+   * namespace carries the Session-bound catalog.
+   * @param sessionId - the Session whose tenant selects Uouo Work models.
    */
-  constructor(private readonly ctx: ClientContext) {}
+  constructor(private readonly ctx: ClientContext, private readonly sessionId: SessionId) {}
 
   /**
    * Return the current generation's catalog, sharing its one in-flight load.
-   * @returns the loaded global catalog.
+   * @returns the loaded Session-bound catalog.
    */
   load(): Promise<ModelCatalog> {
     const state = this.store.getSnapshot()
@@ -53,7 +55,7 @@ export class ModelCatalogDirectory {
       draft.status = 'loading'
       draft.error = null
     })
-    const operation = this.ctx.remote.session.modelCatalog().then((response) => {
+    const operation = this.ctx.remote.session.modelCatalog({ sessionId: this.sessionId }).then((response) => {
       if (!response.ok) {
         throw new Error(`${response.error.code}: ${response.error.message}`)
       }

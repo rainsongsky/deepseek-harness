@@ -5,7 +5,6 @@ import type { DesktopChannelState, DesktopChannelChangeResult } from '@deepseek-
 import type { DesktopShortcutInput, ShortcutConfigSnapshot, ShortcutSaveResult } from '@deepseek-ai/dsh-client-shortcuts/protocol'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { DESKTOP_IPC, SCHEME, type DshDesktopProductApi, type DesktopUpdatePresentation } from './ipc.ts'
-import { PLATFORM_IPC } from './platform-ipc.ts'
 import { markDocumentPlatform, syncWindowFullscreen } from './preload-platform.ts'
 import { syncNativeTheme } from './preload-theme.ts'
 import { syncWindowsAppearance } from './preload-windows.ts'
@@ -32,6 +31,14 @@ function createProductApi(): DshDesktopProductApi {
       release: (handle) => { void ipcRenderer.invoke(DESKTOP_IPC.fileDragRelease, handle).catch((_error: unknown) => {
         // Main-process shutdown also releases every prepared file.
       }) },
+    },
+    uouowork: {
+      openOffice: () => ipcRenderer.invoke(DESKTOP_IPC.uouoworkOfficeOpen) as Promise<void>,
+      openPage: page => ipcRenderer.invoke(DESKTOP_IPC.uouoworkOfficePageOpen, page) as Promise<void>,
+      openAuthorization: (authorizeUrl: string, redirectUri: string) =>
+        ipcRenderer.invoke(DESKTOP_IPC.uouoworkAuthorizationOpen, authorizeUrl, redirectUri) as Promise<void>,
+      closeAuthorization: () => ipcRenderer.invoke(DESKTOP_IPC.uouoworkAuthorizationClose) as Promise<void>,
+      logout: () => ipcRenderer.invoke(DESKTOP_IPC.uouoworkLogout) as Promise<void>,
     },
     deviceInfo: () => ipcRenderer.invoke(DESKTOP_IPC.deviceInfo) as Promise<string>,
     keyboard: {
@@ -113,11 +120,6 @@ if (location.protocol === `${SCHEME}:` && location.hostname === 'app') {
   contextBridge.exposeInMainWorld('dshDesktopBoot', {
     ready: () => ipcRenderer.invoke(DESKTOP_IPC.boot) as Promise<unknown>,
     failed: (message: string) => ipcRenderer.invoke(DESKTOP_IPC.bootFailed, message) as Promise<void>,
-  })
-  contextBridge.exposeInMainWorld('dshPlatform', {
-    open: (page: 'usage' | 'top-up', bounds: { x: number; y: number; width: number; height: number }) => ipcRenderer.invoke(PLATFORM_IPC.open, page, bounds),
-    setBounds: (bounds: { x: number; y: number; width: number; height: number }) => ipcRenderer.invoke(PLATFORM_IPC.bounds, bounds),
-    close: () => ipcRenderer.invoke(PLATFORM_IPC.close),
   })
 }
 

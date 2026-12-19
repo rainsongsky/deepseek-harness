@@ -16,7 +16,7 @@ Web Host 以当前操作系统用户的权限运行具有工具能力的 Session
 
 Token 插件为每个 Host 根生成一个随机启动令牌，并跨插件重载保留。它通过 `webserver/entry-url` 贡献带签名的入口 URL；WebApp 提供普通基地址，并按自身启动配置负责在每个根应用中打印和打开入口一次。插件通过 `webserver/request` 处理根路径交换：`GET /?token=...` 把进程令牌交换为 cookie，再重定向到干净的 `./`。过时令牌同时带有有效默认 cookie 时，也重定向到干净的 `./`。插件向 `connection.authentication` 注册 Cookie 验证器，`frontend-static` 使用准入 Peer 渲染 index。默认 Token 请求缺失或携带无效凭据时得到最小 401 响应；非 index 静态资产保持公开。API Token 处理仍归独立的 `/connect` 握手。
 
-cookie 是签名且绑定 authority 的 bearer。确定性名称与签名 payload 都包含规范化 hostname 和 port，因此同一 Harness home 可以在不同 Web port 运行而不发生 cookie 冲突。payload 在绝对有效期内携带安全整数形式的签发与过期时间；`cookieMaxAgeDays` 默认为 30。cookie 是 host-only、`Path=/`、`HttpOnly`、`SameSite=Strict`。HTTP 监听器不设置 `Secure`。这里没有 logout 操作。
+cookie 是签名且绑定 authority 的 bearer。确定性名称与签名 payload 都包含规范化 hostname 和 port，因此同一 Harness home 可以在不同 Web port 运行而不发生 cookie 冲突。payload 在绝对有效期内携带安全整数形式的签发与过期时间；`cookieMaxAgeDays` 默认为 30。cookie 是 host-only、`Path=/`、`HttpOnly`、`SameSite=Lax`，允许顶层 GET 链接复用浏览器登录，同时不会随跨站不安全请求发送。HTTP 监听器不设置 `Secure`。这里没有 logout 操作。
 
 浏览器按 hostname 而非 port 划分 cookie，因此每个已登录 port 都会把自己的 cookie 加到发往该 hostname 的每个请求中；请求头超过 16,384 字节后，Node.js 会在任何 handler 运行前返回 431。成功的根路径交换因此让请求携带的其他 authority 的生成格式 cookie 过期，只保留声明的签发时间最新的 16 个。签发时间在不验证签名的情况下读取，因为其他 Harness home 使用不同的密钥签名；该声明只用于排列过期顺序，绝不用于认证。`/connect` 交换不让任何 cookie 过期。
 

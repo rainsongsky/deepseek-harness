@@ -438,7 +438,7 @@ One model call is a fully-assembled `GenerateOptions`. The adapter answers with 
 
 Source: [`packages/llm/llm/src/types.ts`](../../packages/llm/llm/src/types.ts)
 
-Provider and model discovery uses small provider-neutral descriptors. A model catalog is advisory: routing still keys on a registered provider.
+Provider and model discovery uses small provider-neutral descriptors. A model catalog is advisory: routing still keys on a registered provider. `listModels(provider, sessionId?)` and `resolveModelInfo(provider, model, signal?, sessionId?)` accept an optional Session ID so tenant-aware adapters can read models and capabilities from that Session's immutable tenant; the agent loop passes its Session ID when preparing calls.
 
 Registering an adapter returns a handle: the disposer, plus the atomic route replacement a plugin whose route set is user-configurable needs.
 
@@ -953,9 +953,10 @@ declare abstract class LlmAdapter {
    * as the GUI may require membership. Adapters used there must advertise
    * their available models; the base empty catalog offers no GUI selection.
    * @param _provider - one provider route owned by this adapter.
+   * @param _sessionId - optional Session selecting tenant-bound model catalog data.
    * @returns discoverable models in adapter-preferred order.
    */
-  listModels(_provider: string): Promise<readonly LlmModelInfo[]>;
+  listModels(_provider: string, _sessionId?: GenerateOptions['sessionId']): Promise<readonly LlmModelInfo[]>;
   /**
    * Resolve all metadata available for one exact model. This query is
    * independent of the advisory catalog and does not validate request routing.
@@ -963,12 +964,14 @@ declare abstract class LlmAdapter {
    * @param model - exact model id passed to {@link GenerateOptions.model}.
    * @param _signal - cancellation for this exact-model lookup; asynchronous
    *   implementations must settle promptly after it aborts.
+   * @param _sessionId - optional Session that selects tenant-bound model metadata.
    * @returns provider/model identity plus any context, call-default, and reasoning metadata.
    */
   resolveModel(
     provider: string,
     model: string,
     _signal?: AbortSignal,
+    _sessionId?: GenerateOptions['sessionId'],
   ): Promise<LlmResolvedModelInfo>;
   /**
    * Bind exact model metadata and the eventual request dispatch to one adapter generation.
@@ -977,9 +980,15 @@ declare abstract class LlmAdapter {
    * @param provider - registered provider route.
    * @param model - exact model id.
    * @param signal - cancellation for model resolution.
+   * @param sessionId - optional Session selecting tenant-bound model metadata.
    * @returns model metadata and a one-generation stream entry point.
    */
-  async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall>;
+  async prepareCall(
+    provider: string,
+    model: string,
+    signal?: AbortSignal,
+    sessionId?: GenerateOptions['sessionId'],
+  ): Promise<PreparedAdapterCall>;
   /**
    * Stream one model call as raw chunks. The only required method.
    * @param options - the fully-assembled request; implementations must honor `options.signal`.
@@ -1140,9 +1149,10 @@ fileRequestText(ref: FileAttachmentRef): string
  * does not constrain core routing. Catalog-driven entry points may restrict
  * selection and submission to the advertised models.
  * @param provider - registered provider route to inspect.
+ * @param sessionId - optional Session selecting immutable tenant model data.
  * @returns detached model metadata in adapter-preferred order.
  */
-async listModels(provider: string): Promise<LlmModelInfo[]>
+async listModels(provider: string, sessionId?: GenerateOptions['sessionId']): Promise<LlmModelInfo[]>
 
 /**
  * Resolve and validate all metadata from the adapter that owns one exact
@@ -1151,9 +1161,10 @@ async listModels(provider: string): Promise<LlmModelInfo[]>
  * @param provider - registered provider route to inspect.
  * @param model - exact model id passed to the adapter.
  * @param signal - optional cancellation for adapter-owned asynchronous lookup.
+ * @param sessionId - optional Session selecting tenant-bound model metadata.
  * @returns exact model identity plus available context and reasoning metadata.
  */
-async resolveModelInfo( provider: string, model: string, signal?: AbortSignal, ): Promise<LlmResolvedModelInfo>
+async resolveModelInfo( provider: string, model: string, signal?: AbortSignal, sessionId?: GenerateOptions['sessionId'], ): Promise<LlmResolvedModelInfo>
 
 /**
  * Validate a conversation call config against its exact model capability and
@@ -1163,9 +1174,10 @@ async resolveModelInfo( provider: string, model: string, signal?: AbortSignal, )
  * when logging and streaming must share one adapter registration.
  * @param config - provider/model route and optional request controls.
  * @param signal - optional cancellation for adapter-owned capability lookup.
+ * @param sessionId - optional Session selecting tenant-bound model metadata.
  * @returns a detached config only when a default must be materialized.
  */
-async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<LlmCallConfig>
+async resolveCallConfig( config: LlmCallConfig, signal?: AbortSignal, sessionId?: GenerateOptions['sessionId'], ): Promise<LlmCallConfig>
 
 /**
  * Resolve one call under its current adapter registration. The returned
@@ -1177,9 +1189,10 @@ async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<Ll
  * @param config - provider/model route and optional concrete request controls.
  * @param signal - optional cancellation for adapter-owned capability lookup.
  * @param configure - pure control selection, called once before defaults and validation.
+ * @param sessionId - optional Session selecting tenant-bound model metadata.
  * @returns a prepared config and its registration-bound stream entry point.
  */
-async prepareCall( config: LlmCallConfig, signal?: AbortSignal, configure?: ConfigureCall, ): Promise<PreparedLlmCall>
+async prepareCall( config: LlmCallConfig, signal?: AbortSignal, configure?: ConfigureCall, sessionId?: GenerateOptions['sessionId'], ): Promise<PreparedLlmCall>
 
 /**
  * Stream one model call as raw chunks (token-level deltas). Replay state is

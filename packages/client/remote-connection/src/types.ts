@@ -36,6 +36,36 @@ export interface RemoteLoginTicket {
   readonly lifetimeMs: number
 }
 
+/** One Host-owned federated login choice shown before browser Client plugins load. */
+export interface BrowserLoginProvider {
+  /** Stable provider id; only one active provider may use an id. */
+  readonly id: string
+  /** Same-origin route that begins this provider's authentication. */
+  readonly path: string
+  /** Labels for the anonymous English and Chinese login page. */
+  readonly label: Readonly<{ en: string; zh: string }>
+  /** Query values that identify application launches eligible for automatic sign-in. */
+  readonly autoStartQuery?: Readonly<Record<string, string>>
+  /** Root query keys copied to the provider route, such as a selected tenant. */
+  readonly forwardQuery: readonly string[]
+}
+
+/** Localized link rendered for an anonymous browser login provider. */
+export interface BrowserLoginOption {
+  readonly id: string
+  readonly href: string
+  readonly label: Readonly<{ en: string; zh: string }>
+}
+
+/** Inputs for issuing the owner browser cookie after a trusted external login completes. */
+export interface BrowserLoginCompletion {
+  readonly request: { readonly headers: { readonly host?: string | undefined } }
+  readonly response: {
+    readonly headersSent: boolean
+    setHeader(name: string, value: string): unknown
+  }
+}
+
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
     'remote-connection/owner-required': Record<string, never>

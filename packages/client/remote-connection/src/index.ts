@@ -17,7 +17,10 @@ import { renderAuthenticationPage } from './login-page.ts'
 import { PairingRequests } from './pairing-requests.ts'
 import { registerPairingRoutes } from './pairing-routes.ts'
 import { registerAnonymousPairing } from './anonymous-assets.ts'
-import type { RemoteConnectionStatus, RemoteLoginId, RemoteLoginState, RemoteLoginTicket } from './types.ts'
+import type {
+  BrowserLoginCompletion, BrowserLoginOption, BrowserLoginProvider,
+  RemoteConnectionStatus, RemoteLoginId, RemoteLoginState, RemoteLoginTicket,
+} from './types.ts'
 import type { PairingDecision, PairingDecisionResult, PairingRequestId, PairingRequestsValue } from './pairing-types.ts'
 
 export type * from './types.ts'
@@ -80,6 +83,8 @@ export default class RemoteConnection extends TypertRemoteService {
   private readonly lifetime = new AbortController()
   private readonly pending = new Set<Promise<unknown>>()
   private readonly requests = new Set<import('node:http').IncomingMessage>()
+  private loginProviders = new Map<string, BrowserLoginProvider>()
+  private browserAuth: RemoteBrowserAuth | undefined
   private disposed = false
 
   /**
@@ -104,6 +109,7 @@ export default class RemoteConnection extends TypertRemoteService {
     const ctx = this.owner
     const auth = await RemoteBrowserAuth.create(ctx.credentials, this.config.cookieMaxAgeDays)
     if (this.stopped) return
+    this.browserAuth = auth
     const peer = ctx.connection.createPeer({ principal: { kind: 'owner' } })
     ctx.effect(function* (this: RemoteConnection) {
       yield ctx.connection.authentication.register({
@@ -182,14 +188,91 @@ export default class RemoteConnection extends TypertRemoteService {
         'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'self'; frame-ancestors 'none'",
       }
       if ('rejection' in admission && admission.rejection !== 401) return new Response('authentication unavailable', { status: admission.rejection, headers })
+      if (request.method === 'GET' && !qrLogin) {
+        const autoLogin = this.autoLoginUrl(new URL(request.url))
+        if (autoLogin !== undefined) {
+          return new Response(null, {
+            status: 303,
+            headers: { location: autoLogin, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
+          })
+        }
+      }
       const html = renderAuthenticationPage({
         tokenLoginEnabled: this.tokenLoginUrl(this.owner.webApp.getAdvertisedUrl()) !== undefined,
         pairingEnabled: true,
+        loginProviders: this.loginOptions(new URL(request.url)),
       })
       return new Response(request.method === 'HEAD' ? null : html, { status: qrLogin ? 200 : 401, headers })
     }
     // The Web application owns index.html; the explicit Peer avoids a second authentication pass.
     return this.owner.webServer.readResource(new Request(new URL('index.html', request.url), { method: request.method, headers: request.headers, signal }), admission.peer)
+  }
+
+  /** Register a localized external login link for the anonymous browser page.
+   * @param provider - validated same-origin route and launch-query policy owned by the provider.
+   * @returns a disposer that removes only this provider registration.
+   * @throws when the provider id, path, label, or query policy is invalid or already registered.
+   */
+  registerLoginProvider(provider: BrowserLoginProvider): () => void {
+    assertLoginProvider(provider)
+    if (this.loginProviders.has(provider.id)) {
+      throw new HarnessError(`remote-connection: login provider ${JSON.stringify(provider.id)} is already registered`, 'REMOTE_LOGIN_PROVIDER_DUPLICATE')
+    }
+    this.loginProviders = new Map(this.loginProviders).set(provider.id, provider)
+    return () => {
+      if (this.loginProviders.get(provider.id) !== provider) return
+      const next = new Map(this.loginProviders)
+      next.delete(provider.id)
+      this.loginProviders = next
+    }
+  }
+
+  /** Issue the owner browser cookie after a provider validates its one-use login response.
+   * @param completion - callback request and response after external state and identity validation.
+   * @returns true when the request Host can receive the signed browser cookie.
+   */
+  completeExternalBrowserLogin(completion: BrowserLoginCompletion): boolean {
+    const auth = this.browserAuth
+    if (auth === undefined || this.stopped || completion.response.headersSent) return false
+    const host = completion.request.headers.host
+    if (host === undefined) return false
+    let advertisedSecure = false
+    try { advertisedSecure = new URL(this.owner.webApp.getAdvertisedUrl()).protocol === 'https:' }
+    catch (_invalidAdvertisedUrl) { advertisedSecure = false }
+    const cookie = auth.createSessionCookie(
+      { headers: { host } }, advertisedSecure || this.owner.webServer.protocol === 'https:',
+    )
+    if (cookie === undefined) return false
+    completion.response.setHeader('set-cookie', cookie)
+    return true
+  }
+
+  private loginOptions(root: URL): BrowserLoginOption[] {
+    return [...this.loginProviders.values()].flatMap((provider) => {
+      const href = this.providerUrl(provider, root)
+      return href === undefined ? [] : [{ id: provider.id, href, label: provider.label }]
+    })
+  }
+
+  private autoLoginUrl(root: URL): string | undefined {
+    for (const provider of this.loginProviders.values()) {
+      if (provider.autoStartQuery === undefined || !matchesAutoStart(provider, root)) continue
+      return this.providerUrl(provider, root)
+    }
+    return undefined
+  }
+
+  private providerUrl(provider: BrowserLoginProvider, root: URL): string | undefined {
+    const target = new URL(provider.path.slice(1), this.owner.webApp.getAdvertisedUrl())
+    const queryKeys = provider.autoStartQuery === undefined || matchesAutoStart(provider, root)
+      ? provider.forwardQuery : []
+    for (const key of queryKeys) {
+      const values = root.searchParams.getAll(key)
+      if (values.length > 1) return undefined
+      const [value] = values
+      if (value !== undefined) target.searchParams.set(key, value)
+    }
+    return target.href
   }
 
   private tokenLoginUrl(baseUrl: string): string | undefined {
@@ -308,4 +391,44 @@ export default class RemoteConnection extends TypertRemoteService {
     }
     return { url, availability: loginUrlAllowed ? 'available' : 'untrusted-host', loginUrlAllowed }
   }
+}
+
+function assertLoginProvider(provider: BrowserLoginProvider): void {
+  if (!/^[a-z][a-z0-9-]{0,63}$/u.test(provider.id)
+    || provider.label.en.trim() === '' || provider.label.zh.trim() === '') {
+    throw new HarnessError('remote-connection: login provider id and labels must be nonempty and valid', 'REMOTE_LOGIN_PROVIDER_INVALID')
+  }
+  let path: URL
+  try { path = new URL(provider.path, 'http://dsh.invalid') }
+  catch (error) {
+    throw new HarnessError('remote-connection: login provider path must be an absolute same-origin path', 'REMOTE_LOGIN_PROVIDER_INVALID', { cause: error })
+  }
+  if (!provider.path.startsWith('/') || provider.path.startsWith('//') || path.origin !== 'http://dsh.invalid'
+    || path.pathname !== provider.path || path.search !== '' || path.hash !== '') {
+    throw new HarnessError('remote-connection: login provider path must be an absolute same-origin path without query or fragment', 'REMOTE_LOGIN_PROVIDER_INVALID')
+  }
+  const forwarded = new Set(provider.forwardQuery)
+  if (forwarded.size !== provider.forwardQuery.length
+    || provider.forwardQuery.some(key => !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/u.test(key))) {
+    throw new HarnessError('remote-connection: forwarded login query keys must be unique and valid', 'REMOTE_LOGIN_PROVIDER_INVALID')
+  }
+  if (provider.autoStartQuery !== undefined) {
+    const keys = Object.keys(provider.autoStartQuery)
+    if (keys.length === 0 || keys.some(key => !forwarded.has(key)
+      || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/u.test(key) || provider.autoStartQuery?.[key] === '')) {
+      throw new HarnessError('remote-connection: auto-start query values must use forwarded keys and nonempty values', 'REMOTE_LOGIN_PROVIDER_INVALID')
+    }
+  }
+}
+
+function matchesAutoStart(provider: BrowserLoginProvider, root: URL): boolean {
+  const expected = provider.autoStartQuery
+  if (expected === undefined) return false
+  const allowed = new Set([...Object.keys(expected), ...provider.forwardQuery])
+  if ([...root.searchParams.keys()].some(key => !allowed.has(key))) return false
+  if (Object.entries(expected).some(([key, value]) => {
+    const values = root.searchParams.getAll(key)
+    return values.length !== 1 || values[0] !== value
+  })) return false
+  return provider.forwardQuery.every(key => root.searchParams.getAll(key).length <= 1)
 }

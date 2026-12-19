@@ -846,7 +846,15 @@ The backends that consume this contract are on [persistence.md](persistence.md).
 
 ## Remote catalog and workspace opening
 
-`ModelCatalog` is the Host-generation model directory returned by `session/modelCatalog`: it carries the deployment default, routable provider ids, successful provider groups, and isolated provider failures. It is not derived from one Session and remains separate from Session projections.
+`ModelCatalog` is the model directory returned by `session/modelCatalog`: it carries the deployment default, routable provider ids, successful provider groups, and isolated provider failures. With no request it describes Host-wide providers; a `sessionId` request makes tenant-aware groups use that Session's immutable tenant. The catalog remains separate from Session projections.
+
+```ts type-equiv
+/** Optional Session identity for catalogs containing Session-bound tenant models. */
+interface ModelCatalogRequest {
+  /** Read tenant model availability from the immutable tenant binding for this Session. */
+  readonly sessionId?: SessionId
+}
+```
 
 `SessionOpenWorkspacePathRequest` carries an absolute or workspace-resolved `path`; optional `action: "reveal"` selects file-manager navigation instead of default-application opening. `SessionOpenWorkspacePathValue` confirms that the Host accepted the native handoff. A Session-aware Client resolves relative paths against its current Session cwd when known; the controller hands the path to the opener unchanged and reports invalid requests, cancellation, and opener failures through the Session Remote error vocabulary.
 
@@ -923,23 +931,24 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
 @Remote('create') create(request: SessionCreateRequest): Promise<SessionCreateValue>
 
 /**
- * Select one Session-local model after explicitly resuming the Session; save the default in the background.
+ * Select one Session-local model after explicitly resuming the Session; persist a non-tenant default in the background.
  * @param request - Session identity and requested model selection.
- * @returns the normalized selection installed for the Session, without waiting for default persistence.
+ * @returns the normalized selection installed for the Session, without waiting for optional default persistence.
  */
 @Remote('selectModel') selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>
 
 /**
- * Select the first available account model after login when no provider API key is configured.
+ * Select the first available Uouo Work model after login when no provider API key is configured.
  * @returns after saving the first available model or retaining the existing default.
  */
 @Remote async initializeDefaultModel(): Promise<void>
 
 /**
- * Describe every currently routable model for Host-generation selectors.
+ * Describe currently routable models for a global or Session-bound selector.
+ * @param request - optional Session whose immutable tenant supplies Uouo Work models.
  * @returns provider-grouped models, the deployment default, and isolated provider failures.
  */
-@Remote('modelCatalog') modelCatalog(): Promise<ModelCatalog>
+@Remote('modelCatalog') modelCatalog(request?: ModelCatalogRequest): Promise<ModelCatalog>
 
 /**
  * Report whether this deployment can hand a Session workspace path to a native desktop.

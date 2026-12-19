@@ -35,6 +35,7 @@ import { SessionMediaReferences } from './media-references.ts'
 import { ArchivedSessionGate } from './archived-session-gate.ts'
 import type {
   ModelCatalog,
+  ModelCatalogRequest,
   SessionWorkspacePathApplication,
   SessionAttachmentRequest,
   SessionAttachmentValue,
@@ -282,9 +283,9 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
-   * Select one Session-local model after explicitly resuming the Session; save the default in the background.
+   * Select one Session-local model after explicitly resuming the Session; persist a non-tenant default in the background.
    * @param request - Session identity and requested model selection.
-   * @returns the normalized selection installed for the Session, without waiting for default persistence.
+   * @returns the normalized selection installed for the Session, without waiting for optional default persistence.
    */
   @Remote('selectModel')
   selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
@@ -292,31 +293,39 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
-   * Select the first available account model after login when no provider API key is configured.
-   * @returns after saving the first available model or retaining the existing default.
+   * Select the first available Uouo Work model after login when no provider API key exists,
+   * or when the current Uouo selection is unavailable.
+   * @returns after saving the first available model or retaining an available default.
    */
   @Remote
   async initializeDefaultModel(): Promise<void> {
-    const provider = 'deepseek-account'
-    if (await hasProviderApiKey(this.ctx)) return
+    const provider = 'uouowork'
+    const hasApiKey = await hasProviderApiKey(this.ctx)
+    const current = this.ctx.agentDefaultModel.currentSelection()
+    if (hasApiKey && current.provider !== provider) return
     const catalog = await buildModelCatalog(this.ctx)
-    const model = catalog.groups.find(group => group.id === provider)?.models[0]
+    const models = catalog.groups.find(group => group.id === provider)?.models ?? []
+    if (hasApiKey && models.some(model => model.id === current.model)) return
+    const model = models[0]
     if (model === undefined) throw new RemoteError('session/provider-models-unavailable',
       `provider "${provider}" has no available models`, { provider })
     const selection = { provider, model: model.id,
       ...model.reasoning?.defaultEffort === undefined ? {}
         : { reasoningEffort: brandString<ReasoningEffortId>(model.reasoning.defaultEffort) },
     }
+    const latest = this.ctx.agentDefaultModel.currentSelection()
+    if (hasApiKey && (latest.provider !== provider || models.some(candidate => candidate.id === latest.model))) return
     await this.ctx.agentDefaultModel.saveSelection(selection)
   }
 
   /**
-   * Describe every currently routable model for Host-generation selectors.
+   * Describe currently routable models for a global or Session-bound selector.
+   * @param request - optional Session whose immutable tenant supplies Uouo Work models.
    * @returns provider-grouped models, the deployment default, and isolated provider failures.
    */
   @Remote('modelCatalog')
-  modelCatalog(): Promise<ModelCatalog> {
-    return buildModelCatalog(this.ctx)
+  modelCatalog(request?: ModelCatalogRequest): Promise<ModelCatalog> {
+    return buildModelCatalog(this.ctx, undefined, request ?? {})
   }
 
   /**

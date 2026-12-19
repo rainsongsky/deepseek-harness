@@ -1,0 +1,13 @@
+version: 1
+scenario: uouowork-task-approval
+profile: headless
+composition: uouowork-task-approval
+recording: live
+header:
+  class: uouowork-task-approval
+  pin: true
+  changes: 0
+input:
+  task: Read Uouo Work task 6bf8ed7d-5777-44a5-af27-cdc792e85651 status and its linked transfer facts; summarize the approval and blockers.
+replay:
+  override: true

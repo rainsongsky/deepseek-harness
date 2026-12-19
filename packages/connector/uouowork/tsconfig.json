@@ -1,0 +1,18 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types"
+  },
+  "include": ["src"],
+  "references": [
+    { "path": "../../../vendor/cordis" },
+    { "path": "../../util/brand" },
+    { "path": "../../preset/agent-preset-registry" },
+    { "path": "../../account/uouowork-account" },
+    { "path": "../../session-query/session-query" },
+    { "path": "../../skill/skill" },
+    { "path": "../../core/tools" },
+    { "path": "../../core/agent" }
+  ]
+}

@@ -54,8 +54,10 @@ flowchart LR
   cfg --> plugin_dsh_base_settings
   plugin_dsh_base_authorization["authorization<br/>@deepseek-ai/dsh-authorization"]
   cfg --> plugin_dsh_base_authorization
-  plugin_dsh_base_deepseek_account["deepseek-account<br/>@deepseek-ai/dsh-deepseek-account"]
-  cfg --> plugin_dsh_base_deepseek_account
+  plugin_dsh_base_uouowork_account["uouowork-account<br/>@deepseek-ai/dsh-uouowork-account"]
+  cfg --> plugin_dsh_base_uouowork_account
+  plugin_dsh_base_uouowork["uouowork<br/>@deepseek-ai/dsh-uouowork"]
+  cfg --> plugin_dsh_base_uouowork
   plugin_dsh_base_deepseek_auth["deepseek-auth<br/>@deepseek-ai/dsh-deepseek-auth"]
   cfg --> plugin_dsh_base_deepseek_auth
   plugin_dsh_base_credentials["credentials<br/>@deepseek-ai/dsh-credentials-local"]
@@ -208,8 +210,8 @@ flowchart LR
   cfg --> plugin_dsh_base_fs_sandbox
   plugin_dsh_base_llm_deepseek["llm-deepseek<br/>@deepseek-ai/dsh-llm-deepseek-api-key"]
   cfg --> plugin_dsh_base_llm_deepseek
-  plugin_dsh_base_llm_deepseek_account["llm-deepseek-account<br/>@deepseek-ai/dsh-llm-deepseek-account"]
-  cfg --> plugin_dsh_base_llm_deepseek_account
+  plugin_dsh_base_llm_uouowork["llm-uouowork<br/>@deepseek-ai/dsh-llm-uouowork"]
+  cfg --> plugin_dsh_base_llm_uouowork
 ```
 
 | Plugin id | Package / module |
@@ -237,7 +239,8 @@ flowchart LR
 | `config-editor` | `@deepseek-ai/dsh-config-editor` |
 | `settings` | `@deepseek-ai/dsh-settings` |
 | `authorization` | `@deepseek-ai/dsh-authorization` |
-| `deepseek-account` | `@deepseek-ai/dsh-deepseek-account` |
+| `uouowork-account` | `@deepseek-ai/dsh-uouowork-account` |
+| `uouowork` | `@deepseek-ai/dsh-uouowork` |
 | `deepseek-auth` | `@deepseek-ai/dsh-deepseek-auth` |
 | `credentials` | `@deepseek-ai/dsh-credentials-local` |
 | `llm-pi-ai` | `@deepseek-ai/dsh-llm-pi-ai` |
@@ -314,7 +317,7 @@ flowchart LR
 | `agent-loop` | `@deepseek-ai/dsh-agent-loop` |
 | `fs-sandbox` | `@deepseek-ai/dsh-fs-sandbox` |
 | `llm-deepseek` | `@deepseek-ai/dsh-llm-deepseek-api-key` |
-| `llm-deepseek-account` | `@deepseek-ai/dsh-llm-deepseek-account` |
+| `llm-uouowork` | `@deepseek-ai/dsh-llm-uouowork` |
 
 Source config: [`packages/bundle/base/cordis.patch.yml`](../../packages/bundle/base/cordis.patch.yml).
 

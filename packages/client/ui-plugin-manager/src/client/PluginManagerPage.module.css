@@ -176,7 +176,7 @@
    owns the window drag over its own box — clearance included — so this page's
    top strip drags without a frame band. */
 :global([data-platform='darwin']) .pageHead {
-  padding-top: calc(var(--plugin-page-top-inset) + var(--dsh-frame-top-clearance, 0px));
+  padding-top: var(--plugin-page-top-inset);
 }
 
 .pageHeading {
@@ -1438,7 +1438,7 @@ label.registryOption {
 
 :global([data-platform='darwin']) .detailTop,
 :global([data-platform='darwin']) .moreHead {
-  padding-top: calc(var(--plugin-page-top-inset) + var(--dsh-frame-top-clearance, 0px));
+  padding-top: var(--plugin-page-top-inset);
 }
 
 .crumb {
@@ -1756,7 +1756,7 @@ label.registryOption {
 :global([data-platform='darwin']) :global([data-sidebar-collapsed]) .pageBar[data-compact]:not([data-natural]) .pageHead {
   --plugin-page-top-inset: 8px;
 
-  padding-top: calc(var(--plugin-page-top-inset) + var(--dsh-frame-top-clearance, 0px));
+  padding-top: var(--plugin-page-top-inset);
 }
 
 /* The collapsed bar's divider spans the page like the scrolled list and its scrollbar. */

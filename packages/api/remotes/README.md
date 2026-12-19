@@ -89,4 +89,4 @@ None.
 
 </details>
 
-The Client assembly includes the account namespace for login commands and reconnectable account snapshots.
+The Client assembly includes the DeepSeek `account` and Uouo Work `uouoworkAccount` namespaces for account operations and reconnectable account snapshots.

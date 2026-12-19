@@ -165,7 +165,7 @@ async function screenshotStore(ctx: Context, execution: Readonly<CuaExecution>, 
   if (provider === undefined || model === undefined || llm === undefined) {
     throw new ToolContextUnavailableError('CUA screenshot model route could not be resolved')
   }
-  const info = await llm.resolveModelInfo(provider, model, execution.signal)
+  const info = await llm.resolveModelInfo(provider, model, execution.signal, agent.id)
   execution.signal.throwIfAborted()
   if (!info.inputModalities?.includes('image')) {
     throw new NativeError('MODEL_DOES_NOT_SUPPORT_IMAGES', `CUA screenshots require model "${model}" to declare image input`)

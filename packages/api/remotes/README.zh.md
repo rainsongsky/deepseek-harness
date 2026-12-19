@@ -89,4 +89,4 @@ Host entry 为每条 Client 流独立注册一组 allowlist listener 和一个�
 
 </details>
 
-客户端组装包含 account 命名空间，用于登录操作和可重连的账号快照。
+客户端组装包含 DeepSeek 的 `account` 和 Uouo Work 的 `uouoworkAccount` 命名空间，用于各自的账号操作和可重连状态快照。

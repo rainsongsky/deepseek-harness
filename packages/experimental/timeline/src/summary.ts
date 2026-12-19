@@ -95,6 +95,7 @@ export async function summarizeReport(
           maxTokens: Math.min(model.defaultMaxTokens ?? settings.reportMaxTokens, settings.reportMaxTokens),
         }
       },
+      route.sessionId,
     )
     signal.throwIfAborted()
     const resolved = { ...request, ...prepared.config }

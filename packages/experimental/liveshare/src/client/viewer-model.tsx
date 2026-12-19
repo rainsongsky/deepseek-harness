@@ -203,7 +203,7 @@ export function apply(ctx: ClientContext): void {
       inject: (sessionId: SessionId) => ({
         selection: scope.sessions.binding(sessionId)?.session.projections.faceOf('modelSelection'),
         catalog: async () => {
-          const response = await scope.remote.session.modelCatalog() as {
+          const response = await scope.remote.session.modelCatalog({}) as {
             readonly ok: boolean
             readonly value: Catalog
           }

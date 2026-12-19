@@ -24,6 +24,12 @@ function productIcon(glyph: IconGlyph, weight: IconWeight): (props: IconProps) =
   )
 }
 
+/** Regular one-pixel IconBriefcaseOutline artwork. */
+export const IconBriefcaseOutlineRegular = productIcon('briefcase-outline', 'regular')
+
+/** Medium IconBriefcaseOutline artwork with a 1.3px stroke. */
+export const IconBriefcaseOutlineMedium = productIcon('briefcase-outline', 'medium')
+
 /** Regular one-pixel IconLayersOutline artwork. */
 export const IconLayersOutlineRegular = productIcon('layers-outline', 'regular')
 

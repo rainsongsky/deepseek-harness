@@ -1,0 +1,9 @@
+# Copy this file to $DSH_HOME/uouowork-web.patch.yml for a deployment.
+# Replace the example with the public HTTPS root that hosts Uouo Work.
+# Set DSH_CLIENT_TITLE="uouo.work Agent模式" when building the client to brand its tab and PWA title.
+# Start the Web profile with: dsh --profile web --patch "$DSH_HOME/uouowork-web.patch.yml"
+- id: uouowork-account
+  config:
+    uouoOrigin: https://uouo.example.com
+    apiPathPrefix: /platform-api
+    callbackBaseUrl: !!js ctx.webApp.getAdvertisedUrl()

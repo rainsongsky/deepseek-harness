@@ -549,6 +549,15 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'The Host owns browser authorization and local credentials and releases per-request credentials to DeepSeek request authentication; the account model route registers its running-task report, and UI consumers receive state without tokens.',
   },
   {
+    key: 'uouoAccount',
+    pkg: 'uouowork-account',
+    title: 'Uouo Work account',
+    mode: 'service',
+    implementations: [],
+    consumers: ['llm-uouowork', 'connector-uouowork'],
+    note: 'The Host owns Uouo Work authorization and tenant-bound model and capability calls; its model adapter proxies tenant inference, and its connector loads published Skills and routes approved business work through Uouo Work Tasks.',
+  },
+  {
     key: 'deepseekAuth',
     pkg: 'deepseek-auth',
     title: 'DeepSeek request authentication',

@@ -7,6 +7,7 @@ import type { DesktopKeyboardApi, DesktopShortcutsApi } from '@deepseek-ai/dsh-c
 import type { IpcMainInvokeEvent } from 'electron'
 import type { DesktopBrowserBridge } from '@deepseek-ai/dsh-client-ui-sidebar-browser/types'
 import type { DesktopFileDrag } from '@deepseek-ai/dsh-util-file-drag'
+import type { UouoWorkPage } from '@deepseek-ai/dsh-uouowork-account/types'
 
 /** IPC channel names kept private to the desktop application bundle. */
 export const DESKTOP_IPC = {
@@ -41,6 +42,11 @@ export const DESKTOP_IPC = {
   updatesOpen: 'dsh-desktop:updates-open',
   updatesPresentation: 'dsh-desktop:updates-presentation',
   nativeThemeSet: 'dsh-desktop:native-theme-set',
+  uouoworkOfficeOpen: 'dsh-desktop:uouowork-office-open',
+  uouoworkOfficePageOpen: 'dsh-desktop:uouowork-office-page-open',
+  uouoworkAuthorizationOpen: 'dsh-desktop:uouowork-authorization-open',
+  uouoworkAuthorizationClose: 'dsh-desktop:uouowork-authorization-close',
+  uouoworkLogout: 'dsh-desktop:uouowork-logout',
   windowFullscreen: 'dsh-desktop:window-fullscreen',
   windowsAppearance: 'dsh-desktop:windows-appearance',
   windowsMenu: 'dsh-desktop:windows-menu',
@@ -95,6 +101,21 @@ export interface DshDesktopProductApi {
   readonly protocolVersion: 1
   readonly browser: DesktopBrowserBridge
   readonly fileDrag: DesktopFileDrag
+  /** Uouo Work account surfaces; available only to the Desktop-owned main document. */
+  readonly uouowork: {
+    /** Open the signed-in user's Uouo Work Office window. */
+    openOffice(): Promise<void>
+    /** Open a fixed Uouo Work page in the isolated Office window.
+     * @param page - account menu destination validated by the main process.
+     */
+    openPage(page: UouoWorkPage): Promise<void>
+    /** Open a Host-issued PKCE URL in the shared Uouo partition; fall back to the system browser if it cannot load. */
+    openAuthorization(authorizeUrl: string, redirectUri: string): Promise<void>
+    /** Close the pending Uouo authorization window. */
+    closeAuthorization(): Promise<void>
+    /** Revoke the unified Uouo session and clear Office browser state. */
+    logout(): Promise<void>
+  }
   readonly keyboard: DesktopKeyboardApi
   readonly shortcuts: DesktopShortcutsApi
   /**

@@ -1,5 +1,6 @@
 /** Remote-owned anonymous login document, without Client boot data. */
 import { loginLocales } from './login-locales.ts'
+import type { BrowserLoginOption } from './types.ts'
 
 /** Public capabilities shown by the anonymous login page. */
 export interface AuthenticationPageOptions {
@@ -7,6 +8,8 @@ export interface AuthenticationPageOptions {
   readonly tokenLoginEnabled: boolean
   /** Whether the Remote provider accepts device-pairing requests. */
   readonly pairingEnabled?: boolean
+  /** Host-owned external login methods available before browser plugins load. */
+  readonly loginProviders?: readonly BrowserLoginOption[]
 }
 
 const pageStyle = `
@@ -36,6 +39,7 @@ input[aria-invalid='true']{border:1px solid light-dark(#ec1313,#f25a5a)}
 button{cursor:pointer;font-weight:500;color:light-dark(#fff,#222);background:light-dark(#222,#eee);border:0}
 button:disabled{cursor:wait;opacity:.6}
 a{color:inherit;text-underline-offset:3px;padding:8px 0;font-size:14px;line-height:1.5}
+.provider-login{display:flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:44px;padding:8px 12px;border-radius:8px;color:light-dark(#fff,#222);background:light-dark(#222,#eee);font-weight:500;text-align:center;text-decoration:none}
 button:focus-visible,a:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 @media(hover:hover){button:not(:disabled):hover{background:light-dark(#3c3c3d,#d4d4d4)}}
 @media(pointer:coarse){input{font-size:16px;line-height:24px}}
@@ -68,7 +72,11 @@ export function enterAuthenticationPage(
   title.textContent = t.authenticationTitle
   const form = document.getElementById('token-form') as HTMLFormElement | null
   const description = document.getElementById('description') as HTMLElement
-  description.textContent = form === null && document.querySelector('dsh-device-pairing') === null
+  const providers = document.querySelectorAll<HTMLAnchorElement>('[data-login-provider]')
+  for (const provider of providers) {
+    provider.textContent = language === 'zh' ? provider.dataset.labelZh ?? '' : provider.dataset.labelEn ?? ''
+  }
+  description.textContent = form === null && document.querySelector('dsh-device-pairing') === null && providers.length === 0
     ? t.authenticationUnavailable : t.authenticationDescription
   const clean = new URL(location.href)
   clean.searchParams.delete('token')
@@ -151,9 +159,18 @@ export function renderAuthenticationPage(options: AuthenticationPageOptions): st
   const tokenForm = options.tokenLoginEnabled ? `<form id="token-form" action="./" method="get" aria-labelledby="token-title"><h2 id="token-title"><label id="token-label" for="token">${t.tokenLabel}</label></h2><p id="token-hint" class="hint">${t.tokenHint}</p><input id="token" type="password" name="token" placeholder="${placeholder}" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="token-hint token-error"><p id="token-error" class="error" role="alert"></p><button id="token-submit" type="submit">${t.tokenSubmit}</button></form>` : ''
   const pairing = options.pairingEnabled
     ? `<dsh-device-pairing><noscript><p>${t.pairingScriptRequired}</p></noscript></dsh-device-pairing>` : ''
-  const methods = tokenForm || pairing ? `<div class="methods">${tokenForm}${pairing}</div>` : ''
-  const content = `<h1 id="title">${t.authenticationTitle}</h1><p id="description" class="description">${options.tokenLoginEnabled || options.pairingEnabled ? t.authenticationDescription : t.authenticationUnavailable}</p><div id="qr-notice" class="notice" hidden><p id="status" role="status"></p><a id="open" href="./" hidden>${t.open}</a></div>${methods}`
+  const providers = (options.loginProviders ?? []).map(provider => `<a class="provider-login" data-login-provider="${escapeAttribute(provider.id)}" data-label-en="${escapeAttribute(provider.label.en)}" data-label-zh="${escapeAttribute(provider.label.zh)}" href="${escapeAttribute(provider.href)}">${escapeText(provider.label.en)}</a>`).join('')
+  const methods = tokenForm || pairing || providers !== '' ? `<div class="methods">${providers}${tokenForm}${pairing}</div>` : ''
+  const content = `<h1 id="title">${t.authenticationTitle}</h1><p id="description" class="description">${options.tokenLoginEnabled || options.pairingEnabled || providers !== '' ? t.authenticationDescription : t.authenticationUnavailable}</p><div id="qr-notice" class="notice" hidden><p id="status" role="status"></p><a id="open" href="./" hidden>${t.open}</a></div>${methods}`
   return documentHtml(t.authenticationTitle, content, `(${enterAuthenticationPage.toString()})(${scriptJson(loginLocales)},(${enterBrowser.toString()}))`, options.pairingEnabled)
+}
+
+function escapeAttribute(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+}
+
+function escapeText(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
 
 /**

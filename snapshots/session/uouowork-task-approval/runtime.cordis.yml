@@ -1,0 +1,6 @@
+- insert:
+    - id: uouowork-status-fixture
+      name: ../../../snapshots/session/uouowork-task-approval/account-fixture.ts
+
+    - id: uouowork
+      name: ../../../packages/connector/uouowork/src/index.ts

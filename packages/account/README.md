@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-The `account/` group signs the user in to DeepSeek through the system browser and keeps the account grant in the local credential store that [`credentials/`](../credentials/README.md) owns. Host consumers never read the token: `ctx.deepseekAuth` asks `ctx.deepseekAccount` for the credential of one request destination and hands the DeepSeek model routes and web providers its request headers, an invalidation for an HTTP 401, and a signal that aborts at sign-out. The same service releases the API key for consumers the key bills. Clients receive account state through the `account` Remote namespace without credentials.
+The `account/` group owns Host-only DeepSeek and Uouo Work account services. Both save grants in the local credential store; Uouo Work also binds new Sessions to the selected tenant. DeepSeek exposes client-safe state through the `account` Remote namespace; Uouo Work uses `uouoworkAccount` so both services can coexist during migration. Neither Remote API exposes credentials. Desktop and single-operator Web profiles mount Uouo Work and do not load the DeepSeek Account login or model route; a shared Web Host still has one owner account and tenant.
 
 ## Table of Contents
 
@@ -22,12 +22,13 @@ The `account/` group signs the user in to DeepSeek through the system browser an
 <a id="packages"></a>
 ## Packages
 
-Two packages provide the account feature and DeepSeek request authentication; their READMEs cover day-to-day use, and the subsystem reference owns the exhaustive contracts.
+These packages provide account features and DeepSeek request authentication; their READMEs cover day-to-day use, and the subsystem reference owns the exhaustive contracts.
 
 | Package | Role | ctx key |
 |---|---|---|
 | [`deepseek-account/`](deepseek-account/README.md) | Browser sign-in, the stored grant, Platform profile, balance, and notification reads, and Host-only request credentials for allowed destinations | `ctx.deepseekAccount` |
 | [`deepseek-auth/`](deepseek-auth/README.md) | Request authentication for every DeepSeek API consumer: orders the API key and the account sign-in by billing, binds each to its deployment, and releases request headers | `ctx.deepseekAuth` |
+| [`uouowork-account/`](uouowork-account/README.md) | Uouo Work browser sign-in, stored Platform grant, tenant selection, and tenant-scoped model catalog and completion calls | `ctx.uouoAccount` |
 
 -----
 

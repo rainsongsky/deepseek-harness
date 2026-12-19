@@ -98,7 +98,7 @@ describe('isTrustedApiRequest', () => {
   it('refuses cross-origin browser markers even on a loopback Host', () => {
     // Origin present and different → cross-site request that survived preflight rules.
     expect(isTrustedApiRequest(request({ host: '127.0.0.1:3080', origin: 'http://evil.example' }), [])).toBe(false)
-    // Explicit cross-site label → refused regardless of Origin.
+    // A cross-site label without the exact root-document navigation markers is refused.
     expect(isTrustedApiRequest(request({ host: '127.0.0.1:3080', 'sec-fetch-site': 'cross-site' }), [])).toBe(false)
     // Opaque origin (sandboxed iframe, file: page) parses to no authority.
     expect(isTrustedApiRequest(request({ host: '127.0.0.1:3080', origin: 'null' }), [])).toBe(false)

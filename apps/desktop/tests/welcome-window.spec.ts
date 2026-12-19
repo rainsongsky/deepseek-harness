@@ -22,6 +22,8 @@ vi.mock('electron', () => ({
 
 const { openWelcomeWindow, welcomeWindowOptions } = await import('../src/welcome-window.ts')
 
+const signedOut = { status: 'signed-out', user: null, tenants: [], activeTenantId: null, attempt: null } as const
+
 function createWindow() {
   return {
     webContents: {
@@ -42,8 +44,8 @@ beforeEach(() => { electron.create.mockReset(); electron.handlers.clear() })
 const operations = {
   analyticsEnabled: async () => true,
   takeNotice: async () => undefined,
-  startSignIn: async () => ({ links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out' as const, attempt: null }),
-  cancelSignIn: async () => ({ links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out' as const, attempt: null }),
+  startSignIn: async () => signedOut,
+  cancelSignIn: async () => signedOut,
   copySignInLink: async () => undefined,
   saveApiKey: () => Promise.resolve({ ok: true as const }),
   skip: () => Promise.resolve(),
@@ -180,10 +182,10 @@ describe('desktop welcome window', () => {
     expect(electron.handlers.size).toBe(0)
   })
 
-  it('shows the entry after logout only without a separately configured API key', () => {
+  it('requires Uouo Work sign-in even with a configured provider API key', () => {
     expect(needsWelcome({ loggedIn: true, hasApiKey: false })).toBe(false)
     expect(needsWelcome({ loggedIn: false, hasApiKey: false })).toBe(true)
-    expect(needsWelcome({ loggedIn: false, hasApiKey: true })).toBe(false)
+    expect(needsWelcome({ loggedIn: false, hasApiKey: true })).toBe(true)
     expect(needsWelcome({ loggedIn: true, hasApiKey: true })).toBe(false)
   })
 })

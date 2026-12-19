@@ -307,6 +307,7 @@ export function apply(ctx: Context, config: Config): void {
             requestedChildAgentOptions,
             exec.signal,
             inheritParentReasoningEffort,
+            parent.id,
           )
           if (ctx.subagents.getProvider(config.provider) !== subagentProvider) {
             throw new SubagentError(

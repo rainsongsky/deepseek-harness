@@ -76,8 +76,8 @@ async function listSubagentModels(
   const provider = registeredProvider(llm, policy, request.provider)
   if (request.model === undefined) {
     const models = selectionEnabled
-      ? (await llm.listModels(provider.id)).filter(model => allowedRoutes.some(route => route.model === model.id))
-      : [await llm.resolveModelInfo(provider.id, firstRoute.model, signal)]
+      ? (await llm.listModels(provider.id, exec.agent.id)).filter(model => allowedRoutes.some(route => route.model === model.id))
+      : [await llm.resolveModelInfo(provider.id, firstRoute.model, signal, exec.agent.id)]
     signal.throwIfAborted()
     return models.length === 0
       ? `(no advertised models for ${provider.id})`
@@ -86,7 +86,7 @@ async function listSubagentModels(
   if (!allowedRoutes.some(route => route.model === request.model)) {
     throw new SubagentError(`child LLM route "${provider.id}/${request.model}" is not allowed by the current subagent model selection setting`, 'MODEL_ROUTE_NOT_ALLOWED')
   }
-  const model = await llm.resolveModelInfo(provider.id, request.model, signal)
+  const model = await llm.resolveModelInfo(provider.id, request.model, signal, exec.agent.id)
   const efforts = model.reasoning?.efforts.map(effort => (
     `${effort.id}${model.reasoning?.defaultEffort === effort.id ? ' (default)' : ''} — ${effort.name}`
     + (effort.description === undefined ? '' : `: ${effort.description}`)

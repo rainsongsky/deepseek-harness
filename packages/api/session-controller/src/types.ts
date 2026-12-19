@@ -107,6 +107,8 @@ export interface ModelCatalogModel {
   readonly reasoning?: ModelReasoning
   /** Provider-authored label shown beside the name; display data only. */
   readonly badge?: LlmModelBadge
+  /** The user may explicitly reselect this current route to commit provider-owned Session state. */
+  readonly requiresExplicitSelection?: boolean
 }
 
 /** One provider and its successfully loaded model catalog. */
@@ -123,13 +125,19 @@ export interface ModelCatalogFailure {
   readonly message: string
 }
 
-/** Host-generation model catalog and the default used by unconfigured Sessions. */
+/** Model catalog and the default used by unconfigured Sessions. */
 export interface ModelCatalog {
   readonly default: ModelSelection
   /** Provider routes with at least one currently available catalog model. */
   readonly routableProviders: readonly string[]
   readonly groups: readonly ModelProviderGroup[]
   readonly failures: readonly ModelCatalogFailure[]
+}
+
+/** Optional Session identity for catalogs containing Session-bound tenant models. */
+export interface ModelCatalogRequest {
+  /** Read tenant model availability from the immutable tenant binding for this Session. */
+  readonly sessionId?: SessionId
 }
 
 /** One client-requested mutation of a still-pending queue item. */

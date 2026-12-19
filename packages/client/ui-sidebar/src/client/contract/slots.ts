@@ -46,6 +46,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * package's `sidebar` entry; the shell supplies a generic text fallback.
      */
     'sidebar.brand.name': { kind: 'single'; scope: 'root'; owner: SidebarBrandNameOwnerProps }
+    /** Interactive controls rendered at the end of the expanded brand row. */
+    'sidebar.brand.trailing': { kind: 'single'; scope: 'root'; owner: SidebarBrandTrailingOwnerProps }
+    /** Tenant and mode controls in the full-width application navigation. */
+    'shell.topbar.leading': { kind: 'single'; scope: 'root'; owner: ShellTopbarLeadingOwnerProps }
+    /** Optional quick actions between search and the account control. */
+    'shell.topbar.actions': { kind: 'list'; scope: 'root'; owner: ShellTopbarActionOwnerProps }
+    /** Account identity and account actions at the end of the topbar. */
+    'shell.topbar.account': { kind: 'single'; scope: 'root'; owner: ShellTopbarAccountOwnerProps }
     /**
      * Global panel icons. Each list id addresses the matching main panel;
      * the sidebar owns the button and resolves its label from list metadata.
@@ -111,6 +119,30 @@ export interface SidebarBrandMarkOwnerProps {
 export interface SidebarBrandNameOwnerProps {
   /** Marker field: the occupant owns its own content and width. */
   children?: never
+}
+
+/** Empty owner share for controls beside the sidebar brand. */
+export interface SidebarBrandTrailingOwnerProps {
+  /** Marker field: the occupant owns its own content and width. */
+  children?: never
+}
+
+/** Responsive state supplied to tenant and mode controls. */
+export interface ShellTopbarLeadingOwnerProps {
+  /** Whether the topbar should omit descriptive labels. */
+  compact: boolean
+}
+
+/** Empty owner share for a topbar quick action. */
+export interface ShellTopbarActionOwnerProps {
+  /** Marker field: the action owns its own content. */
+  children?: never
+}
+
+/** Responsive state supplied to the account control. */
+export interface ShellTopbarAccountOwnerProps {
+  /** Whether the topbar should omit the user's name. */
+  compact: boolean
 }
 
 /** Icon presentation supplied by the global panel row. */
@@ -262,6 +294,16 @@ export type SidebarRootInjected = {
   }
 }
 
+/** Actions and shortcut state used by the shell's full-width topbar. */
+export interface ShellTopbarInjected {
+  /** Open the session search already managed by the workspace browser. */
+  requestSearch: () => void
+  /** Start a Session using the current or recent Workspace. */
+  startSession: () => void
+  /** Current shortcut catalog for search and New Session key hints. */
+  hooks: { shortcuts: ObservableSnapshot<readonly ShortcutCatalogEntry[]> }
+}
+
 /**
  * Full component props: layout owner state/actions plus the declared holes'
  * render shares, this package's injected callbacks, and the standard locale
@@ -272,6 +314,7 @@ export type SidebarRootComponentProps =
   & PropsRenderSlots<
     | 'sidebar.brand.mark'
     | 'sidebar.brand.name'
+    | 'sidebar.brand.trailing'
     | 'sidebar.toggle.badge'
     | 'sidebar.panellist.actions'
     | 'sidebar.workspaces'

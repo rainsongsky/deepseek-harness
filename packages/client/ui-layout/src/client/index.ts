@@ -87,6 +87,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * occupant decides when to render its Session-bound content.
      */
     'rightbar': { kind: 'single'; scope: 'root'; owner: RightbarOwnerProps }
+    /** Full-width application navigation above the sidebar and work area. */
+    'shell.topbar': { kind: 'single'; scope: 'root'; owner: ShellTopbarOwnerProps }
     /**
      * Full-width bottom content below all three columns. Its rendered height
      * reduces the columns' available height; empty content reserves no space.
@@ -120,6 +122,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      */
     'shell.leading': { kind: 'single'; scope: 'root' }
   }
+}
+
+/** Responsive state supplied to the full-width shell navigation. */
+export interface ShellTopbarOwnerProps {
+  /** Whether the viewport is narrow enough to collapse descriptive control labels. */
+  compact: boolean
+  /** Whether the left sidebar is currently collapsed. */
+  sidebarCollapsed: boolean
 }
 
 // OwnerShare contracts — the render-side share the slot owner supplies at
@@ -196,6 +206,7 @@ export function apply(ctx: ClientContext): void {
         'sidebar': { kind: 'single', scope: 'root' },
         'main': { kind: 'keyed', scope: 'root' },
         'rightbar': { kind: 'single', scope: 'root' },
+        'shell.topbar': { kind: 'single', scope: 'root' },
         'shell.bottom': { kind: 'single', scope: 'root' },
         'shell.overlay': { kind: 'list', scope: 'root' },
         'shell.leading': { kind: 'single', scope: 'root' },

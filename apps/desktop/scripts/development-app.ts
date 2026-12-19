@@ -11,6 +11,10 @@ export interface DevelopmentAppOptions {
   readonly directory: string
   readonly home: string
   readonly userData: string
+  /** Prepared runtime directory preserved across Launch Services cold starts. */
+  readonly primaryRuntimeDir: string
+  /** Optional PEM trust bundle passed to the packaged Host subprocess. */
+  readonly nodeExtraCaCerts?: string
   readonly mainPort: number
   readonly rendererPort: number
   readonly hostPort: number
@@ -65,10 +69,13 @@ export function developmentLauncher(options: DevelopmentAppOptions, bundle: stri
     DSH_DESKTOP_DEV_APP: '1',
     DSH_DESKTOP_HOST_INSPECT_PORT: String(options.hostPort),
     DSH_DESKTOP_OPEN_DEVTOOLS: options.openDevtools,
+    DSH_DESKTOP_PRIMARY_RUNTIME_DIR: options.primaryRuntimeDir,
+    ...(options.nodeExtraCaCerts === undefined ? {} : { DSH_DESKTOP_NODE_EXTRA_CA_CERTS: options.nodeExtraCaCerts }),
     ELECTRON_ENABLE_LOGGING: '1',
   }
   const args = [
     join(bundle, 'Contents', 'MacOS', 'Electron'),
+    '--disable-gpu',
     `--inspect=127.0.0.1:${String(options.mainPort)}`,
     `--remote-debugging-port=${String(options.rendererPort)}`,
     `--user-data-dir=${options.userData}`,

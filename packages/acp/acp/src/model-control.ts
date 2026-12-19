@@ -4,6 +4,7 @@ import type { SessionConfigOption, SessionConfigValueId } from '@agentclientprot
 import { type Model, type ModelSelection } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ReasoningEffortId, LlmCallConfig, LlmRuntime } from '@deepseek-ai/dsh-llm'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 
 const MODEL_CONFIG_ID = 'model'
 const REASONING_CONFIG_ID = 'reasoning_effort'
@@ -40,6 +41,7 @@ export class AcpModelControl {
   constructor(
     private readonly llm: LlmRuntime,
     private readonly model: Model,
+    private readonly sessionId: SessionId,
   ) {}
 
   /**
@@ -70,7 +72,7 @@ export class AcpModelControl {
         await this.resolveSelection(selected, signal)
         this.model.select(selected)
       } else if (configId === REASONING_CONFIG_ID) {
-        const info = await this.llm.resolveModelInfo(current.provider, current.model, signal)
+        const info = await this.llm.resolveModelInfo(current.provider, current.model, signal, this.sessionId)
         const providerDefault = value === PROVIDER_DEFAULT_REASONING_VALUE
           && info.reasoning?.defaultEffort === undefined
         if (
@@ -115,7 +117,7 @@ export class AcpModelControl {
     const choices = new Map<SessionConfigValueId, ModelSelection>()
     const groups = await Promise.all(this.llm.listProviders().map(async (provider) => {
       try {
-        const models = await this.llm.listModels(provider.id)
+        const models = await this.llm.listModels(provider.id, this.sessionId)
         const entries = models.map((model) => {
           const choice: ModelChoice = {
             value: modelValue(provider.id, model.id),
@@ -152,7 +154,7 @@ export class AcpModelControl {
       options: groups.filter(group => group.options.length > 0),
     }]
     const info = routeAvailable
-      ? await this.llm.resolveModelInfo(resolved.provider, resolved.model, signal)
+      ? await this.llm.resolveModelInfo(resolved.provider, resolved.model, signal, this.sessionId)
       : undefined
     if (info?.reasoning !== undefined) {
       options.push({
@@ -180,7 +182,7 @@ export class AcpModelControl {
 
   /** Validate an exact route and retain only Agent-owned selection fields. */
   private async resolveSelection(selection: ModelSelection, signal?: AbortSignal): Promise<ModelSelection> {
-    const resolved: LlmCallConfig = await this.llm.resolveCallConfig(selection, signal)
+    const resolved: LlmCallConfig = await this.llm.resolveCallConfig(selection, signal, this.sessionId)
     return {
       provider: resolved.provider,
       model: resolved.model,

@@ -2,7 +2,10 @@ import type { ProductEvent } from '@deepseek-ai/dsh-client-product-analytics/typ
 /** Native welcome operations using the shared Web authentication and RPC APIs. */
 
 import { randomUUID } from 'node:crypto'
-import { desktopAccountBackend, type DesktopAccountBackend } from './account-backend.ts'
+import WebSocket from 'ws'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { parseRemoteStreamServerMessage, REMOTE_STREAM_MUX_PATH } from '@deepseek-ai/dsh-api-gateway/stream-protocol'
+import type { UouoAccountSnapshot, UouoLoginAttemptId, UouoLoginRequest, UouoLogoutResult, UouoTenantId, UouoUserId } from '@deepseek-ai/dsh-uouowork-account/types'
 
 /** Metadata needed before the native entry or workspace becomes visible. */
 export interface WelcomeState {
@@ -18,7 +21,7 @@ export interface WelcomeState {
 export interface DesktopWelcomeBackend {
   /** @returns the current Host policy; every read observes live configuration. */
   analyticsEnabled(): Promise<boolean>
-  readonly account: DesktopAccountBackend
+  readonly account: DesktopUouoAccountBackend
   /** @param event - desktop-owned fields. @returns after local Host intake. */
   report(event: ProductEvent): Promise<void>
   /** @returns Configured-key presence and the shared language and theme preferences, without credential values. */
@@ -30,6 +33,153 @@ export interface DesktopWelcomeBackend {
    * @returns A safe write outcome without provider diagnostics.
    */
   save(apiKey: string): Promise<{ ok: boolean }>
+}
+
+/** Native read, login and logout operations over the Host-owned Uouo account Remote. */
+export interface DesktopUouoAccountBackend {
+  /** @returns validated origin used by Uouo Office and authorization windows. */
+  getServiceOrigin(): Promise<string>
+  /** @returns current identity and tenant snapshot, without the Platform bearer. */
+  getSnapshot(): Promise<UouoAccountSnapshot>
+  /** @param tenantId - optional tenant requested by the authorize page. @returns PKCE request with a loopback callback. */
+  startLogin(tenantId?: UouoTenantId): Promise<UouoLoginRequest>
+  /** @param attemptId - pending login to cancel. @returns current safe account state. */
+  cancelLogin(attemptId: UouoLoginAttemptId): Promise<UouoAccountSnapshot>
+  /** @returns local sign-out result after all model calls have been aborted. */
+  logout(): Promise<UouoLogoutResult>
+  /** @param tenantId - active tenant membership. @returns updated account state. */
+  switchTenant(tenantId: UouoTenantId): Promise<UouoAccountSnapshot>
+  /** @param listener - safe snapshot recipient. @param failed - stream transport failure. @returns stream disposer. */
+  watch(listener: (state: UouoAccountSnapshot) => void, failed: () => void): () => void
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Decode a Host account response received over the native HTTP boundary. */
+function uouoSnapshot(value: unknown): UouoAccountSnapshot {
+  if (!object(value) || (value.status !== 'signed-in' && value.status !== 'signed-out')
+    || !Array.isArray(value.tenants) || !(value.activeTenantId === null || typeof value.activeTenantId === 'string')) {
+    throw new Error('desktop welcome: invalid Uouo Work account snapshot')
+  }
+  const tenants = value.tenants.map((tenant): UouoAccountSnapshot['tenants'][number] => {
+    if (!object(tenant) || typeof tenant.tenantId !== 'string' || typeof tenant.name !== 'string' || tenant.status !== 'active'
+      || (tenant.tenantSlug !== undefined && typeof tenant.tenantSlug !== 'string')
+      || (tenant.role !== undefined && typeof tenant.role !== 'string')) {
+      throw new Error('desktop welcome: invalid Uouo Work tenant')
+    }
+    return { tenantId: brandString<UouoTenantId>(tenant.tenantId), name: tenant.name, status: 'active',
+      ...(typeof tenant.tenantSlug === 'string' ? { tenantSlug: tenant.tenantSlug } : {}),
+      ...(typeof tenant.role === 'string' ? { role: tenant.role } : {}) }
+  })
+  let user: UouoAccountSnapshot['user'] = null
+  if (value.user !== null) {
+    if (!object(value.user) || typeof value.user.id !== 'string' || typeof value.user.email !== 'string'
+      || typeof value.user.name !== 'string'
+      || (value.user.matrixUsername !== undefined && typeof value.user.matrixUsername !== 'string')) {
+      throw new Error('desktop welcome: invalid Uouo Work user')
+    }
+    user = { id: brandString<UouoUserId>(value.user.id), email: value.user.email, name: value.user.name,
+      ...(typeof value.user.matrixUsername === 'string' ? { matrixUsername: value.user.matrixUsername } : {}) }
+  }
+  let attempt: UouoAccountSnapshot['attempt'] = null
+  if (value.attempt !== null) {
+    if (!object(value.attempt) || typeof value.attempt.id !== 'string'
+      || (value.attempt.phase !== 'waiting' && value.attempt.phase !== 'exchanging' && value.attempt.phase !== 'failed')
+      || (value.attempt.message !== undefined && typeof value.attempt.message !== 'string')) {
+      throw new Error('desktop welcome: invalid Uouo Work login attempt')
+    }
+    attempt = { id: brandString<UouoLoginAttemptId>(value.attempt.id), phase: value.attempt.phase,
+      ...(typeof value.attempt.message === 'string' ? { message: value.attempt.message } : {}) }
+  }
+  return { status: value.status, user, tenants, activeTenantId: value.activeTenantId === null
+    ? null : brandString<UouoTenantId>(value.activeTenantId), attempt }
+}
+
+function uouoOrigin(value: unknown): string {
+  if (typeof value !== 'string') throw new Error('desktop welcome: invalid Uouo Work origin')
+  let url: URL
+  try { url = new URL(value) }
+  catch { throw new Error('desktop welcome: invalid Uouo Work origin') }
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash
+    || !(url.protocol === 'https:' || (loopback && url.protocol === 'http:'))) {
+    throw new Error('desktop welcome: invalid Uouo Work origin')
+  }
+  return url.origin
+}
+
+/** Connect Desktop-owned authentication controls to the Uouo account Remote. */
+function desktopUouoAccountBackend(
+  hostOrigin: string,
+  invoke: (request: { namespace: string; method: string; args: Record<string, unknown> }, signal?: AbortSignal) => Promise<unknown>,
+  cookie: string,
+): DesktopUouoAccountBackend {
+  const call = async (method: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<unknown> =>
+    invoke({ namespace: 'uouoworkAccount', method, args }, signal)
+  const getServiceOrigin = async (): Promise<string> => uouoOrigin(await call('getServiceOrigin'))
+  return {
+    getServiceOrigin,
+    getSnapshot: async () => uouoSnapshot(await call('getSnapshot')),
+    async startLogin(tenantId) {
+      const value = await call('startLogin', tenantId === undefined ? {} : { tenantId })
+      if (!object(value) || typeof value.attemptId !== 'string' || typeof value.authorizeUrl !== 'string'
+        || typeof value.redirectUri !== 'string') throw new Error('desktop welcome: invalid Uouo Work login request')
+      const serviceOrigin = await getServiceOrigin()
+      const authorizeUrl = new URL(value.authorizeUrl)
+      const redirectUri = new URL(value.redirectUri)
+      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(redirectUri.hostname)
+      if (authorizeUrl.origin !== serviceOrigin || authorizeUrl.username || authorizeUrl.password
+        || redirectUri.protocol !== 'http:' || !loopback || redirectUri.username || redirectUri.password) {
+        throw new Error('desktop welcome: rejected Uouo Work login destination')
+      }
+      return { attemptId: brandString<UouoLoginAttemptId>(value.attemptId), authorizeUrl: authorizeUrl.href,
+        redirectUri: redirectUri.href }
+    },
+    async cancelLogin(attemptId) {
+      await call('cancelLogin', { attemptId })
+      return uouoSnapshot(await call('getSnapshot'))
+    },
+    async logout() {
+      const value = await call('logout')
+      if (!object(value) || (value.revocation !== 'confirmed' && value.revocation !== 'unconfirmed' && value.revocation !== 'no-session')) {
+        throw new Error('desktop welcome: invalid Uouo Work logout result')
+      }
+      return { state: uouoSnapshot(value.state), revocation: value.revocation }
+    },
+    async switchTenant(tenantId) { return uouoSnapshot(await call('switchTenant', { tenantId })) },
+    watch(listener, failed) {
+      let closed = false
+      let socket: WebSocket | undefined
+      let retry: ReturnType<typeof setTimeout> | undefined
+      const connect = (): void => {
+        if (closed) return
+        const streamId = randomUUID()
+        const url = new URL(REMOTE_STREAM_MUX_PATH, hostOrigin)
+        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+        socket = new WebSocket(url, { headers: { cookie, origin: hostOrigin }, maxPayload: 65_536 })
+        socket.on('open', () => socket?.send(JSON.stringify({ type: 'open', streamId, endpoint: 'uouoworkAccount/watch', payload: { args: {} } })))
+        socket.on('message', (data) => {
+          try {
+            const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data)
+            const frame = parseRemoteStreamServerMessage(bytes.toString('utf8'))
+            if (frame.streamId !== streamId) return
+            if (frame.type === 'item' && object(frame.value) && frame.value.type === 'snapshot') listener(uouoSnapshot(frame.value.state))
+            else if (frame.type === 'error' || frame.type === 'end') socket?.close()
+          } catch { socket?.close() }
+        })
+        socket.on('error', () => socket?.close())
+        socket.on('close', () => {
+          if (closed) return
+          failed()
+          retry = setTimeout(connect, 1000)
+        })
+      }
+      connect()
+      return () => { closed = true; clearTimeout(retry); socket?.close() }
+    },
+  }
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -68,7 +218,7 @@ export function connectDesktopWelcome(
     }
     return envelope.result.value
   }
-  const account = desktopAccountBackend(origin, invoke, cookie)
+  const account = desktopUouoAccountBackend(origin, invoke, cookie)
   const settingsAndReference = async () => {
     const settings = await invoke({ namespace: 'settings', method: 'describe', args: {} })
     if (!record(settings) || !Array.isArray(settings.namespaces)) throw new Error('desktop welcome: missing settings namespaces')
@@ -122,7 +272,7 @@ export function connectDesktopWelcome(
     }
     if (ref !== undefined && !record(states[ref])) throw new Error('desktop welcome: missing credential metadata')
     return {
-      loggedIn: (await account.state()).status === 'credential-stored',
+      loggedIn: (await account.getSnapshot()).status === 'signed-in',
       hasApiKey: Object.values(states).some(value => record(value) && value.configured === true),
       writable: ref !== undefined && record(states[ref]) && states[ref].writable === true,
       localePreference: localePreference(namespaces),

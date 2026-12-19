@@ -320,7 +320,7 @@ describe('ModelSelect reasoning effort', () => {
     expect(screen.queryByRole('group', { name: '模型与推理等级' })).toBeNull()
   })
 
-  it.each([null, state().current])('shows loading until the catalog and Session projection are both ready (%j)', async (current) => {
+  it.each([null, state().current])('shows the fallback label until the catalog and Session projection are both ready (%j)', async (current) => {
     const directory = createSnapshotStore<ModelDirectoryState>(state({
       current,
       routable: null,
@@ -336,8 +336,8 @@ describe('ModelSelect reasoning effort', () => {
       t={t}
     />)
 
-    expect(screen.getByRole('button', { name: '正在加载模型…' }).textContent)
-      .toContain('正在加载模型…')
+    expect(screen.getByRole('button', { name: '请选择模型' }).textContent)
+      .toContain('请选择模型')
     directory.set(state())
     await waitFor(() => {
       expect(screen.getByRole('button', {

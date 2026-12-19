@@ -93,6 +93,9 @@
       "path": "../../account/deepseek-account"
     },
     {
+      "path": "../../account/uouowork-account"
+    },
+    {
       "path": "../../web/web"
     }
   ]

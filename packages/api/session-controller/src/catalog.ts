@@ -7,26 +7,29 @@ import type { LlmModelInfo } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import type {
   ModelCatalog,
+  ModelCatalogRequest,
   ModelReasoning,
   ModelSelection,
 } from './types.ts'
 
 /**
- * Build the browser model catalog without requiring a Session.
+ * Build the browser model catalog, using a Session only for tenant-bound routes.
  * @param ctx - Host context carrying the live LLM registry.
  * @param defaultSelection - deployment default used before a Session selects a model.
+ * @param request - optional Session identity for tenant-bound provider catalogs.
  * @returns successful non-empty provider groups and isolated provider failures.
  */
 export async function buildModelCatalog(
   ctx: Context,
   defaultSelection: ModelSelection = ctx.agentDefaultModel.currentSelection(),
+  request: ModelCatalogRequest = {},
 ): Promise<ModelCatalog> {
   const providers = ctx.llm.listProviders()
   const catalog = await Promise.all(providers.map(async (provider) => {
     try {
-      const models = await ctx.llm.listModels(provider.id)
+      const models = await ctx.llm.listModels(provider.id, request.sessionId)
       const entries = await Promise.all(models.map(async (model) => {
-        const resolved = await ctx.llm.resolveModelInfo(provider.id, model.id)
+        const resolved = await ctx.llm.resolveModelInfo(provider.id, model.id, undefined, request.sessionId)
         const reasoning: ModelReasoning | undefined = resolved.reasoning === undefined
           ? undefined
           : {
@@ -45,6 +48,7 @@ export async function buildModelCatalog(
           ...(model.description === undefined ? {} : { description: model.description }),
           ...(reasoning === undefined ? {} : { reasoning }),
           ...(model.badge === undefined ? {} : { badge: model.badge }),
+          ...model.requiresExplicitSelection === true ? { requiresExplicitSelection: true } : {},
         }
       }))
       return {
@@ -76,12 +80,17 @@ export async function buildModelCatalog(
  * Check a GUI selection against the current available provider catalog.
  * @param ctx - Host LLM registry.
  * @param selection - stored or explicitly requested selection.
+ * @param sessionId - optional Session selecting tenant-bound provider catalogs.
  * @returns whether the exact model is currently advertised as available.
  */
-export async function modelAvailable(ctx: Context, selection: ModelSelection): Promise<boolean> {
+export async function modelAvailable(
+  ctx: Context,
+  selection: ModelSelection,
+  sessionId?: ModelCatalogRequest['sessionId'],
+): Promise<boolean> {
   if (!ctx.llm.listProviders().some(provider => provider.id === selection.provider)) return false
   let models: readonly LlmModelInfo[]
-  try { models = await ctx.llm.listModels(selection.provider) }
+  try { models = await ctx.llm.listModels(selection.provider, sessionId) }
   catch (error) {
     throw new RemoteError('session/model-unavailable',
       error instanceof Error ? error.message : String(error),
