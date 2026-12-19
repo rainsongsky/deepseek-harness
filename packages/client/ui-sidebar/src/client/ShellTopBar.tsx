@@ -1,8 +1,8 @@
 /** Full-width navigation for tenant, session, settings, and account actions. */
 import {
   IconNewChatOutlineRegular, IconSearchOutlineRegular, ShortcutKeys, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ShellTopbarInjected } from './contract/slots.ts'
 import css from './ShellTopBar.module.css'
 

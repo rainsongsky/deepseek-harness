@@ -11,7 +11,7 @@
     { "path": "../../util/brand" },
     { "path": "../../credentials/credentials" },
     { "path": "../../util/error" },
-    { "path": "../../host/webserver" },
+    { "path": "../../host/webserver/tsconfig.client.json" },
     { "path": "../../client/remote-connection/tsconfig.host.json" },
     { "path": "../../core/session" },
     { "path": "../../storage/storage-domain" },

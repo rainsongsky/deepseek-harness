@@ -1,11 +1,11 @@
 /** Tenant selection and Office/Agent mode switching in the application topbar. */
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import {
   IconBriefcaseOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular,
   IconPlusOutlineRegular, IconSparkleRegular, IconUsersOutlineRegular, Menu, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AccountMenuInjected } from './AccountMenu.tsx'
 import css from './WorkspaceHeaderControls.module.css'
 
@@ -86,6 +86,11 @@ export function WorkspaceHeaderControls({
       // The shared account state exposes the localized operation failure.
     }).finally(() => { setBusy(false) })
   }
+  const handleTenantSelect = useCallback((id: string) => {
+    if (id === 'retry-tenants') run(retryTenants)
+    else if (id === 'create-enterprise' || id === 'join-enterprise') switchToOffice()
+  }, [run, retryTenants, switchToOffice])
+  const closeTenantMenu = useCallback(() => { setTenantMenuOpen(false) }, [])
 
   return <div className={css.root}>
     {signedIn && <Menu
@@ -101,11 +106,8 @@ export function WorkspaceHeaderControls({
         { id: 'create-enterprise', label: t('createEnterprise'), icon: <IconPlusOutlineRegular size={16} /> },
         { id: 'join-enterprise', label: t('joinEnterprise'), icon: <IconUsersOutlineRegular size={16} /> },
       ]}
-      onSelect={(id) => {
-        if (id === 'retry-tenants') run(retryTenants)
-        else if (id === 'create-enterprise' || id === 'join-enterprise') switchToOffice()
-      }}
-      onClose={() => { setTenantMenuOpen(false) }}
+      onSelect={handleTenantSelect}
+      onClose={closeTenantMenu}
       anchor={<Tooltip label={`${t('switchTenant')}${activeTenant === undefined ? '' : `: ${activeTenant.name}`}`} side="bottom" portal>
         <button
           type="button"

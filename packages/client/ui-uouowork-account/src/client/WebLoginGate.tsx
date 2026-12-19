@@ -1,8 +1,8 @@
 /** Block the Web workspace until its Host-owned Uouo Work account is signed in. */
-import { useState } from 'react'
-import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useState } from 'react'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { UouoAccountUiState } from './account-ui.ts'
 import css from './WebLoginGate.module.css'
 
@@ -32,6 +32,30 @@ export function UouoWebLoginGate({ useAccount, isDesktop, requestLogin, cancelLo
   const [busy, setBusy] = useState(false)
   const [loginFailure, setLoginFailure] = useState(false)
   const [loginFailureCode, setLoginFailureCode] = useState<string | null>(null)
+  const start = useCallback((): void => {
+    if (busy || account.loading) return
+    setBusy(true)
+    setLoginFailure(false)
+    setLoginFailureCode(null)
+    const tab = window.open('about:blank', '_blank')
+    if (tab !== null) tab.opener = null
+    void requestLogin((url) => {
+      if (tab !== null && !tab.closed) tab.location.replace(url)
+    }).catch((error: unknown) => {
+      if (tab !== null && !tab.closed) tab.close()
+      setLoginFailureCode(readSafeErrorCode(error))
+      setLoginFailure(true)
+    }).finally(() => { setBusy(false) })
+  }, [account.loading, busy, requestLogin])
+  const cancel = useCallback((): void => {
+    if (busy) return
+    setBusy(true)
+    setLoginFailure(false)
+    setLoginFailureCode(null)
+    void cancelLogin().catch(() => { setLoginFailure(true) }).finally(() => { setBusy(false) })
+  }, [busy, cancelLogin])
+  const closeModal = useCallback((): void => {}, [])
+  const reload = useCallback((): void => { window.location.reload() }, [])
   const signedIn = account.snapshot?.status === 'signed-in'
     && account.error !== 'connection'
   if (isDesktop || signedIn) return null
@@ -51,31 +75,7 @@ export function UouoWebLoginGate({ useAccount, isDesktop, requestLogin, cancelLo
   else if (failed || account.error !== null) description = t('loginFailed')
   else if (active) description = attempt?.phase === 'exchanging' ? t('loginExchanging') : t('loginWaiting')
 
-  const start = (): void => {
-    if (busy || account.loading) return
-    setBusy(true)
-    setLoginFailure(false)
-    setLoginFailureCode(null)
-    const tab = window.open('about:blank', '_blank')
-    if (tab !== null) tab.opener = null
-    void requestLogin((url) => {
-      if (tab !== null && !tab.closed) tab.location.replace(url)
-    }).catch((error: unknown) => {
-      if (tab !== null && !tab.closed) tab.close()
-      setLoginFailureCode(readSafeErrorCode(error))
-      setLoginFailure(true)
-    }).finally(() => { setBusy(false) })
-  }
-
-  const cancel = (): void => {
-    if (busy) return
-    setBusy(true)
-    setLoginFailure(false)
-    setLoginFailureCode(null)
-    void cancelLogin().catch(() => { setLoginFailure(true) }).finally(() => { setBusy(false) })
-  }
-
-  return <Modal open headless title={t('loginTitle')} onClose={() => {}} className={css.dialog as string}>
+  return <Modal open headless title={t('loginTitle')} onClose={closeModal} className={css.dialog as string}>
     <div className={css.content}>
       <span className={css.mark} aria-hidden="true">{t('brandMark')}</span>
       <h1 className={css.title}>{t('loginTitle')}</h1>
@@ -91,7 +91,7 @@ export function UouoWebLoginGate({ useAccount, isDesktop, requestLogin, cancelLo
           {t('cancel')}
         </Button>}
         {!active && !account.loading && <Button variant="primary" className={css.primaryButton} disabled={busy}
-          data-modal-autofocus onClick={account.error === 'connection' ? () => { window.location.reload() } : start}>
+          data-modal-autofocus onClick={account.error === 'connection' ? reload : start}>
           {failed || account.error !== null ? t('retry') : t('signIn')}
         </Button>}
       </div>

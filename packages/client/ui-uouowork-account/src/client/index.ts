@@ -23,7 +23,7 @@ import { WorkspaceHeaderControls, type WorkspaceHeaderControlsInjected } from '.
 import { UouoBrandMark, UouoBrandName, UouoHeroTitle, UouoSidebarBrandMark } from './UouoBrand.tsx'
 import { en, zh, type UouoAccountKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Uouo Work identity, tenant, and mode controls. */
     'uouowork.account': UouoAccountKey
@@ -172,8 +172,7 @@ export function apply(ctx: Context): void {
       }
     }
     try {
-      const result = await ctx.remote.session.initializeDefaultModel()
-      if (!result.ok) console.error('[uouowork-account] default model initialization was refused')
+      await ctx.remote.models.initializeDefaultModel()
     } catch (error) {
       console.error('[uouowork-account] default model initialization failed', error)
     }

@@ -2,25 +2,27 @@
 
 /** Minimal Electron application operations needed for instance ownership. */
 export interface DesktopSingleInstanceApplication {
-  requestSingleInstanceLock(): boolean
+  requestSingleInstanceLock(data?: Record<string, string>): boolean
   quit(): void
-  on(event: 'second-instance', listener: (event: unknown, commandLine: readonly string[]) => void): unknown
+  on(event: 'second-instance', listener: (event: unknown, argv: string[], cwd: string, data: unknown) => void): unknown
 }
 
 /**
  * Claim the process-lifetime Desktop lock and route later launches to the owner.
  * @param application - Electron application singleton.
- * @param routeLaunch - route a later launch's command line or focus the owner when it has no arguments.
+ * @param routeLaunch - route a later launch's command line (deep links) or focus the owner when idle.
+ * @param launch - Optional AppImage identity forwarded to the owner.
  * @returns true only in the process that may access the Desktop profile.
  */
 export function claimDesktopSingleInstance(
   application: DesktopSingleInstanceApplication,
-  routeLaunch: (commandLine: readonly string[]) => void,
+  routeLaunch: (commandLine: readonly string[], data: unknown) => void,
+  launch?: Record<string, string>,
 ): boolean {
-  if (!application.requestSingleInstanceLock()) {
+  if (!(launch ? application.requestSingleInstanceLock(launch) : application.requestSingleInstanceLock())) {
     application.quit()
     return false
   }
-  application.on('second-instance', (_event, commandLine) => { routeLaunch(commandLine) })
+  application.on('second-instance', (_event, commandLine, _cwd, data) => { routeLaunch(commandLine, data) })
   return true
 }

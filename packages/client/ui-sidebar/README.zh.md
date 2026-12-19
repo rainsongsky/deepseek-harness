@@ -7,7 +7,7 @@ kind: "package-reference"
 
 [English](README.md) | 中文
 
-桌面端产品事件使用可选的[产品埋点服务](../product-analytics/README.zh.md)，不包含普通 Web 交互。
+桌面端和 Web 交互遵循[产品采集策略](../product-analytics/README.zh.md)。
 
 ## 概述
 
@@ -55,15 +55,15 @@ root 作用域的 `sidebar.panellist.actions` list 有注册项时，导航区�
 
 侧栏收起时，顶部展开按钮承载可选、不可交互的 `sidebar.toggle.badge` slot。占用方提供状态和提示内容，不增加操作，也不改变按钮的导航行为。
 
-root 作用域的 `sidebar.session.action` 是包裹新建会话行内容的 HOC 层：占用方以 `children` 收到该行的 Tooltip 与按钮，再把它们（可再包裹）连同自己的控件一起返回，因此无需新增包裹元素即可装饰该行。占用方只收到 `wide`；不添加任何内容时必须原样返回 `children`。展开态下这些控件与新建会话按钮同处一行，按钮占据剩余宽度；收起态下它们纵向排在新建会话图标下方。该行只在新建会话按钮渲染时渲染，各占用方仍自行检查访问权限。
+root 作用域的 `sidebar.session.action` HOC slot 包裹新建会话按钮及其 Tooltip。每层收到的 owner prop 只有 `wide`，并将 `children`（可再包裹）与自己的控件一起渲染。不添加任何内容的层必须返回 `children`。展开态下这些控件与新建会话按钮同处一行，按钮占据剩余宽度；收起态下它们纵向排在新建会话图标下方。该行只在新建会话按钮渲染时渲染，各占用方仍自行检查访问权限。
 
-展开内容跟随框架的列宽及其过渡。实时收起时，内容固定在展开宽度淡出，上方控件共用同一段透明度渐变，并向左平移进入 56px 轨道，由布局的栏滑动结束整段动画。页面初始即为收起状态时会静态渲染轨道；减少动态效果模式会禁用两段过渡。固定在底部的 `sidebar.settings` 控件共用相同的透明度渐变时序，但不发生横向位移。
+展开内容跟随框架的列宽及其过渡：布局 owner 份额报告 `animating` 时，侧边栏沿框架轨道的同一条曲线缓动自身宽度。实时收起时，内容固定在展开宽度淡出，上方控件共用同一段透明度渐变，并向左平移进入 56px 轨道，由布局的栏滑动结束整段动画。页面初始即为收起状态时会静态渲染轨道；减少动态效果模式会禁用两段过渡。固定在底部的 `sidebar.settings` 控件共用相同的透明度渐变时序，但不发生横向位移。
 
 在 Windows Electron 中，`html[data-windows-titlebar]` 将两种状态下的侧栏开关固定在顶栏左上角，仅在展开态与新建会话按钮左边缘对齐。展开态品牌位于顶栏下方、新建会话按钮上方，按钮上方额外留出 8px。收起后，品牌和侧栏内容隐藏，新建会话按钮排在侧栏开关与 Desktop 菜单之间。侧栏在收起态将根元素的 `--dsh-windows-menu-start` 设为 84px；Desktop preload 使用它将菜单放在新建会话之后，展开态默认为 48px。顶栏图标按钮采用紧凑控件圆角的 28px 控件，图标为居中 16px，并从窗口拖拽区域中排除。侧栏开关与新建会话的悬停提示在顶栏下方展开，Desktop 菜单文字不会盖住它们；占用 `sidebar.toggle.badge` 的控件自行决定气泡展开方向。
 
 ### macOS 桌面
 
-在 `html[data-platform='darwin']`（仅由桌面 preload 设置）下，原生标题栏位于共用的满宽 52px 顶栏上方。顶栏承载窗口拖拽区；共享的 app-region 规则保证其控件仍可点击。侧栏原有顶部条在新顶栏挂载时隐藏；下方展开品牌行保持可见并标记 `data-window-drag`，侧栏开关位于该行右侧。macOS 上品牌 wordmark 不负责新建会话，专用顶栏按钮保留该操作。没有满宽顶栏时，侧栏仍使用标题栏条中的开关。收起时侧栏整列隐藏而非保留轨道。本包向框架的 `shell.leading` 座（ui-layout）注册 `HeaderLeadingControls`；仅当侧栏列隐藏时，框架才在顶栏左侧、所有主面板上方挂载打开侧栏和 New Session 控件。[Desktop 参考](../../../apps/desktop/README.zh.md)负责窗口集成。
+在 `html[data-platform='darwin']`（仅由桌面 preload 设置）下，原生标题栏位于共用的满宽 52px 顶栏上方。顶栏承载窗口拖拽区；共享的 app-region 规则保证其控件仍可点击。侧栏原有顶部条在新顶栏挂载时隐藏；下方展开品牌行保持可见并标记 `data-window-drag`，侧栏开关位于该行右侧。macOS 上品牌 wordmark 不负责新建会话，专用顶栏按钮保留该操作。没有满宽顶栏时，侧栏仍使用标题栏条中的开关。收起时侧栏整列隐藏而非保留轨道。本包向框架的 `shell.leading` 座（ui-layout）注册 `HeaderLeadingControls`；仅当侧栏列隐藏时，框架才在顶栏左侧、所有主面板上方挂载打开侧栏和 New Session 控件。新建会话按钮底色和底部滚动渐隐随原生全屏状态变化进行过渡；减少动态效果时禁用这些过渡。[Desktop 参考](../../../apps/desktop/README.zh.md)负责窗口集成。
 
 ### 滚动条
 
@@ -115,7 +115,7 @@ root 作用域的 `sidebar.session.action` 是包裹新建会话行内容的 HOC
 - [ui-settings](../ui-settings/README.zh.md)——在 `sidebar.settings` 注册触发行与设置面板的设置领域底座。
 - [ui-layout](../ui-layout/README.zh.md)——折叠所使用轨道与栏状态的布局 owner。
 - [ui-theme](../ui-theme/README.zh.md)——外壳所重新绑定的滚动条 token 间接层。
-- [slot 系统标准](../../../.agents/notes/implemented/architecture/2026-07-22-slot-type-chain-implementation.zh.md)——席位背后的组合模型。
+- [Web Client Slots](../../../docs/subsystems/slots.zh.md)——席位背后的组合模型。
 
 -----
 

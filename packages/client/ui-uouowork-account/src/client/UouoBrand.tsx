@@ -1,18 +1,18 @@
 /** Uouo Work marks and wordmarks for the sidebar and blank-session home. */
 import type { HeroBrandMarkOwnerProps, HeroBrandTitleOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SidebarBrandMarkOwnerProps, SidebarBrandNameOwnerProps } from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import css from './UouoBrand.module.css'
 
 type UouoBrandMarkProps = HeroBrandMarkOwnerProps & PropsLocale<'uouowork.account'>
 
 /**
  * Render the Uouo monogram at the requested size.
- * @param props - host-requested mark size and optional class.
+ * @param props - host-requested mark size and localized labels.
  * @returns the accessible decorative mark.
  */
-export function UouoBrandMark({ size, className, t }: UouoBrandMarkProps) {
-  return <span aria-hidden="true" className={[css.mark, className].filter(Boolean).join(' ')}
+export function UouoBrandMark({ size, t }: UouoBrandMarkProps) {
+  return <span aria-hidden="true" className={css.mark}
     style={{ width: size, height: size, fontSize: size * 0.58 }}>{t('brandMark')}</span>
 }
 

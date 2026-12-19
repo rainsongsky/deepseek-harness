@@ -1,11 +1,11 @@
 /** Topbar account menu and sign-in dialog. */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Button, IconCheckOutlineRegular, IconChevronRightOutlineRegular,
   IconCloseOutlineRegular, IconGlobeOutlineRegular, IconLightOutlineRegular, IconMailUnreadOutlineRegular,
   IconQuestionOutlineRegular, IconRightUpOutlineRegular, IconSettingsOutlineRegular, IconUserOutlineRegular, Menu, Modal,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { LocaleSnapshot } from '@deepseek-ai/dsh-client-locale/client'
 import type { UouoTenantId, UouoUserId, UouoWorkPage } from '@deepseek-ai/dsh-uouowork-account/types'
@@ -113,7 +113,7 @@ export function AccountMenu({ compact, useAccount, useLocale, usePreferences, is
   const accessibleLabel = signedIn
     ? [t('agentMode'), user.name, user.email, activeTenant?.name].filter(Boolean).join(', ')
     : [t('agentMode'), label, accountStatusText(accountStatus, t)].join(', ')
-  const start = (): void => {
+  const start = useCallback((): void => {
     setBusy(true)
     setLoginFailure(false)
     let tab: Window | null = null
@@ -124,21 +124,21 @@ export function AccountMenu({ compact, useAccount, useLocale, usePreferences, is
     void requestLogin((url) => {
       if (tab !== null && !tab.closed) tab.location.replace(url)
     }).catch(() => { setLoginFailure(true) }).finally(() => { setBusy(false) })
-  }
+  }, [isDesktop, requestLogin])
   const beginLogin = (): void => {
     setLoginOpen(true)
     setLoginFailure(false)
     start()
   }
-  const cancel = (): void => {
+  const cancel = useCallback((): void => {
     if (busy) return
     setBusy(true)
     void cancelLogin().then(() => { setLoginOpen(false) }).catch(() => { setLoginFailure(true) })
       .finally(() => { setBusy(false) })
-  }
-  const reopen = (): void => {
+  }, [busy, cancelLogin])
+  const reopen = useCallback((): void => {
     void reopenAuthorization().catch(() => { setLoginFailure(true) })
-  }
+  }, [reopenAuthorization])
   const run = (action: () => Promise<void>): void => {
     setMenuOpen(false)
     setBusy(true)
@@ -170,11 +170,15 @@ export function AccountMenu({ compact, useAccount, useLocale, usePreferences, is
       setMenuNotice('openFailed')
     }).finally(() => { setBusy(false) })
   }
-  const handleClose = (): void => {
+  const handleClose = useCallback((): void => {
     setMenuOpen(false)
     setOpenPanel(null)
     setMenuNotice(null)
-  }
+  }, [])
+  const closePanel = useCallback((): void => { setOpenPanel(null) }, [])
+  const selectLocale = useCallback((id: string): void => { setLocale(id); setOpenPanel(null) }, [setLocale])
+  const selectTheme = useCallback((id: string): void => { setTheme(id); setOpenPanel(null) }, [setTheme])
+  const closeLogin = useCallback((): void => { if (!busy) setLoginOpen(false) }, [busy])
   const chooseAvatarFile = (file: File): void => {
     const userId = user?.id
     if (userId === undefined) return
@@ -273,8 +277,8 @@ export function AccountMenu({ compact, useAccount, useLocale, usePreferences, is
         <span>{t('messages')}</span>
       </button>
       <Menu open={openPanel === 'language'} items={languageItems}
-        side="right" portal maxVisibleRows={5} listClassName={css.choiceMenu} onClose={() => { setOpenPanel(null) }}
-        onSelect={(id) => { setLocale(id); setOpenPanel(null) }}
+        side="right" portal maxVisibleRows={5} listClassName={css.choiceMenu} onClose={closePanel}
+        onSelect={selectLocale}
         anchor={<button type="button" className={css.menuItem} data-open={openPanel === 'language' || undefined}
           aria-haspopup="menu" aria-expanded={openPanel === 'language'}
           onClick={() => { setOpenPanel(value => value === 'language' ? null : 'language'); setMenuNotice(null) }}>
@@ -284,8 +288,8 @@ export function AccountMenu({ compact, useAccount, useLocale, usePreferences, is
           <IconChevronRightOutlineRegular size={15} className={css.chevron} />
         </button>} />
       <Menu open={openPanel === 'theme'} items={themeItems}
-        side="right" portal listClassName={css.choiceMenu} onClose={() => { setOpenPanel(null) }}
-        onSelect={(id) => { setTheme(id); setOpenPanel(null) }}
+        side="right" portal listClassName={css.choiceMenu} onClose={closePanel}
+        onSelect={selectTheme}
         anchor={<button type="button" className={css.menuItem} data-open={openPanel === 'theme' || undefined}
           aria-haspopup="menu" aria-expanded={openPanel === 'theme'}
           onClick={() => { setOpenPanel(value => value === 'theme' ? null : 'theme'); setMenuNotice(null) }}>
@@ -337,7 +341,7 @@ export function AccountMenu({ compact, useAccount, useLocale, usePreferences, is
       t={t}
       start={start}
       cancel={cancel}
-      close={() => { if (!busy) setLoginOpen(false) }} />}
+      close={closeLogin} />}
   </div>
 }
 

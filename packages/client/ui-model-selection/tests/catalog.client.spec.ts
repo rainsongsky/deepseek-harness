@@ -1,4 +1,4 @@
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
@@ -14,7 +14,7 @@ const catalog = (model: string): ModelCatalog => ({
 
 function directory(models: () => Promise<unknown>): ModelCatalogDirectory {
   // The providing plugin's context, scripted down to the one method it calls.
-  return new ModelCatalogDirectory({ remote: { session: { modelCatalog: models } } } as never,
+  return new ModelCatalogDirectory({ remote: { models: { catalog: models } } } as never,
     brandString<SessionId>('catalog-test'))
 }
 

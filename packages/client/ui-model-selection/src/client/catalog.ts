@@ -2,7 +2,8 @@
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { ModelCatalog, ModelSelection, ModelProviderGroup } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog, ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 
 /** Observable lifecycle of the shared model catalog. */
@@ -36,8 +37,8 @@ export class ModelCatalogDirectory {
   private inflight: Promise<ModelCatalog> | undefined
 
   /**
-   * @param ctx - the providing plugin's context, whose `remote.session`
-   * namespace carries the Session-bound catalog.
+   * @param ctx - the providing plugin's context, whose `remote.models`
+   * namespace carries the Host-generation catalog.
    * @param sessionId - the Session whose tenant selects Uouo Work models.
    */
   constructor(private readonly ctx: ClientContext, private readonly sessionId: SessionId) {}
@@ -55,7 +56,7 @@ export class ModelCatalogDirectory {
       draft.status = 'loading'
       draft.error = null
     })
-    const operation = this.ctx.remote.session.modelCatalog({ sessionId: this.sessionId }).then((response) => {
+    const operation = this.ctx.remote.models.catalog({ sessionId: this.sessionId }).then((response) => {
       if (!response.ok) {
         throw new Error(`${response.error.code}: ${response.error.message}`)
       }
