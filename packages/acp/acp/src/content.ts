@@ -6,6 +6,7 @@ import { isImageAdmissionError } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef, ImageMediaType, SaveImageAttachment } from '@deepseek-ai/dsh-attachment'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 
 /** Raster formats shared by ACP image blocks and the core attachment vocabulary. */
 const IMAGE_MEDIA_TYPES: readonly ImageMediaType[] = [
@@ -60,7 +61,12 @@ function decodeImage(block: Extract<AcpContentBlock, { type: 'image' }>): SaveIm
 }
 
 /** Resolve the exact current route and require explicit image input support. */
-async function assertImageRoute(ctx: Context, route: ModelSelection | undefined, signal: AbortSignal): Promise<void> {
+async function assertImageRoute(
+  ctx: Context,
+  route: ModelSelection | undefined,
+  sessionId: SessionId,
+  signal: AbortSignal,
+): Promise<void> {
   const provider = route?.provider
   const model = route?.model
   const llm = ctx.get('llm')
@@ -69,7 +75,7 @@ async function assertImageRoute(ctx: Context, route: ModelSelection | undefined,
   }
   let info: Awaited<ReturnType<typeof llm.resolveModelInfo>>
   try {
-    info = await llm.resolveModelInfo(provider, model, signal)
+    info = await llm.resolveModelInfo(provider, model, signal, sessionId)
   } catch (error: unknown) {
     throw new AcpContentError('the current model route could not be verified for image input', 'internal', { cause: error })
   }
@@ -117,6 +123,7 @@ function resourceLinkText(block: Extract<AcpContentBlock, { type: 'resource_link
  * @param route - Agent model selection current at prompt admission.
  * @param prompt - untrusted ACP prompt blocks in wire order.
  * @param imageEnabled - capability result advertised during initialization.
+ * @param sessionId - Agent Session selecting tenant-bound model metadata.
  * @param signal - admission cancellation signal.
  * @returns core content with durable image references in wire order.
  */
@@ -125,6 +132,7 @@ export async function admitAcpPrompt(
   route: ModelSelection | undefined,
   prompt: readonly AcpContentBlock[],
   imageEnabled: boolean,
+  sessionId: SessionId,
   signal: AbortSignal,
 ): Promise<ContentBlock[]> {
   const images: SaveImageAttachment[] = []
@@ -151,7 +159,7 @@ export async function admitAcpPrompt(
   if (images.length > 0) {
     const attachments = ctx.get('attachments')
     if (attachments === undefined) throw new AcpContentError('no attachment store is mounted', 'invalid')
-    await assertImageRoute(ctx, route, signal)
+    await assertImageRoute(ctx, route, sessionId, signal)
     signal.throwIfAborted()
     try {
       refs = await attachments.saveImages(images)

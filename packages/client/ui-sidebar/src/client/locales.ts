@@ -10,6 +10,8 @@ export const zh = {
   'toggle.collapse': '收起侧边栏',
   'panels.label': '全局面板',
   'navigation.label': '导航',
+  'topbar.actions': '顶部操作',
+  'topbar.search': '搜索会话',
   'panels.more': '更多',
   'version.copied': '版本号复制成功',
 } satisfies Record<string, string>
@@ -27,6 +29,8 @@ export const en = {
   'toggle.collapse': 'Collapse sidebar',
   'panels.label': 'Global panels',
   'navigation.label': 'Navigation',
+  'topbar.actions': 'Topbar actions',
+  'topbar.search': 'Search sessions',
   'panels.more': 'More',
   'version.copied': 'Version copied',
 } satisfies Record<SidebarKey, string>
@@ -41,6 +45,8 @@ export const ja = {
   'toggle.collapse': 'サイドバーを折りたたむ',
   'panels.label': 'グローバルパネル',
   'navigation.label': 'ナビゲーション',
+  'topbar.actions': 'トップバーの操作',
+  'topbar.search': 'セッションを検索',
   'panels.more': 'その他',
   'version.copied': 'バージョンをコピーしました',
 } satisfies Record<keyof typeof en, string>
@@ -55,6 +61,8 @@ export const es = {
   'toggle.collapse': 'Contraer barra lateral',
   'panels.label': 'Paneles globales',
   'navigation.label': 'Navegación',
+  'topbar.actions': 'Acciones de la barra superior',
+  'topbar.search': 'Buscar sesiones',
   'panels.more': 'Más',
   'version.copied': 'Versión copiada',
 } satisfies Record<keyof typeof en, string>
@@ -69,6 +77,8 @@ export const fr = {
   'toggle.collapse': 'Réduire la barre latérale',
   'panels.label': 'Panneaux globaux',
   'navigation.label': 'Navigation',
+  'topbar.actions': 'Actions de la barre supérieure',
+  'topbar.search': 'Rechercher des sessions',
   'panels.more': 'Plus',
   'version.copied': 'Version copiée',
 } satisfies Record<keyof typeof en, string>
@@ -83,6 +93,8 @@ export const de = {
   'toggle.collapse': 'Seitenleiste einklappen',
   'panels.label': 'Globale Bereiche',
   'navigation.label': 'Navigation',
+  'topbar.actions': 'Aktionen der oberen Leiste',
+  'topbar.search': 'Sitzungen suchen',
   'panels.more': 'Mehr',
   'version.copied': 'Version kopiert',
 } satisfies Record<keyof typeof en, string>
@@ -97,6 +109,8 @@ export const ru = {
   'toggle.collapse': 'Свернуть боковую панель',
   'panels.label': 'Глобальные панели',
   'navigation.label': 'Навигация',
+  'topbar.actions': 'Действия верхней панели',
+  'topbar.search': 'Поиск сеансов',
   'panels.more': 'Ещё',
   'version.copied': 'Версия скопирована',
 } satisfies Record<keyof typeof en, string>
@@ -111,6 +125,8 @@ export const pt = {
   'toggle.collapse': 'Recolher barra lateral',
   'panels.label': 'Painéis globais',
   'navigation.label': 'Navegação',
+  'topbar.actions': 'Ações da barra superior',
+  'topbar.search': 'Pesquisar sessões',
   'panels.more': 'Mais',
   'version.copied': 'Versão copiada',
 } satisfies Record<keyof typeof en, string>

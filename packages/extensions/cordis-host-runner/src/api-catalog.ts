@@ -3349,34 +3349,40 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the same deterministic handle text used at adapter dispatch.',
       },
       {
-        signature: 'async listModels(provider: string): Promise<LlmModelInfo[]>',
+        signature: 'async listModels(provider: string, sessionId?: GenerateOptions[\'sessionId\']): Promise<LlmModelInfo[]>',
         description: 'Discover models advertised by one registered provider. Catalog membership does not constrain core routing. Catalog-driven entry points may restrict selection and submission to the advertised models.',
-        parameters: [{ name: 'provider', description: 'registered provider route to inspect.' }],
+        parameters: [{ name: 'provider', description: 'registered provider route to inspect.' }, { name: 'sessionId', description: 'optional Session selecting immutable tenant model data.' }],
         returns: 'detached model metadata in adapter-preferred order.',
       },
       {
-        signature: 'async isModelInCatalog(provider: string, model: string): Promise<boolean>',
+        signature: 'async commitModelSelection( provider: string, model: string, sessionId?: GenerateOptions[\'sessionId\'], ): Promise<void>',
+        description: 'Commit explicit provider-owned Session state before recording a GUI model selection.',
+        parameters: [{ name: 'provider', description: 'registered provider route.' }, { name: 'model', description: 'exact model id selected by the user.' }, { name: 'sessionId', description: 'Session receiving the model selection.' }],
+        returns: 'when the owning adapter has committed selection-specific state.',
+      },
+      {
+        signature: 'async isModelInCatalog(provider: string, model: string, sessionId?: GenerateOptions[\'sessionId\']): Promise<boolean>',
         description: 'Report whether a registered provider advertises a model in its current catalog. Catalog-driven entry points use it to accept only listed models.',
-        parameters: [{ name: 'provider', description: 'provider route to inspect.' }, { name: 'model', description: 'provider-owned model id.' }],
+        parameters: [{ name: 'provider', description: 'provider route to inspect.' }, { name: 'model', description: 'provider-owned model id.' }, { name: 'sessionId', description: 'optional Session selecting tenant-bound catalog data.' }],
         returns: 'false when the provider is unregistered or its catalog omits the model.',
         throws: ['the provider\'s catalog failure, unchanged.'],
       },
       {
-        signature: 'async resolveModelInfo( provider: string, model: string, signal?: AbortSignal, ): Promise<LlmResolvedModelInfo>',
+        signature: 'async resolveModelInfo( provider: string, model: string, signal?: AbortSignal, sessionId?: GenerateOptions[\'sessionId\'], ): Promise<LlmResolvedModelInfo>',
         description: 'Resolve and validate all metadata from the adapter that owns one exact route. The result is detached from adapter-owned objects; catalog membership remains advisory and does not control request routing.',
-        parameters: [{ name: 'provider', description: 'registered provider route to inspect.' }, { name: 'model', description: 'exact model id passed to the adapter.' }, { name: 'signal', description: 'optional cancellation for adapter-owned asynchronous lookup.' }],
+        parameters: [{ name: 'provider', description: 'registered provider route to inspect.' }, { name: 'model', description: 'exact model id passed to the adapter.' }, { name: 'signal', description: 'optional cancellation for adapter-owned asynchronous lookup.' }, { name: 'sessionId', description: 'optional Session selecting tenant-bound model metadata.' }],
         returns: 'exact model identity plus available context and reasoning metadata.',
       },
       {
-        signature: 'async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<LlmCallConfig>',
+        signature: 'async resolveCallConfig( config: LlmCallConfig, signal?: AbortSignal, sessionId?: GenerateOptions[\'sessionId\'], ): Promise<LlmCallConfig>',
         description: 'Validate a conversation call config against its exact model capability and materialize adapter-configured defaults. Unsupported explicit efforts reject before provider I/O; no clamping or aliasing is performed. This standalone query does not bind a later dispatch; use prepareCall when logging and streaming must share one adapter registration.',
-        parameters: [{ name: 'config', description: 'provider/model route and optional request controls.' }, { name: 'signal', description: 'optional cancellation for adapter-owned capability lookup.' }],
+        parameters: [{ name: 'config', description: 'provider/model route and optional request controls.' }, { name: 'signal', description: 'optional cancellation for adapter-owned capability lookup.' }, { name: 'sessionId', description: 'optional Session selecting tenant-bound model metadata.' }],
         returns: 'a detached config only when a default must be materialized.',
       },
       {
-        signature: 'async prepareCall( config: LlmCallConfig, signal?: AbortSignal, configure?: ConfigureCall, ): Promise<PreparedLlmCall>',
+        signature: 'async prepareCall( config: LlmCallConfig, signal?: AbortSignal, configure?: ConfigureCall, sessionId?: GenerateOptions[\'sessionId\'], ): Promise<PreparedLlmCall>',
         description: 'Resolve one call under its current adapter registration. The returned one-shot handle keeps that registration across header logging and dispatch, so HMR cannot combine one adapter\'s capability result with another adapter. An optional synchronous callback selects concrete controls using captured model metadata. Defaults and validation apply to its result. Callback failures and cancellation reject preparation before dispatch.',
-        parameters: [{ name: 'config', description: 'provider/model route and optional concrete request controls.' }, { name: 'signal', description: 'optional cancellation for adapter-owned capability lookup.' }, { name: 'configure', description: 'pure control selection, called once before defaults and validation.' }],
+        parameters: [{ name: 'config', description: 'provider/model route and optional concrete request controls.' }, { name: 'signal', description: 'optional cancellation for adapter-owned capability lookup.' }, { name: 'configure', description: 'pure control selection, called once before defaults and validation.' }, { name: 'sessionId', description: 'optional Session selecting tenant-bound model metadata.' }],
         returns: 'a prepared config and its registration-bound stream entry point.',
       },
       {
@@ -3570,9 +3576,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'after saving the first available model or retaining the existing default.',
       },
       {
-        signature: '@Remote catalog(): Promise<ModelCatalog>',
-        description: 'Describe every currently routable model for Host-generation selectors.',
-        parameters: [],
+        signature: '@Remote catalog(request?: ModelCatalogRequest): Promise<ModelCatalog>',
+        description: 'Describe currently routable models for a global or Session-bound selector.',
+        parameters: [{ name: 'request', description: 'optional Session whose immutable tenant supplies Uouo Work models.' }],
         returns: 'provider-grouped models, the deployment default, and isolated provider failures.',
       },
     ],
@@ -4151,6 +4157,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Owner-authorized browser login through QR codes, private links, or pairing requests.',
     methods: [
       {
+        signature: 'registerLoginProvider(provider: BrowserLoginProvider): () => void',
+        description: 'Register a localized external login link for the anonymous browser page.',
+        parameters: [{ name: 'provider', description: 'validated same-origin route and launch-query policy owned by the provider.' }],
+        returns: 'a disposer that removes only this provider registration.',
+        throws: ['when the provider id, path, label, or query policy is invalid or already registered.'],
+      },
+      {
+        signature: 'completeExternalBrowserLogin(completion: BrowserLoginCompletion): boolean',
+        description: 'Issue the owner browser cookie after a provider validates its one-use login response.',
+        parameters: [{ name: 'completion', description: 'callback request and response after external state and identity validation.' }],
+        returns: 'true when the request Host can receive the signed browser cookie.',
+      },
+      {
         signature: '@Remote status(id: RemoteLoginId | null): RemoteConnectionStatus',
         description: 'Read prerequisites and the state of one invitation without disclosing its credential.',
         parameters: [{ name: 'id', description: 'invitation to inspect, or null to inspect only deployment prerequisites.' }],
@@ -4390,9 +4409,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote(\'selectModel\') selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>',
-        description: 'Select one Session-local model after explicitly resuming the Session; save the default in the background.',
+        description: 'Select one Session-local model after explicitly resuming the Session; persist a non-tenant default in the background.',
         parameters: [{ name: 'request', description: 'Session identity and requested model selection.' }],
-        returns: 'the normalized selection installed for the Session, without waiting for default persistence.',
+        returns: 'the normalized selection installed for the Session, without waiting for optional default persistence.',
       },
       {
         signature: '@Remote(\'rename\') rename(request: SessionRenameRequest): Promise<SessionRenameValue>',
@@ -5162,19 +5181,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       {
         signature: 'async list(options: SkillViewOptions = {}): Promise<SkillSummary[]>',
         description: 'List invocation-neutral skill summaries for a workspace. Consumers apply model or user invocation policy at their operational boundary. Lookup options and provider candidates are readonly same-process values borrowed throughout discovery.',
-        parameters: [{ name: 'options', description: 'view options; `scope` selects the viewing agent\'s layers, `cwd` and `host` select project roots, `hostIsOnlyMachine` says that `host` is the Agent\'s only machine, and `signal` cancels discovery. A lookup that names a `host` is never served from or stored in the catalog cache.' }],
+        parameters: [{ name: 'options', description: 'view options; `scope` selects the viewing agent\'s layers, `sessionId` selects Session-bound provider data, `cwd` and `host` select project roots, `hostIsOnlyMachine` says that `host` is the Agent\'s only machine, and `signal` cancels discovery. A lookup that names a `host` is never served from or stored in the catalog cache.' }],
         returns: 'all sorted winning summaries.',
       },
       {
         signature: 'async snapshot(options: SkillViewOptions = {}): Promise<SkillCatalogSnapshot>',
         description: 'Observe the current invocation-neutral catalog and whether discovery completed within a stable revision. Incomplete observations are never cached, allowing consumers to retain last-good state and retry on their next request boundary.',
-        parameters: [{ name: 'options', description: 'view options; `scope` selects the viewing agent\'s layers, `cwd` and `host` select project roots, `hostIsOnlyMachine` says that `host` is the Agent\'s only machine, and `signal` cancels discovery. A lookup that names a `host` is never served from or stored in the catalog cache.' }],
+        parameters: [{ name: 'options', description: 'view options; `scope` selects the viewing agent\'s layers, `sessionId` selects Session-bound provider data, `cwd` and `host` select project roots, `hostIsOnlyMachine` says that `host` is the Agent\'s only machine, and `signal` cancels discovery. A lookup that names a `host` is never served from or stored in the catalog cache.' }],
         returns: 'sorted summaries plus discovery-completeness state.',
       },
       {
         signature: 'async get(name: string, options: SkillViewOptions = {}): Promise<SkillDefinition | undefined>',
         description: 'Load and validate the winning candidate, passing its opaque discovery locator back to the provider. Cancellation is rechecked after selection, including cache hits, and raced against loading so an uncooperative provider cannot hang the caller.',
-        parameters: [{ name: 'name', description: 'kebab-case skill name.' }, { name: 'options', description: 'view options; `scope` selects the viewing agent\'s layers, `cwd` and `host` select workspace-sensitive skills, `hostIsOnlyMachine` says that `host` is the Agent\'s only machine, and `signal` cancels work.' }],
+        parameters: [{ name: 'name', description: 'kebab-case skill name.' }, { name: 'options', description: 'view options; `scope` selects the viewing agent\'s layers, `sessionId` selects Session-bound provider data, `cwd` and `host` select workspace-sensitive skills, `hostIsOnlyMachine` says that `host` is the Agent\'s only machine, and `signal` cancels work.' }],
         returns: 'the full skill, including body content, or `undefined`.',
       },
     ],
@@ -6084,6 +6103,220 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Open one live stream Remote method without assuming a physical carrier.',
         parameters: [{ name: 'request', description: 'decoded endpoint, named wire arguments, and the Client uplink when the carrier has one.' }],
         returns: 'a cancellation-aware iterable over the business results.',
+      },
+    ],
+  },
+  {
+    key: 'uouoAccount',
+    summary: 'Keeps the Platform bearer in Host memory and the Host credential store, synchronizes Matrix profile photos, and binds task Sessions to the active tenant.',
+    description: 'Keeps the Platform bearer in Host memory and the Host credential store, synchronizes Matrix profile photos, and binds task Sessions to the active tenant. An unbound live Session is claimed for the active tenant when first used after sign-in.',
+    methods: [
+      {
+        signature: '@Remote getSnapshot(): UouoAccountSnapshot',
+        description: 'Read account state without exposing a bearer or PKCE verifier.',
+        parameters: [],
+        returns: 'client-safe identity and tenant state.',
+      },
+      {
+        signature: '@Remote async getAvatar(userId: UouoUserId): Promise<string | null>',
+        description: 'Read the signed-in user\'s current Uouo Work profile photo.',
+        parameters: [{ name: 'userId', description: 'expected Uouo Work user id; prevents reads from crossing an account switch.' }],
+        returns: 'the bounded Matrix thumbnail data URL, or null when the account has no profile photo.',
+        throws: ['when the current account does not match userId or Uouo Work cannot read the Matrix profile photo.'],
+      },
+      {
+        signature: '@Remote async setAvatar(userId: UouoUserId, value: string | null): Promise<string | null>',
+        description: 'Upload, synchronize, or remove the signed-in user\'s Uouo Work profile photo.',
+        parameters: [{ name: 'userId', description: 'expected Uouo Work user id; prevents writes from crossing an account switch.' }, { name: 'value', description: 'bounded PNG, JPEG, or WebP data URL, or null to remove it.' }],
+        returns: 'the normalized shared profile photo, or null after removing it.',
+        throws: ['when the current account does not match userId, the value is invalid, or Uouo Work cannot synchronize the photo.'],
+      },
+      {
+        signature: '@Remote async getPreferences(userId: UouoUserId): Promise<UouoAccountPreferences>',
+        description: 'Read the supported account display preferences from Uouo Work.',
+        parameters: [{ name: 'userId', description: 'expected Uouo Work user id; prevents reads from crossing an account switch.' }],
+        returns: 'the saved display language and theme mode, when configured.',
+        throws: ['when the current account does not match userId or the Harness preferences API is unavailable.'],
+      },
+      {
+        signature: '@Remote async setPreferences(userId: UouoUserId, value: UouoAccountPreferences): Promise<UouoAccountPreferences>',
+        description: 'Save supported display preferences to the account shared with Uouo Work.',
+        parameters: [{ name: 'userId', description: 'expected Uouo Work user id; prevents writes from crossing an account switch.' }, { name: 'value', description: 'nonempty partial display language and theme update.' }],
+        returns: 'the saved display language and theme mode, when configured.',
+        throws: ['when the current account does not match userId, the patch is empty, or the Harness preferences API is unavailable.'],
+      },
+      {
+        signature: '@Remote getServiceOrigin(): string',
+        description: 'Return the validated Uouo origin for Office mode navigation.',
+        parameters: [],
+        returns: 'the configured HTTPS or enabled loopback origin used by Desktop and Web clients.',
+      },
+      {
+        signature: '@Remote({ mode: \'stream\' }) async *watch(signal: AbortSignal): AsyncIterable<UouoAccountUpdate>',
+        description: 'Subscribe to account changes; the first item is a complete snapshot.',
+        parameters: [{ name: 'signal', description: 'stream lifetime; aborting it never signs out the account.' }],
+        returns: 'ordered state snapshots.',
+      },
+      {
+        signature: '@Remote async startLogin(tenantId?: UouoTenantId): Promise<UouoLoginRequest>',
+        description: 'Create a PKCE authorize URL for the application-owned Uouo browser view.',
+        parameters: [{ name: 'tenantId', description: 'optional tenant to request during initial authorization.' }],
+        returns: 'authorize URL, remembered email hint when available, and exact Desktop or Web callback URI; verifier stays in Host memory.',
+      },
+      {
+        signature: '@Remote cancelLogin(attemptId: UouoLoginAttemptId): void',
+        description: 'Cancel one pending browser login and discard its PKCE state.',
+        parameters: [{ name: 'attemptId', description: 'local attempt returned by startLogin.' }],
+      },
+      {
+        signature: '@Remote async listTenants(): Promise<readonly UouoTenant[]>',
+        description: 'Fetch tenant memberships for the signed-in account.',
+        parameters: [],
+        returns: 'active memberships; tokens and inactive memberships stay private.',
+      },
+      {
+        signature: '@Remote async listCapabilities(): Promise<UouoCapabilityCatalog>',
+        description: 'Read the selected tenant\'s capability and skill catalog.',
+        parameters: [],
+        returns: 'safe catalog metadata; non-executable capabilities remain visible with their policy fields.',
+      },
+      {
+        signature: 'async listCapabilitiesForSession(sessionId: SessionId): Promise<UouoCapabilityCatalog>',
+        description: 'Read the immutable tenant catalog assigned to one Session.',
+        parameters: [{ name: 'sessionId', description: 'live Session whose tenant was captured at creation.' }],
+        returns: 'capabilities and skills for that Session\'s tenant.',
+        throws: ['when the Session has no active-user tenant binding.'],
+      },
+      {
+        signature: '@Remote async switchTenant(tenantId: UouoTenantId): Promise<UouoAccountSnapshot>',
+        description: 'Select the default tenant for Sessions created from now on.',
+        parameters: [{ name: 'tenantId', description: 'one active membership from listTenants.' }],
+        returns: 'complete account snapshot after the selection.',
+      },
+      {
+        signature: '@Remote async logout(): Promise<UouoLogoutResult>',
+        description: 'Clear local identity and abort model calls before asking Uouo to revoke the Platform session.',
+        parameters: [],
+        returns: 'signed-out state and whether server revocation was confirmed.',
+      },
+      {
+        signature: 'async getTenantForSession(sessionId: SessionId): Promise<UouoTenantId>',
+        description: 'Resolve a durable tenant binding for one live Session. Missing historical bindings and origin changes migrate to the current account origin and active tenant.',
+        parameters: [{ name: 'sessionId', description: 'Session identity stamped on an LLM request.' }],
+        returns: 'tenant captured at creation, migrated from a stale binding, or bound on first use.',
+        throws: ['when the Session belongs to another user or the account is signed out.'],
+      },
+      {
+        signature: 'async listModels(signal?: AbortSignal): Promise<UouoModelCatalog>',
+        description: 'Read the active tenant catalog for model selectors.',
+        parameters: [{ name: 'signal', description: 'optional cancellation for this catalog request.' }],
+        returns: 'server models belonging to the currently selected tenant.',
+      },
+      {
+        signature: 'async listModelsForSession(sessionId: SessionId, signal?: AbortSignal): Promise<UouoModelCatalog>',
+        description: 'Read the model catalog for the immutable tenant assigned to one Session.',
+        parameters: [{ name: 'sessionId', description: 'live Session whose tenant was captured at creation.' }, { name: 'signal', description: 'optional cancellation for this catalog request.' }],
+        returns: 'server models belonging to that Session\'s tenant.',
+        throws: ['when the Session has no active-user tenant binding.'],
+      },
+      {
+        signature: 'async listModelsForSelection(sessionId: SessionId, signal?: AbortSignal): Promise<UouoModelCatalog>',
+        description: 'Read the latest models for a model picker, using the Session\'s active tenant binding or the current active tenant\'s catalog. Bindings from an earlier deployment origin or account identity remain usable while their tenant is active; unbound or inactive historical bindings read the active tenant catalog.',
+        parameters: [{ name: 'sessionId', description: 'Session whose model picker is open; it does not need to be live.' }, { name: 'signal', description: 'optional cancellation for this catalog request.' }],
+        returns: 'models for the Session tenant, or the active tenant for an unbound or unusable historical binding.',
+        throws: ['when the account, tenant, or model catalog is unavailable.'],
+      },
+      {
+        signature: 'async bindSessionForModelSelection(sessionId: SessionId, modelId: string): Promise<boolean>',
+        description: 'Verify a selected model against the Session tenant and bind an unbound live Session to the active tenant. Existing same-user bindings remain fixed; the model must still be present in the Session tenant catalog.',
+        parameters: [{ name: 'sessionId', description: 'live Session whose user selected a Uouo Work model.' }, { name: 'modelId', description: 'selected catalog model id or the tenant-default alias.' }],
+        returns: 'whether the Session received a new durable tenant binding.',
+        throws: ['when the selected model is unavailable, the Session belongs to another user, or the binding cannot be stored.'],
+      },
+      {
+        signature: 'async completeForSession( sessionId: SessionId, modelId: string, request: UouoCompletionRequest, attribution: Readonly<Record<string, string>>, signal?: AbortSignal, ): Promise<UouoCompletion>',
+        description: 'Send one model request through the tenant captured by its Session.',
+        parameters: [{ name: 'sessionId', description: 'originating Session; it is never rebound after a tenant switch.' }, { name: 'modelId', description: 'tenant model id selected by the LLM adapter.' }, { name: 'request', description: 'provider-neutral messages, tools, and generation options.' }, { name: 'attribution', description: 'provider identity headers; authorization is always owned by this service.' }, { name: 'signal', description: 'LLM request cancellation.' }],
+        returns: 'complete response and tool calls from the tenant model endpoint.',
+      },
+      {
+        signature: 'async invokeCapabilityForSession( sessionId: SessionId, capabilityId: string, input: Readonly<Record<string, unknown>>, signal?: AbortSignal, ): Promise<UouoCapabilityResult>',
+        description: 'Invoke one approved read-only capability using the Session\'s immutable tenant binding.',
+        parameters: [{ name: 'sessionId', description: 'originating Session; it is never rebound after tenant switching.' }, { name: 'capabilityId', description: 'capability id from the tenant catalog.' }, { name: 'input', description: 'JSON object validated by the registered capability schema on the server.' }, { name: 'signal', description: 'caller cancellation.' }],
+        returns: 'a typed result for one of the first-party read-only catalog capabilities.',
+        throws: ['when the Session is unbound, the capability requires approval, or the API fails.'],
+      },
+      {
+        signature: 'async handoffTaskForSession( sessionId: SessionId, input: { requestId: string; domain: UouoTaskDomain; title?: string; goal: string }, signal?: AbortSignal, ): Promise<UouoAgentTaskSummary>',
+        description: 'Create an idempotent draft Uouo Work task for one Harness Session tenant.',
+        parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant owns the task.' }, { name: 'input', description: 'stable request ID, business domain, goal, and optional title.' }, { name: 'signal', description: 'optional cancellation for the Platform request.' }],
+        returns: 'the server-owned Task summary.',
+      },
+      {
+        signature: 'async getTaskForSession(sessionId: SessionId, taskId: string, signal?: AbortSignal): Promise<UouoAgentTaskSummary>',
+        description: 'Read only a Task owned by the actor and tenant bound to one Harness Session.',
+        parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the task.' }, { name: 'taskId', description: 'Uouo Work Task identifier.' }, { name: 'signal', description: 'optional cancellation for the Platform request.' }],
+        returns: 'the server-owned Task summary.',
+      },
+      {
+        signature: 'async getSupplyChainFactsForSession( sessionId: SessionId, taskId: string, recordId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainFacts>',
+        description: 'Read source-classified facts or a recorded plan for a record owned by this Session\'s Task.',
+        parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'Uouo Work Task identifier.' }, { name: 'recordId', description: 'supply-chain record already associated with that Task.' }, { name: 'signal', description: 'optional cancellation for the Platform request.' }],
+        returns: 'validated scenario facts or plan with freshness, approval, and execution summaries when present.',
+      },
+      {
+        signature: 'async proposeSupplyChainDecisionForSession( sessionId: SessionId, taskId: string, recordId: string, reason?: string, signal?: AbortSignal, ): Promise<UouoSupplyChainDecisionSummary>',
+        description: 'Record or refresh Uouo Work\'s deterministic replenishment decision proposal.',
+        parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'owned Uouo Work Task identifier.' }, { name: 'recordId', description: 'replenishment record associated with that Task.' }, { name: 'reason', description: 'required explanation when revising a prior decision after facts changed.' }, { name: 'signal', description: 'caller cancellation.' }],
+        returns: 'a bounded proposal summary that still requires Uouo Work review.',
+      },
+      {
+        signature: 'async planSupplyChainTransferForSession( sessionId: SessionId, taskId: string, input: { sku: string productId: string variantId: string siteCode: string sourceLocationId: string destinationLocationId: string targetCoverDays: number sourceSafetyQuantity: number destinationSafetyQuantity: number }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainTransferProposal>',
+        description: 'Record a deterministic two-location inventory transfer proposal in Uouo Work.',
+        parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'owned Uouo Work Task identifier.' }, { name: 'input', description: 'product, locations, and tenant policy inputs for the transfer rules.' }, { name: 'requestId', description: 'stable Harness tool call ID used to retry the same proposal safely.' }, { name: 'signal', description: 'caller cancellation.' }],
+        returns: 'a bounded facts and calculation summary that still requires Uouo Work review.',
+      },
+      {
+        signature: 'async executeSupplyChainTransferForSession( sessionId: SessionId, taskId: string, recordId: string, input: { action: \'submit\' | \'reconcile\' connectorId: string decisionEventId: string idempotencyKey?: string externalReference?: string | null }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainTransferExecution>',
+        description: 'Submit an already prepared transfer after Uouo Work confirms its linked Workflow approval, or reconcile an unknown result.',
+        parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'owned Uouo Work Task identifier.' }, { name: 'recordId', description: 'owned inventory transfer record identifier.' }, { name: 'input', description: 'approved decision and fixed connector operation.' }, { name: 'requestId', description: 'stable Harness tool call ID for submit idempotency.' }, { name: 'signal', description: 'caller cancellation.' }],
+        returns: 'bounded execution status without the underlying planning event.',
+      },
+      {
+        signature: 'async executeSupplyChainProcurementForSession( sessionId: SessionId, taskId: string, recordId: string, input: { action: \'submit\' | \'reconcile\' connectorId: string decisionEventId: string idempotencyKey?: string externalReference?: string | null }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainProcurementExecution>',
+        description: 'Submit an approved, prepared procurement draft or reconcile an unknown submission result.',
+        parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'owned Uouo Work Task identifier.' }, { name: 'recordId', description: 'owned procurement record identifier.' }, { name: 'input', description: 'approved decision, authorized connector, and optional original reconciliation key.' }, { name: 'requestId', description: 'stable Harness tool call ID for submit idempotency.' }, { name: 'signal', description: 'caller cancellation.' }],
+        returns: 'bounded execution status without the underlying planning event.',
+      },
+      {
+        signature: 'async reportSupplyChainExecutionReceiptForSession( sessionId: SessionId, taskId: string, recordId: string, input: { decisionEventId: string actionType: \'purchase_order_reported\' | \'inventory_transfer_reported\' | \'other\' externalReference: string evidenceReference: string note: string }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainExecutionReceipt>',
+        description: 'Record a completed manual supply-chain action for review in Uouo Work.',
+        parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'owned Uouo Work Task identifier.' }, { name: 'recordId', description: 'owned replenishment or transfer record identifier.' }, { name: 'input', description: 'current decision and user-provided action, external reference, evidence reference, and note.' }, { name: 'requestId', description: 'stable Harness tool call ID used to derive the receipt idempotency key.' }, { name: 'signal', description: 'caller cancellation.' }],
+        returns: 'bounded receipt summary awaiting Uouo Work review; this method does not perform the reported action.',
+      },
+      {
+        signature: 'async planSupplyChainProcurementForSession( sessionId: SessionId, taskId: string, input: { sourceRecordId: string; sourceDecisionEventId: string; quantityBasis: \'with_confirmed_inbound\' | \'without_inbound\' }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainProcurementProposal>',
+        description: 'Create a procurement proposal from the current replenishment decision and saved supplier selection.',
+        parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'owned Uouo Work Task identifier.' }, { name: 'input', description: 'replenishment decision and explicit inbound quantity policy.' }, { name: 'requestId', description: 'stable Harness tool call ID used for safe retries.' }, { name: 'signal', description: 'caller cancellation.' }],
+        returns: 'a bounded proposal that still requires review in Uouo Work.',
+      },
+      {
+        signature: 'async listSupplyChainRecordsForSession( sessionId: SessionId, taskId: string, signal?: AbortSignal, ): Promise<{ readonly total: number; readonly records: readonly UouoSupplyChainRecordSummary[] }>',
+        description: 'List safe supply-chain record summaries attached to an owned Task.',
+        parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'Uouo Work Task identifier.' }, { name: 'signal', description: 'optional cancellation for the Platform request.' }],
+        returns: 'task-scoped records without workflow or execution event contents.',
+      },
+      {
+        signature: 'async createSupplyChainRecordForSession( sessionId: SessionId, taskId: string, input: { title?: string sku: string productId: string variantId: string siteCode: string locationId: string idempotencyKey: string }, signal?: AbortSignal, ): Promise<{ readonly created: boolean; readonly record: UouoSupplyChainRecordSummary }>',
+        description: 'Create or reuse an owned replenishment record linked to one Uouo Work Task.',
+        parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'Uouo Work Task identifier.' }, { name: 'input', description: 'catalog-backed SKU context and stable idempotency key.' }, { name: 'signal', description: 'optional cancellation for the Platform request.' }],
+        returns: 'safe record summary and whether this request created it.',
+      },
+      {
+        signature: 'async sendTaskMessageForSession( sessionId: SessionId, input: { taskId: string; requestId: string; message: string }, signal?: AbortSignal, ): Promise<UouoAgentTaskSummary>',
+        description: 'Start or continue a source-free Agent Task turn under per-action approval policy.',
+        parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the task.' }, { name: 'input', description: 'Task identifier, stable request ID, and user message.' }, { name: 'signal', description: 'optional cancellation for the Platform request.' }],
+        returns: 'the server-owned Task summary after the event stream opens.',
       },
     ],
   },
@@ -7377,6 +7610,22 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'exec', description: 'the execution object that traversed the pipeline.' }, { name: 'result', description: 'a deep-frozen snapshot of the final returned result.' }],
   },
   {
+    name: 'uouo-account/signed-out',
+    mode: 'emit',
+    signature: '\'uouo-account/signed-out\'(): void',
+    summary: 'A Uouo Platform session was removed and all calls using it were aborted.',
+    description: 'A Uouo Platform session was removed and all calls using it were aborted. @mode emit',
+    parameters: [],
+  },
+  {
+    name: 'uouo-account/tenant-changed',
+    mode: 'emit',
+    signature: '\'uouo-account/tenant-changed\'(tenantId: UouoTenantId | null): void',
+    summary: 'The default tenant for future Sessions changed.',
+    description: 'The default tenant for future Sessions changed.',
+    parameters: [{ name: 'tenantId', description: 'new tenant, or null after sign-out.' }],
+  },
+  {
     name: 'user-questions/request',
     mode: 'waterfall',
     signature: '\'user-questions/request\'( this: Scoped<Agent>, request: AskUserQuestionRequestEvent, next: () => Promise<AskUserQuestionAnswer>, ): Promise<AskUserQuestionAnswer>',
@@ -7943,6 +8192,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'BrowserDeviceKind',
     declaration: 'export type BrowserDeviceKind = \'phone\' | \'desktop\' | \'browser\' | \'unknown\';',
+  },
+  {
+    name: 'BrowserLoginCompletion',
+    declaration: 'export interface BrowserLoginCompletion {\n    readonly request: {\n        readonly headers: {\n            readonly host?: string | undefined;\n        };\n    };\n    readonly response: {\n        readonly headersSent: boolean;\n        setHeader(name: string, value: string): unknown;\n    };\n}',
+  },
+  {
+    name: 'BrowserLoginProvider',
+    declaration: 'export interface BrowserLoginProvider {\n    readonly id: string;\n    readonly path: string;\n    readonly label: Readonly<{\n        en: string;\n        zh: string;\n    }>;\n    readonly autoStartQuery?: Readonly<Record<string, string>>;\n    readonly forwardQuery: readonly string[];\n}',
   },
   {
     name: 'BrowserUseProviderName',
@@ -10386,7 +10643,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmAdapter',
-    declaration: 'export abstract class LlmAdapter {\n    providerInfo(provider: string): LlmProviderInfo;\n    providerRetryPolicy(_provider: string): ResolvedRetryPolicy | undefined;\n    imageRequestPricing(_provider: string, _model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    listModels(_provider: string): Promise<readonly LlmModelInfo[]>;\n    resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall>;\n    abstract stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n}',
+    declaration: 'export abstract class LlmAdapter {\n    providerInfo(provider: string): LlmProviderInfo;\n    providerRetryPolicy(_provider: string): ResolvedRetryPolicy | undefined;\n    imageRequestPricing(_provider: string, _model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    listModels(_provider: string, _sessionId?: GenerateOptions[\'sessionId\']): Promise<readonly LlmModelInfo[]>;\n    commitModelSelection(_provider: string, _model: string, _sessionId?: GenerateOptions[\'sessionId\']): Promise<boolean>;\n    resolveModel(provider: string, model: string, _signal?: AbortSignal, _sessionId?: GenerateOptions[\'sessionId\']): Promise<LlmResolvedModelInfo>;\n    async prepareCall(provider: string, model: string, signal?: AbortSignal, sessionId?: GenerateOptions[\'sessionId\']): Promise<PreparedAdapterCall>;\n    abstract stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n}',
   },
   {
     name: 'LlmAttemptId',
@@ -10442,7 +10699,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmModelInfo',
-    declaration: 'export interface LlmModelInfo {\n    provider: string;\n    id: string;\n    name: string;\n    description?: string;\n    inputModalities?: readonly ModelModality[];\n    badge?: LlmModelBadge;\n}',
+    declaration: 'export interface LlmModelInfo {\n    provider: string;\n    id: string;\n    name: string;\n    description?: string;\n    inputModalities?: readonly ModelModality[];\n    badge?: LlmModelBadge;\n    requiresExplicitSelection?: boolean;\n}',
   },
   {
     name: 'LlmModelReasoningInfo',
@@ -10474,7 +10731,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmRuntime',
-    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async isModelInCatalog(provider: string, model: string): Promise<boolean>;\n    async resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async resolveCallConfig(config: LlmCallCo /* …truncated — full shape in source */',
+    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string, sessionId?: GenerateOptions[\'sessionId\']): Promise<LlmModelInfo[]>;\n    async commitModelSelection(provider: string, model: string, sessionId?: GenerateOptions[\'sessionId\']): Promise<void>;\n    async isModelInCatalog(provider: string, model: string, sessionId?: Ge /* …truncated — full shape in source */',
   },
   {
     name: 'LocalAtInput',
@@ -10826,7 +11083,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ModelCatalogModel',
-    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n}',
+    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n    readonly requiresExplicitSelection?: boolean;\n}',
+  },
+  {
+    name: 'ModelCatalogRequest',
+    declaration: 'export interface ModelCatalogRequest {\n    readonly sessionId?: SessionId;\n}',
   },
   {
     name: 'ModelCatalogSelection',
@@ -12946,7 +13207,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SkillLookupOptions',
-    declaration: 'export interface SkillLookupOptions {\n    readonly cwd?: string | undefined;\n    readonly host?: string | undefined;\n    readonly hostIsOnlyMachine?: boolean | undefined;\n    readonly signal?: AbortSignal | undefined;\n}',
+    declaration: 'export interface SkillLookupOptions {\n    readonly sessionId?: SessionId | undefined;\n    readonly cwd?: string | undefined;\n    readonly host?: string | undefined;\n    readonly hostIsOnlyMachine?: boolean | undefined;\n    readonly signal?: AbortSignal | undefined;\n}',
   },
   {
     name: 'SkillProvider',
@@ -13995,6 +14256,174 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'UiRenderResult',
     declaration: 'export type UiRenderResult = UiNode;',
+  },
+  {
+    name: 'UouoAccountPreferences',
+    declaration: 'export interface UouoAccountPreferences {\n    readonly displayLanguage?: \'en-US\' | \'zh-CN\' | undefined;\n    readonly themeMode?: \'system\' | \'light\' | \'dark\' | undefined;\n}',
+  },
+  {
+    name: 'UouoAccountSnapshot',
+    declaration: 'export interface UouoAccountSnapshot {\n    readonly status: \'signed-out\' | \'signed-in\';\n    readonly user: UouoUser | null;\n    readonly tenants: readonly UouoTenant[];\n    readonly activeTenantId: UouoTenantId | null;\n    readonly attempt: UouoLoginAttempt | null;\n}',
+  },
+  {
+    name: 'UouoAccountUpdate',
+    declaration: 'export interface UouoAccountUpdate {\n    readonly type: \'snapshot\';\n    readonly state: UouoAccountSnapshot;\n}',
+  },
+  {
+    name: 'UouoAgentTaskSummary',
+    declaration: 'export interface UouoAgentTaskSummary {\n    readonly taskId: string;\n    readonly title: string;\n    readonly status: \'draft\' | \'running\' | \'waiting_user\' | \'waiting_approval\' | \'waiting_event\' | \'completed\' | \'failed\' | \'cancelled\' | \'archived\';\n    readonly createdAt: string;\n    readonly updatedAt: string;\n    readonly domain?: UouoTaskDomain;\n    readonly plan?: UouoTaskPlanStatus | null;\n    readonly runStatus?: \'planning\' | \'running\' | \'waiting_user\' | \'waiting_approval\' | \'waiting_event\' | \'completed\' | \'failed\' | \'cancelled\' | \'timed_out\' | null;\n    readonly approval?: {\n        readonly status: \'pending\';\n        readonly scope: \'plan\' | \'action\';\n    } | null;\n    readonly activity?: UouoTaskActivity;\n}',
+  },
+  {
+    name: 'UouoCalendarConflict',
+    declaration: 'export interface UouoCalendarConflict {\n    readonly startsAt: string;\n    readonly endsAt: string;\n    readonly allDay: boolean;\n}',
+  },
+  {
+    name: 'UouoCapability',
+    declaration: 'export interface UouoCapability {\n    readonly id: string;\n    readonly version: string;\n    readonly purpose: string;\n    readonly sideEffect: \'read_only\' | \'draft\' | \'write\' | \'external_write\';\n    readonly confirmationPolicy: \'none\' | \'user_confirmation\' | \'always_user_confirmation\' | \'human_approval\';\n    readonly requiredPermissions: readonly string[];\n    readonly providerTypes: readonly (\'internal\' | \'connector\')[];\n    readonly executable: boolean;\n    readonly tenantScope: \'tenant_member\' | \'tenant_admin\';\n    readonly objectScope: string;\n    readonly requiresConfirmation: boolean;\n    readonly inputSchema: Readonly<Record<string, UouoJsonValue>>;\n}',
+  },
+  {
+    name: 'UouoCapabilityCatalog',
+    declaration: 'export interface UouoCapabilityCatalog {\n    readonly tenantId: UouoTenantId;\n    readonly capabilities: readonly UouoCapability[];\n    readonly skills: readonly UouoSkill[];\n}',
+  },
+  {
+    name: 'UouoCapabilityResult',
+    declaration: 'export type UouoCapabilityResult = {\n    readonly capabilityId: \'product.search\';\n    readonly kind: \'product-search\';\n    readonly total: number;\n    readonly records: readonly UouoProductSearchRecord[];\n} | {\n    readonly capabilityId: \'product.external.search\';\n    readonly kind: \'external-product-search\';\n    readonly total: number;\n    readonly records: readonly UouoExternalProductRecord[];\n} | {\n    readonly capabilityId: \'customer.external.search\' | \'supplier.external.search\';\n    readonly kind: \'external-contact-search\';\n    readonly total: number;\n    readonly records: readonly UouoExternalContactRecord[];\n} | {\n    readonly capabilityId: \'business.schedules.search\';\n    readonly kind: \'schedule-search\';\n    readonly total: number;\n    readonly limit: number;\n    readonly offset: number;\n    readonly queryContext: {\n        readonly asOf: string;\n        readonly timezone: string | null;\n    };\n    readonly records: readonly UouoScheduleSearchRecord[];\n} | {\n    readonly capabilityId: \'calendar.conflicts.read\';\n    readonly kind: \'calendar-conflicts\';\n    readonly conflicts: readonly UouoCalendarConflict[];\n} | {\n    readonly capabilityId: \'business.partners.search\';\n    readonly kind: \'partner-search\';\n    readonly total: number;\n    readonly limit: number;\n    readonly offset: number;\n    readonly records: readonly UouoPartnerSearchRecord[];\n} | {\n    readonly capabilityId: \'business.workflows.search\';\n    readonly kind: \'workflow-search\';\n    readonly total: numbe /* …truncated — full shape in source */',
+  },
+  {
+    name: 'UouoCompletion',
+    declaration: 'export interface UouoCompletion {\n    readonly text: string;\n    readonly model: string;\n    readonly requestId?: string;\n    readonly usage?: {\n        readonly inputTokens?: number;\n        readonly outputTokens?: number;\n        readonly totalTokens?: number;\n    };\n    readonly toolCalls?: readonly {\n        readonly id: string;\n        readonly name: string;\n        readonly arguments: string;\n    }[];\n}',
+  },
+  {
+    name: 'UouoCompletionRequest',
+    declaration: 'export interface UouoCompletionRequest {\n    readonly user?: string;\n    readonly system?: string;\n    readonly messages: readonly {\n        readonly role: \'system\' | \'developer\' | \'user\' | \'assistant\' | \'tool\';\n        readonly content: string | readonly Record<string, unknown>[];\n        readonly tool_call_id?: string;\n        readonly tool_calls?: readonly {\n            readonly id: string;\n            readonly type: \'function\';\n            readonly function: {\n                readonly name: string;\n                readonly arguments: string;\n            };\n        }[];\n    }[];\n    readonly tools?: readonly {\n        readonly type: \'function\';\n        readonly function: {\n            readonly name: string;\n            readonly description: string;\n            readonly parameters: Record<string, unknown>;\n        };\n    }[];\n    readonly max_output_tokens?: number;\n    readonly temperature?: number;\n    readonly reasoning_effort?: string;\n}',
+  },
+  {
+    name: 'UouoExternalContactRecord',
+    declaration: 'export interface UouoExternalContactRecord {\n    readonly id: number;\n    readonly name: string;\n    readonly displayName: string;\n    readonly email: string;\n    readonly phone: string;\n    readonly mobile: string;\n    readonly isCompany: boolean;\n}',
+  },
+  {
+    name: 'UouoExternalProductRecord',
+    declaration: 'export interface UouoExternalProductRecord {\n    readonly id: number;\n    readonly name: string;\n    readonly defaultCode: string;\n    readonly barcode: string;\n    readonly unitId: number | null;\n    readonly unitName: string;\n    readonly active: boolean;\n    readonly saleOk: boolean;\n    readonly purchaseOk: boolean;\n    readonly listPrice: number | null;\n    readonly updatedAt: string;\n}',
+  },
+  {
+    name: 'UouoJsonObject',
+    declaration: 'export interface UouoJsonObject {\n    [key: string]: UouoJsonValue;\n}',
+  },
+  {
+    name: 'UouoJsonValue',
+    declaration: 'export type UouoJsonValue = string | number | boolean | null | UouoJsonValue[] | UouoJsonObject;',
+  },
+  {
+    name: 'UouoLoginAttempt',
+    declaration: 'export interface UouoLoginAttempt {\n    readonly id: UouoLoginAttemptId;\n    readonly phase: \'waiting\' | \'exchanging\' | \'failed\';\n    readonly message?: string;\n}',
+  },
+  {
+    name: 'UouoLoginAttemptId',
+    declaration: 'export type UouoLoginAttemptId = Branded<\'UouoLoginAttemptId\'>;',
+  },
+  {
+    name: 'UouoLoginRequest',
+    declaration: 'export interface UouoLoginRequest {\n    readonly attemptId: UouoLoginAttemptId;\n    readonly authorizeUrl: string;\n    readonly redirectUri: string;\n}',
+  },
+  {
+    name: 'UouoLogoutResult',
+    declaration: 'export interface UouoLogoutResult {\n    readonly state: UouoAccountSnapshot;\n    readonly revocation: \'confirmed\' | \'unconfirmed\' | \'no-session\';\n}',
+  },
+  {
+    name: 'UouoModel',
+    declaration: 'export interface UouoModel {\n    readonly id: string;\n    readonly modelId: string;\n    readonly displayName: string;\n    readonly providerType: string;\n    readonly supportsVision: boolean;\n    readonly contextTokens?: number;\n    readonly maxOutputTokens?: number;\n    readonly temperature?: number;\n    readonly inputPricePerMillion?: string;\n    readonly outputPricePerMillion?: string;\n    readonly priceCurrency?: string;\n}',
+  },
+  {
+    name: 'UouoModelCatalog',
+    declaration: 'export interface UouoModelCatalog {\n    readonly models: readonly UouoModel[];\n    readonly defaultModelId: string | null;\n}',
+  },
+  {
+    name: 'UouoPartnerSearchRecord',
+    declaration: 'export interface UouoPartnerSearchRecord {\n    readonly id: string;\n    readonly name: string;\n    readonly code: string | null;\n    readonly roles: readonly (\'customer\' | \'supplier\' | \'bank\' | \'other\')[];\n    readonly status: \'prospect\' | \'active\' | \'inactive\';\n}',
+  },
+  {
+    name: 'UouoPluginDependency',
+    declaration: 'export interface UouoPluginDependency {\n    readonly pluginId: string;\n    readonly version: string;\n}',
+  },
+  {
+    name: 'UouoPluginMetadata',
+    declaration: 'export interface UouoPluginMetadata {\n    readonly dependencies: readonly UouoPluginDependency[];\n    readonly requiredPermissions: readonly string[];\n    readonly riskLevel: \'low\' | \'medium\' | \'high\';\n}',
+  },
+  {
+    name: 'UouoProductSearchRecord',
+    declaration: 'export interface UouoProductSearchRecord {\n    readonly product_id: string;\n    readonly variant_id: string;\n    readonly code: string;\n    readonly name: string;\n    readonly kind: \'goods\' | \'service\';\n    readonly specification: string | null;\n    readonly sku: string;\n    readonly unit_code: string;\n    readonly unit_name: string;\n}',
+  },
+  {
+    name: 'UouoScheduleSearchRecord',
+    declaration: 'export interface UouoScheduleSearchRecord {\n    readonly scheduleId: string;\n    readonly title: string;\n    readonly scheduleType: \'followup\' | \'visit\' | \'meeting\' | \'trip\' | \'other\' | \'custom\';\n    readonly startsAt: string;\n    readonly endsAt: string | null;\n    readonly timezone: string;\n    readonly partnerId: string | null;\n    readonly partnerName: string | null;\n    readonly status: \'scheduled\' | \'completed\' | \'cancelled\';\n    readonly participantCount: number;\n    readonly updatedAt: string;\n    readonly occurrenceDate?: string;\n    readonly localStartsAt?: string;\n    readonly localEndsAt?: string | null;\n}',
+  },
+  {
+    name: 'UouoSkill',
+    declaration: 'export interface UouoSkill {\n    readonly id: string;\n    readonly kind: \'skill\' | \'expert\' | \'plugin\';\n    readonly version: string;\n    readonly name: string;\n    readonly description: string;\n    readonly instructions: string;\n    readonly instructionsAvailable: boolean;\n    readonly capabilityIds: readonly string[];\n    readonly businessDomains?: readonly string[];\n    readonly pluginMetadata?: UouoPluginMetadata;\n}',
+  },
+  {
+    name: 'UouoSupplyChainDecisionSummary',
+    declaration: 'export interface UouoSupplyChainDecisionSummary {\n    readonly decisionEventId: string;\n    readonly type: \'decision.proposed\' | \'decision.revised\';\n    readonly decisionVersion: number;\n    readonly status: string;\n    readonly synthetic: boolean;\n    readonly capturedAt: string;\n    readonly blockers: readonly string[];\n    readonly calculation: UouoJsonObject;\n    readonly reviewRequired: true;\n}',
+  },
+  {
+    name: 'UouoSupplyChainExecutionReceipt',
+    declaration: 'export interface UouoSupplyChainExecutionReceipt {\n    readonly receiptId: string;\n    readonly decisionEventId: string;\n    readonly actionType: \'purchase_order_reported\' | \'inventory_transfer_reported\' | \'other\';\n    readonly externalReference: string;\n    readonly reviewStatus: \'pending_review\' | \'needs_evidence\' | \'verified\' | \'rejected\';\n    readonly occurredAt: string;\n    readonly reviewRequired: boolean;\n}',
+  },
+  {
+    name: 'UouoSupplyChainFacts',
+    declaration: 'export interface UouoSupplyChainFacts {\n    readonly scenario: \'inventory_replenishment\' | \'inventory_transfer\' | \'procurement\';\n    readonly source: \'live_replenishment_facts\' | \'live_transfer_facts\' | \'recorded_procurement_plan\';\n    readonly synthetic: boolean;\n    readonly evaluatedAt?: string;\n    readonly supplyChain?: UouoJsonObject | null;\n    readonly calculation?: UouoJsonObject;\n    readonly sandboxScenario?: UouoJsonObject | null;\n    readonly syntheticReservation?: UouoJsonObject | null;\n    readonly decisionFreshness?: {\n        readonly decisionEventId: string;\n        readonly matchesCurrentFacts: boolean;\n    } | null;\n    readonly facts?: UouoJsonObject;\n    readonly plan?: UouoJsonObject;\n    readonly sourceDecision?: UouoJsonObject | null;\n    readonly approval?: UouoJsonObject | null;\n    readonly handoff?: UouoJsonObject | null;\n    readonly receipt?: UouoSupplyChainReceiptSummary | null;\n    readonly currentInventoryIncluded?: boolean;\n}',
+  },
+  {
+    name: 'UouoSupplyChainProcurementExecution',
+    declaration: 'export interface UouoSupplyChainProcurementExecution {\n    readonly action: \'submit\' | \'reconcile\';\n    readonly status: string;\n    readonly decisionEventId: string;\n    readonly phase: \'submit\';\n    readonly idempotencyKey: string;\n    readonly externalReference: string | null;\n    readonly occurredAt: string;\n    readonly reviewRequired: false;\n}',
+  },
+  {
+    name: 'UouoSupplyChainProcurementProposal',
+    declaration: 'export interface UouoSupplyChainProcurementProposal {\n    readonly record: {\n        readonly id: string;\n        readonly scenario: \'procurement\';\n        readonly sku: string;\n        readonly productId: string;\n        readonly variantId: string;\n        readonly siteCode: string;\n        readonly synthetic: boolean;\n    };\n    readonly decision: {\n        readonly decisionEventId: string;\n        readonly type: \'decision.proposed\' | \'decision.revised\';\n        readonly decisionVersion: number;\n        readonly status: string;\n        readonly synthetic: boolean;\n        readonly blockers: readonly string[];\n        readonly reviewRequired: true;\n    };\n    readonly source: {\n        readonly recordId: string;\n        readonly decisionEventId: string;\n    };\n    readonly quantity: {\n        readonly value: number;\n        readonly unit: string;\n    };\n    readonly quantityBasis: \'with_confirmed_inbound\' | \'without_inbound\';\n    readonly supplier: {\n        readonly id: string;\n        readonly name: string;\n    };\n}',
+  },
+  {
+    name: 'UouoSupplyChainReceiptSummary',
+    declaration: 'export interface UouoSupplyChainReceiptSummary {\n    readonly status: string;\n    readonly phase: \'manual\' | \'submit\' | \'unknown\';\n    readonly externalReference: string | null;\n    readonly occurredAt: string;\n    readonly reviewStatus: \'pending_review\' | \'needs_evidence\' | \'verified\' | \'rejected\' | null;\n}',
+  },
+  {
+    name: 'UouoSupplyChainRecordSummary',
+    declaration: 'export interface UouoSupplyChainRecordSummary {\n    readonly id: string;\n    readonly scenario: \'inventory_replenishment\' | \'inventory_transfer\' | \'procurement\';\n    readonly title: string;\n    readonly sku: string;\n    readonly productId: string;\n    readonly variantId: string;\n    readonly siteCode: string;\n    readonly locationId: string;\n    readonly synthetic: boolean;\n    readonly source: {\n        readonly kind: \'user_input\';\n    } | {\n        readonly kind: \'task_message\';\n        readonly request_ref: string;\n    };\n    readonly createdAt: string;\n    readonly updatedAt: string;\n}',
+  },
+  {
+    name: 'UouoSupplyChainTransferExecution',
+    declaration: 'export interface UouoSupplyChainTransferExecution {\n    readonly action: \'submit\' | \'reconcile\';\n    readonly status: string;\n    readonly decisionEventId: string;\n    readonly phase: \'submit\' | \'reconcile\';\n    readonly idempotencyKey: string;\n    readonly externalReference: string | null;\n    readonly occurredAt: string;\n    readonly reviewRequired: false;\n}',
+  },
+  {
+    name: 'UouoSupplyChainTransferProposal',
+    declaration: 'export interface UouoSupplyChainTransferProposal {\n    readonly record: {\n        readonly id: string;\n        readonly scenario: \'inventory_transfer\';\n        readonly sku: string;\n        readonly productId: string;\n        readonly variantId: string;\n        readonly siteCode: string;\n        readonly synthetic: boolean;\n    };\n    readonly facts: UouoJsonObject;\n    readonly calculation: UouoJsonObject;\n    readonly decision: {\n        readonly decisionEventId: string;\n        readonly type: \'decision.proposed\' | \'decision.revised\';\n        readonly decisionVersion: number;\n        readonly status: string;\n        readonly synthetic: boolean;\n        readonly blockers: readonly string[];\n        readonly reviewRequired: true;\n    };\n}',
+  },
+  {
+    name: 'UouoTaskActivity',
+    declaration: 'export interface UouoTaskActivity {\n    readonly outcomes: readonly {\n        readonly type: \'result_summary\' | \'error\';\n        readonly summary: string;\n        readonly createdAt: string;\n    }[];\n    readonly receipts: readonly {\n        readonly system: string;\n        readonly documentNumber: string;\n        readonly status: string;\n        readonly occurredAt: string;\n    }[];\n}',
+  },
+  {
+    name: 'UouoTaskDomain',
+    declaration: 'export type UouoTaskDomain = \'schedule\' | \'meeting\' | \'message\' | \'group\' | \'workflow\' | \'product\' | \'partner\' | \'supply_chain\';',
+  },
+  {
+    name: 'UouoTaskPlanStatus',
+    declaration: 'export interface UouoTaskPlanStatus {\n    readonly version: number;\n    readonly status: \'proposed\' | \'approved\' | \'rejected\' | \'superseded\';\n    readonly stepCount: number;\n}',
+  },
+  {
+    name: 'UouoTenant',
+    declaration: 'export interface UouoTenant {\n    readonly tenantId: UouoTenantId;\n    readonly name: string;\n    readonly tenantSlug?: string;\n    readonly role?: string;\n    readonly status: \'active\';\n}',
+  },
+  {
+    name: 'UouoTenantId',
+    declaration: 'export type UouoTenantId = Branded<\'UouoTenantId\'>;',
+  },
+  {
+    name: 'UouoUser',
+    declaration: 'export interface UouoUser {\n    readonly id: UouoUserId;\n    readonly email: string;\n    readonly name: string;\n    readonly matrixUsername?: string;\n}',
+  },
+  {
+    name: 'UouoUserId',
+    declaration: 'export type UouoUserId = Branded<\'UouoUserId\'>;',
   },
   {
     name: 'UpdateBundleOptions',

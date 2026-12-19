@@ -1,10 +1,26 @@
-# DeepSeek 账号
+# 账号服务
 
 [English](account.md) | 中文
 
 [dsh-deepseek-account](../../packages/account/deepseek-account) 的账号服务通过系统浏览器完成登录，把得到的授权作为[凭据 seam](credentials.zh.md) 的一条凭据记录保存，并向 Host 消费方释放按请求的账号凭据。消费方只说明一次请求的目标地址并取得该请求所携带的请求头；它们既不读取已存 token，也不选择其请求头，也不决定哪个来源可以接收它。客户端通过不携带凭据的 `account` Remote 命名空间观察账号状态。
 
 来源：[`packages/account/deepseek-account/src/index.ts`](../../packages/account/deepseek-account/src/index.ts)
+
+## Uouo Work 账号
+
+Desktop 和 Web 组合把 [`UouoWorkAccount`](../../packages/account/uouowork-account/src/index.ts) 挂载为 `ctx.uouoAccount`，并通过 `uouoworkAccount` Remote 命名空间替代旧 DeepSeek 账号服务。Web 使用 Host owner 身份，因此该 Web Host 的账号和租户由所有浏览器共享；此组合不提供按浏览器隔离的 Session。两个账号服务使用不同命名空间，因此其他 Profile 仍可保留旧服务。
+
+Host 创建一次性 PKCE 请求，并在精确回调中接收授权码：Desktop 使用 loopback URL；Web 使用公告 Web URL，且必须在 Uouo Work 的 `HARNESS_WEB_REDIRECT_URIS` 白名单中精确登记 HTTPS 回调 URI。随后 Host 与 Uouo Work 交换授权码，将当前 Platform bearer 保存在 Host 内存中，并且只在账号快照中暴露用户与当前租户。bearer 会按 Uouo origin 分别保存在 DSH 凭据库中，在未过期时恢复，并于退出、过期或 Platform 返回 401 时删除。PKCE verifier 不会进入 renderer 状态、凭据库或 Session 内容。Uouo Work 启动 Web Agent 模式时，Remote 会检测 `dsh_client=1&dsh_surface=web` 启动查询，并在展示未认证 Host 页面前重定向到 Uouo 授权路由。回调校验 PKCE state 与 Uouo 身份后，Remote 签发 owner cookie，浏览器再返回公告的 Agent URL；Host 已登录时要求身份相同。
+
+Host 只在 `uouo_login_hint` 中保存最近一次成功登录的邮箱，并在下次授权 URL 中以 `email` 参数传给 Uouo Work 登录页，使其在统一退出清理浏览器存储后仍能预填邮箱。该偏好不包含密码或 bearer 凭据。
+
+`getAvatar(userId)` 通过经过认证的 Uouo Work Harness API 读取当前 Matrix 头像，并返回有大小上限的缩略图 data URL。`setAvatar(userId, value)` 上传或清除共用的 Matrix 头像，并更新 Uouo Work 的 `user_profiles.avatarUrl` 缓存。服务端从当前 Harness 会话推导 Matrix 用户，Matrix 管理凭据只保留在服务端。旧版本地头像覆盖会在读取和更新时被忽略并清除。
+
+`switchTenant(tenantId)` 只改变未来根 Session 的默认租户。子 Session 继承父 Session 的租户绑定。首次读取模型目录时，如果顶层空白 Session 没有持久绑定，可将它绑定到当前租户，以支持登录后复用空草稿；有历史内容的 Session 和缺少父绑定的子 Session 会失败关闭。Host 在 `uouo_session_tenant` storage domain 持久化每个 Session 的用户、租户、服务 origin 与创建时间；登录时只恢复同一用户和 origin、且租户仍有效的绑定。模型推理、模型元数据与能力调用通过 `listModelsForSession(sessionId)` 和 `listCapabilitiesForSession(sessionId)` 解析 Session 不可变的租户；无 Session 范围的 `listModels()` 和 `listCapabilities()` 为设置页与账号界面读取当前租户。
+
+`logout()` 会清除本地身份、中止正在进行的模型请求并删除已保存授权，然后尝试撤销 Harness 会话。持久化 Session 绑定仍属于原用户与租户；之后只有同一用户重新登录且该租户仍有效时才会恢复。Uouo 模型适配器通过服务端 AI 服务中心代理发起请求。直接能力调用只允许服务端批准且无需确认的只读操作；写操作使用 Uouo Work 的 Agent 确认流程。
+
+[Uouo Work connector](../../packages/connector/uouowork/README.zh.md) 会把已发布的租户说明和可执行只读能力注册为 Harness skill。
 
 ## 请求凭据
 
@@ -223,6 +239,298 @@ async authorize(request: DeepSeekAuthRequest, signal?: AbortSignal): Promise<Dee
 
 Source: [`packages/account/deepseek-auth/src/index.ts`](../../packages/account/deepseek-auth/src/index.ts)
 
+<a id="ctxuouoaccount--uouoworkaccount"></a>
+
+### `ctx.uouoAccount` — `UouoWorkAccount`
+
+Keeps the Platform bearer in Host memory and the Host credential store, synchronizes Matrix profile photos, and binds task Sessions to the active tenant. An unbound live Session is claimed for the active tenant when first used after sign-in.
+
+```ts cordis-catalog
+/**
+ * Read account state without exposing a bearer or PKCE verifier.
+ * @returns client-safe identity and tenant state.
+ */
+@Remote getSnapshot(): UouoAccountSnapshot
+
+/**
+ * Read the signed-in user's current Uouo Work profile photo.
+ * @param userId - expected Uouo Work user id; prevents reads from crossing an account switch.
+ * @returns the bounded Matrix thumbnail data URL, or null when the account has no profile photo.
+ * @throws when the current account does not match userId or Uouo Work cannot read the Matrix profile photo.
+ */
+@Remote async getAvatar(userId: UouoUserId): Promise<string | null>
+
+/**
+ * Upload, synchronize, or remove the signed-in user's Uouo Work profile photo.
+ * @param userId - expected Uouo Work user id; prevents writes from crossing an account switch.
+ * @param value - bounded PNG, JPEG, or WebP data URL, or null to remove it.
+ * @returns the normalized shared profile photo, or null after removing it.
+ * @throws when the current account does not match userId, the value is invalid, or Uouo Work cannot synchronize the photo.
+ */
+@Remote async setAvatar(userId: UouoUserId, value: string | null): Promise<string | null>
+
+/**
+ * Read the supported account display preferences from Uouo Work.
+ * @param userId - expected Uouo Work user id; prevents reads from crossing an account switch.
+ * @returns the saved display language and theme mode, when configured.
+ * @throws when the current account does not match userId or the Harness preferences API is unavailable.
+ */
+@Remote async getPreferences(userId: UouoUserId): Promise<UouoAccountPreferences>
+
+/**
+ * Save supported display preferences to the account shared with Uouo Work.
+ * @param userId - expected Uouo Work user id; prevents writes from crossing an account switch.
+ * @param value - nonempty partial display language and theme update.
+ * @returns the saved display language and theme mode, when configured.
+ * @throws when the current account does not match userId, the patch is empty, or the Harness preferences API is unavailable.
+ */
+@Remote async setPreferences(userId: UouoUserId, value: UouoAccountPreferences): Promise<UouoAccountPreferences>
+
+/**
+ * Return the validated Uouo origin for Office mode navigation.
+ * @returns the configured HTTPS or enabled loopback origin used by Desktop and Web clients.
+ */
+@Remote getServiceOrigin(): string
+
+/**
+ * Subscribe to account changes; the first item is a complete snapshot.
+ * @param signal - stream lifetime; aborting it never signs out the account.
+ * @returns ordered state snapshots.
+ */
+@Remote({ mode: 'stream' }) async *watch(signal: AbortSignal): AsyncIterable<UouoAccountUpdate>
+
+/**
+ * Create a PKCE authorize URL for the application-owned Uouo browser view.
+ * @param tenantId - optional tenant to request during initial authorization.
+ * @returns authorize URL, remembered email hint when available, and exact Desktop or Web callback URI; verifier stays in Host memory.
+ */
+@Remote async startLogin(tenantId?: UouoTenantId): Promise<UouoLoginRequest>
+
+/**
+ * Cancel one pending browser login and discard its PKCE state.
+ * @param attemptId - local attempt returned by startLogin.
+ */
+@Remote cancelLogin(attemptId: UouoLoginAttemptId): void
+
+/**
+ * Fetch tenant memberships for the signed-in account.
+ * @returns active memberships; tokens and inactive memberships stay private.
+ */
+@Remote async listTenants(): Promise<readonly UouoTenant[]>
+
+/**
+ * Read the selected tenant's capability and skill catalog.
+ * @returns safe catalog metadata; non-executable capabilities remain visible with their policy fields.
+ */
+@Remote async listCapabilities(): Promise<UouoCapabilityCatalog>
+
+/**
+ * Read the immutable tenant catalog assigned to one Session.
+ * @param sessionId - live Session whose tenant was captured at creation.
+ * @returns capabilities and skills for that Session's tenant.
+ * @throws when the Session has no active-user tenant binding.
+ */
+async listCapabilitiesForSession(sessionId: SessionId): Promise<UouoCapabilityCatalog>
+
+/**
+ * Select the default tenant for Sessions created from now on.
+ * @param tenantId - one active membership from listTenants.
+ * @returns complete account snapshot after the selection.
+ */
+@Remote async switchTenant(tenantId: UouoTenantId): Promise<UouoAccountSnapshot>
+
+/**
+ * Clear local identity and abort model calls before asking Uouo to revoke the Platform session.
+ * @returns signed-out state and whether server revocation was confirmed.
+ */
+@Remote async logout(): Promise<UouoLogoutResult>
+
+/**
+ * Resolve a durable tenant binding for one live Session.
+ * Missing historical bindings and origin changes migrate to the current account origin and active tenant.
+ * @param sessionId - Session identity stamped on an LLM request.
+ * @returns tenant captured at creation, migrated from a stale binding, or bound on first use.
+ * @throws when the Session belongs to another user or the account is signed out.
+ */
+async getTenantForSession(sessionId: SessionId): Promise<UouoTenantId>
+
+/**
+ * Read the active tenant catalog for model selectors.
+ * @param signal - optional cancellation for this catalog request.
+ * @returns server models belonging to the currently selected tenant.
+ */
+async listModels(signal?: AbortSignal): Promise<UouoModelCatalog>
+
+/**
+ * Read the model catalog for the immutable tenant assigned to one Session.
+ * @param sessionId - live Session whose tenant was captured at creation.
+ * @param signal - optional cancellation for this catalog request.
+ * @returns server models belonging to that Session's tenant.
+ * @throws when the Session has no active-user tenant binding.
+ */
+async listModelsForSession(sessionId: SessionId, signal?: AbortSignal): Promise<UouoModelCatalog>
+
+/**
+ * Read the latest models for a model picker, using the Session's active tenant binding or the current active tenant's catalog.
+ * Bindings from an earlier deployment origin or account identity remain usable while their tenant is active;
+ * unbound or inactive historical bindings read the active tenant catalog.
+ * @param sessionId - Session whose model picker is open; it does not need to be live.
+ * @param signal - optional cancellation for this catalog request.
+ * @returns models for the Session tenant, or the active tenant for an unbound or unusable historical binding.
+ * @throws when the account, tenant, or model catalog is unavailable.
+ */
+async listModelsForSelection(sessionId: SessionId, signal?: AbortSignal): Promise<UouoModelCatalog>
+
+/**
+ * Verify a selected model against the Session tenant and bind an unbound live Session to the active tenant.
+ * Existing same-user bindings remain fixed; the model must still be present in the Session tenant catalog.
+ * @param sessionId - live Session whose user selected a Uouo Work model.
+ * @param modelId - selected catalog model id or the tenant-default alias.
+ * @returns whether the Session received a new durable tenant binding.
+ * @throws when the selected model is unavailable, the Session belongs to another user, or the binding cannot be stored.
+ */
+async bindSessionForModelSelection(sessionId: SessionId, modelId: string): Promise<boolean>
+
+/**
+ * Send one model request through the tenant captured by its Session.
+ * @param sessionId - originating Session; it is never rebound after a tenant switch.
+ * @param modelId - tenant model id selected by the LLM adapter.
+ * @param request - provider-neutral messages, tools, and generation options.
+ * @param attribution - provider identity headers; authorization is always owned by this service.
+ * @param signal - LLM request cancellation.
+ * @returns complete response and tool calls from the tenant model endpoint.
+ */
+async completeForSession( sessionId: SessionId, modelId: string, request: UouoCompletionRequest, attribution: Readonly<Record<string, string>>, signal?: AbortSignal, ): Promise<UouoCompletion>
+
+/**
+ * Invoke one approved read-only capability using the Session's immutable tenant binding.
+ * @param sessionId - originating Session; it is never rebound after tenant switching.
+ * @param capabilityId - capability id from the tenant catalog.
+ * @param input - JSON object validated by the registered capability schema on the server.
+ * @param signal - caller cancellation.
+ * @returns a typed result for one of the first-party read-only catalog capabilities.
+ * @throws when the Session is unbound, the capability requires approval, or the API fails.
+ */
+async invokeCapabilityForSession( sessionId: SessionId, capabilityId: string, input: Readonly<Record<string, unknown>>, signal?: AbortSignal, ): Promise<UouoCapabilityResult>
+
+/** Create an idempotent draft Uouo Work task for one Harness Session tenant.
+ * @param sessionId - Harness Session whose tenant owns the task.
+ * @param input - stable request ID, business domain, goal, and optional title.
+ * @param signal - optional cancellation for the Platform request.
+ * @returns the server-owned Task summary.
+ */
+async handoffTaskForSession( sessionId: SessionId, input: { requestId: string; domain: UouoTaskDomain; title?: string; goal: string }, signal?: AbortSignal, ): Promise<UouoAgentTaskSummary>
+
+/** Read only a Task owned by the actor and tenant bound to one Harness Session.
+ * @param sessionId - Harness Session whose tenant and user own the task.
+ * @param taskId - Uouo Work Task identifier.
+ * @param signal - optional cancellation for the Platform request.
+ * @returns the server-owned Task summary.
+ */
+async getTaskForSession(sessionId: SessionId, taskId: string, signal?: AbortSignal): Promise<UouoAgentTaskSummary>
+
+/** Read source-classified facts or a recorded plan for a record owned by this Session's Task.
+ * @param sessionId - Harness Session whose tenant and user own the Task.
+ * @param taskId - Uouo Work Task identifier.
+ * @param recordId - supply-chain record already associated with that Task.
+ * @param signal - optional cancellation for the Platform request.
+ * @returns validated scenario facts or plan with freshness, approval, and execution summaries when present.
+ */
+async getSupplyChainFactsForSession( sessionId: SessionId, taskId: string, recordId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainFacts>
+
+/** Record or refresh Uouo Work's deterministic replenishment decision proposal.
+ * @param sessionId - Harness Session whose tenant and user own the Task.
+ * @param taskId - owned Uouo Work Task identifier.
+ * @param recordId - replenishment record associated with that Task.
+ * @param reason - required explanation when revising a prior decision after facts changed.
+ * @param signal - caller cancellation.
+ * @returns a bounded proposal summary that still requires Uouo Work review.
+ */
+async proposeSupplyChainDecisionForSession( sessionId: SessionId, taskId: string, recordId: string, reason?: string, signal?: AbortSignal, ): Promise<UouoSupplyChainDecisionSummary>
+
+/** Record a deterministic two-location inventory transfer proposal in Uouo Work.
+ * @param sessionId - Harness Session whose tenant and user own the Task.
+ * @param taskId - owned Uouo Work Task identifier.
+ * @param input - product, locations, and tenant policy inputs for the transfer rules.
+ * @param requestId - stable Harness tool call ID used to retry the same proposal safely.
+ * @param signal - caller cancellation.
+ * @returns a bounded facts and calculation summary that still requires Uouo Work review.
+ */
+async planSupplyChainTransferForSession( sessionId: SessionId, taskId: string, input: { sku: string productId: string variantId: string siteCode: string sourceLocationId: string destinationLocationId: string targetCoverDays: number sourceSafetyQuantity: number destinationSafetyQuantity: number }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainTransferProposal>
+
+/** Submit an already prepared transfer after Uouo Work confirms its linked Workflow approval, or reconcile an unknown result.
+ * @param sessionId - Harness Session whose tenant and user own the Task.
+ * @param taskId - owned Uouo Work Task identifier.
+ * @param recordId - owned inventory transfer record identifier.
+ * @param input - approved decision and fixed connector operation.
+ * @param requestId - stable Harness tool call ID for submit idempotency.
+ * @param signal - caller cancellation.
+ * @returns bounded execution status without the underlying planning event.
+ */
+async executeSupplyChainTransferForSession( sessionId: SessionId, taskId: string, recordId: string, input: { action: 'submit' | 'reconcile' connectorId: string decisionEventId: string idempotencyKey?: string externalReference?: string | null }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainTransferExecution>
+
+/** Submit an approved, prepared procurement draft or reconcile an unknown submission result.
+ * @param sessionId - Harness Session whose tenant and user own the Task.
+ * @param taskId - owned Uouo Work Task identifier.
+ * @param recordId - owned procurement record identifier.
+ * @param input - approved decision, authorized connector, and optional original reconciliation key.
+ * @param requestId - stable Harness tool call ID for submit idempotency.
+ * @param signal - caller cancellation.
+ * @returns bounded execution status without the underlying planning event.
+ */
+async executeSupplyChainProcurementForSession( sessionId: SessionId, taskId: string, recordId: string, input: { action: 'submit' | 'reconcile' connectorId: string decisionEventId: string idempotencyKey?: string externalReference?: string | null }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainProcurementExecution>
+
+/** Record a completed manual supply-chain action for review in Uouo Work.
+ * @param sessionId - Harness Session whose tenant and user own the Task.
+ * @param taskId - owned Uouo Work Task identifier.
+ * @param recordId - owned replenishment or transfer record identifier.
+ * @param input - current decision and user-provided action, external reference, evidence reference, and note.
+ * @param requestId - stable Harness tool call ID used to derive the receipt idempotency key.
+ * @param signal - caller cancellation.
+ * @returns bounded receipt summary awaiting Uouo Work review; this method does not perform the reported action.
+ */
+async reportSupplyChainExecutionReceiptForSession( sessionId: SessionId, taskId: string, recordId: string, input: { decisionEventId: string actionType: 'purchase_order_reported' | 'inventory_transfer_reported' | 'other' externalReference: string evidenceReference: string note: string }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainExecutionReceipt>
+
+/** Create a procurement proposal from the current replenishment decision and saved supplier selection.
+ * @param sessionId - Harness Session whose tenant and user own the Task.
+ * @param taskId - owned Uouo Work Task identifier.
+ * @param input - replenishment decision and explicit inbound quantity policy.
+ * @param requestId - stable Harness tool call ID used for safe retries.
+ * @param signal - caller cancellation.
+ * @returns a bounded proposal that still requires review in Uouo Work.
+ */
+async planSupplyChainProcurementForSession( sessionId: SessionId, taskId: string, input: { sourceRecordId: string; sourceDecisionEventId: string; quantityBasis: 'with_confirmed_inbound' | 'without_inbound' }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainProcurementProposal>
+
+/** List safe supply-chain record summaries attached to an owned Task.
+ * @param sessionId - Harness Session whose tenant and user own the Task.
+ * @param taskId - Uouo Work Task identifier.
+ * @param signal - optional cancellation for the Platform request.
+ * @returns task-scoped records without workflow or execution event contents.
+ */
+async listSupplyChainRecordsForSession( sessionId: SessionId, taskId: string, signal?: AbortSignal, ): Promise<{ readonly total: number; readonly records: readonly UouoSupplyChainRecordSummary[] }>
+
+/** Create or reuse an owned replenishment record linked to one Uouo Work Task.
+ * @param sessionId - Harness Session whose tenant and user own the Task.
+ * @param taskId - Uouo Work Task identifier.
+ * @param input - catalog-backed SKU context and stable idempotency key.
+ * @param signal - optional cancellation for the Platform request.
+ * @returns safe record summary and whether this request created it.
+ */
+async createSupplyChainRecordForSession( sessionId: SessionId, taskId: string, input: { title?: string sku: string productId: string variantId: string siteCode: string locationId: string idempotencyKey: string }, signal?: AbortSignal, ): Promise<{ readonly created: boolean; readonly record: UouoSupplyChainRecordSummary }>
+
+/** Start or continue a source-free Agent Task turn under per-action approval policy.
+ * @param sessionId - Harness Session whose tenant and user own the task.
+ * @param input - Task identifier, stable request ID, and user message.
+ * @param signal - optional cancellation for the Platform request.
+ * @returns the server-owned Task summary after the event stream opens.
+ */
+async sendTaskMessageForSession( sessionId: SessionId, input: { taskId: string; requestId: string; message: string }, signal?: AbortSignal, ): Promise<UouoAgentTaskSummary>
+```
+
+Types: [SessionId](core.zh.md) · [UouoSupplyChainDecisionSummary](../../packages/account/uouowork-account/README.zh.md#supply-chain-result-types) · [UouoSupplyChainExecutionReceipt](../../packages/account/uouowork-account/README.zh.md#supply-chain-result-types) · [UouoSupplyChainFacts](../../packages/account/uouowork-account/README.zh.md#supply-chain-result-types) · [UouoSupplyChainProcurementExecution](../../packages/account/uouowork-account/README.zh.md#supply-chain-result-types) · [UouoSupplyChainProcurementProposal](../../packages/account/uouowork-account/README.zh.md#supply-chain-result-types) · [UouoSupplyChainRecordSummary](../../packages/account/uouowork-account/README.zh.md#supply-chain-result-types) · [UouoSupplyChainTransferExecution](../../packages/account/uouowork-account/README.zh.md#supply-chain-result-types) · [UouoSupplyChainTransferProposal](../../packages/account/uouowork-account/README.zh.md#supply-chain-result-types)
+
+Source: [`packages/account/uouowork-account/src/index.ts`](../../packages/account/uouowork-account/src/index.ts)
+
 <a id="deepseek-account-events"></a>
 
 ### `deepseek-account/*` events
@@ -271,6 +579,40 @@ Local grant removal has completed. After the listeners return, the `revoked` sig
 ```
 
 Source: [`packages/account/deepseek-account/src/index.ts`](../../packages/account/deepseek-account/src/index.ts)
+
+<a id="uouo-account-events"></a>
+
+### `uouo-account/*` events
+
+<a id="uouo-accountsigned-out--emit"></a>
+
+#### `uouo-account/signed-out` — emit
+
+A Uouo Platform session was removed and all calls using it were aborted. @mode emit
+
+```ts cordis-catalog
+/** A Uouo Platform session was removed and all calls using it were aborted. @mode emit */
+'uouo-account/signed-out'(): void
+```
+
+Source: [`packages/account/uouowork-account/src/index.ts`](../../packages/account/uouowork-account/src/index.ts)
+
+<a id="uouo-accounttenant-changed--emit"></a>
+
+#### `uouo-account/tenant-changed` — emit
+
+The default tenant for future Sessions changed.
+
+```ts cordis-catalog
+/**
+ * The default tenant for future Sessions changed.
+ * @param tenantId - new tenant, or null after sign-out.
+ * @mode emit
+ */
+'uouo-account/tenant-changed'(tenantId: UouoTenantId | null): void
+```
+
+Source: [`packages/account/uouowork-account/src/index.ts`](../../packages/account/uouowork-account/src/index.ts)
 <!-- END GENERATED cordis-surface -->
 
 账号服务定义提供 getState、getProfile、getBalance、getNotifications、getNotificationContent、reportNotificationEvent、startSignIn、cancelSignIn、signOut、watch 及仅限 Host 的 resolveRequestCredential、registerRunningTaskReport 和 getPlatformSession。平台提供者使用 AuthorizationFlow 和私有 GrantRecord 实现这些操作。AccountView 区分本地存在与服务器验证；尝试 ID 将取消绑定到单次本地流程。AccountUpdate 的 state 携带完整 AccountView，type 为 snapshot 时表示首次或进度更新，为 credentials-changed 时表示凭据写入或删除。待发送的凭据变化优先于进度更新。参见[账号包](../../packages/account/deepseek-account/README.zh.md)。

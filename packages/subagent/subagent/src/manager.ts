@@ -1565,7 +1565,7 @@ export class SubagentManager {
     const llm = this.ctx.get('llm')
     /* v8 ignore next -- without an LLM registry, delivery defers to projection. */
     if (llm === undefined) return
-    const info = await llm.resolveModelInfo(provider, model, signal)
+    const info = await llm.resolveModelInfo(provider, model, signal, agent.id)
     if (info.inputModalities !== undefined && !info.inputModalities.includes('image')) {
       throw new SubagentError(
         `Model "${model}" does not support image input.`,

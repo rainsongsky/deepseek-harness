@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.3-alpha.2/uouowork-task-api/guide.md
+/:
+  en: 987900209d304dfc
+  zh: 2908b9dcb10ba6df
+/uouo-work-harness-task-handoff-api:
+  en: 48c82ca518936919
+  zh: 43d00872b7620d6e
+/uouo-work-harness-task-handoff-api/change:
+  en: 1aa7b083ecc691f9
+  zh: bcbde6b12ef1eee2
+/uouo-work-harness-task-handoff-api/migration:
+  en: 83c648f127cb3088
+  zh: c5440e063011de81

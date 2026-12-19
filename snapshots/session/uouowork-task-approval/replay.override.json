@@ -1,0 +1,42 @@
+[
+  {
+    "kind": "chunks",
+    "chunks": [
+      { "type": "block-start", "index": 0, "blockType": "tool-call" },
+      { "type": "tool-call-delta", "index": 0, "id": "call_uouo_skill", "name": "skill", "argumentsDelta": "{\"name\":\"uouo-supplier-review-46ccc8dfc6\"}" },
+      { "type": "block-end", "index": 0, "block": { "type": "tool-call", "id": "call_uouo_skill", "name": "skill", "arguments": "{\"name\":\"uouo-supplier-review-46ccc8dfc6\"}" } },
+      { "type": "usage", "usage": { "inputTokens": 200, "outputTokens": 20 } },
+      { "type": "finish", "reason": { "kind": "tool-calls" } }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      { "type": "block-start", "index": 0, "blockType": "tool-call" },
+      { "type": "tool-call-delta", "index": 0, "id": "call_uouo_status", "name": "uouowork_task_status", "argumentsDelta": "{\"task_id\":\"6bf8ed7d-5777-44a5-af27-cdc792e85651\"}" },
+      { "type": "block-end", "index": 0, "block": { "type": "tool-call", "id": "call_uouo_status", "name": "uouowork_task_status", "arguments": "{\"task_id\":\"6bf8ed7d-5777-44a5-af27-cdc792e85651\"}" } },
+      { "type": "usage", "usage": { "inputTokens": 200, "outputTokens": 20 } },
+      { "type": "finish", "reason": { "kind": "tool-calls" } }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      { "type": "block-start", "index": 0, "blockType": "tool-call" },
+      { "type": "tool-call-delta", "index": 0, "id": "call_uouo_facts", "name": "uouowork_supply_chain_facts", "argumentsDelta": "{\"task_id\":\"6bf8ed7d-5777-44a5-af27-cdc792e85651\",\"record_id\":\"a4b760dd-e108-4253-aac9-f142b903a810\"}" },
+      { "type": "block-end", "index": 0, "block": { "type": "tool-call", "id": "call_uouo_facts", "name": "uouowork_supply_chain_facts", "arguments": "{\"task_id\":\"6bf8ed7d-5777-44a5-af27-cdc792e85651\",\"record_id\":\"a4b760dd-e108-4253-aac9-f142b903a810\"}" } },
+      { "type": "usage", "usage": { "inputTokens": 240, "outputTokens": 24 } },
+      { "type": "finish", "reason": { "kind": "tool-calls" } }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      { "type": "block-start", "index": 0, "blockType": "text" },
+      { "type": "text-delta", "index": 0, "text": "The transfer facts were evaluated at 00:04 UTC, but source inventory is missing and the recorded decision is stale. The Uouo Work Task still awaits plan approval; review it there because Harness cannot approve it." },
+      { "type": "block-end", "index": 0, "block": { "type": "text", "text": "The transfer facts were evaluated at 00:04 UTC, but source inventory is missing and the recorded decision is stale. The Uouo Work Task still awaits plan approval; review it there because Harness cannot approve it." } },
+      { "type": "usage", "usage": { "inputTokens": 270, "outputTokens": 44 } },
+      { "type": "finish", "reason": { "kind": "stop" } }
+    ]
+  }
+]

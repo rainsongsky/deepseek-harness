@@ -1,0 +1,46 @@
+# Bilingual-pair consistency record for 2026-12-16-uouo-work-harness-business-copilot.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/proposed/feature/2026-12-16-uouo-work-harness-business-copilot.md
+/agent-note-uouo-work-and-deepseek-harness-business-copilot:
+  en: 545debc1e399484e
+  zh: 51bdd103086c746c
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/problem:
+  en: c271ae9ea7d29048
+  zh: 2e655631e0f2737a
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/proposal:
+  en: 85ea5989a2a87aba
+  zh: c975ae8f631ae179
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/proposal/what-the-code-already-provides:
+  en: 63c7961f0dad8327
+  zh: 267c6c1819b431f5
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/proposal/target-architecture:
+  en: ad03565a141f96a5
+  zh: 0ffa2ca3b5502c35
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/proposal/agent-skill-and-copilot-composition:
+  en: 8a03b3d06b6c768e
+  zh: 57608d7cf5f56489
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/proposal/supply-chain-copilot-as-one-scenario:
+  en: 5759fee415c73bf1
+  zh: 0beb8b96d62dcb32
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/proposal/verified-gaps-to-address:
+  en: ee0bfccf8f80d2df
+  zh: dba9f6864e01c8fe
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/proposal/delivery-sequence:
+  en: aa94d5e53569b713
+  zh: 88ff2e672b3a0c7d
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/proposal/preconditions-and-governance:
+  en: ab184f0c9e67b310
+  zh: b120960c9119ab9b
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/proposal/measures:
+  en: 43e00e96968276e5
+  zh: 839d9e0e4b89b822
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/alternatives-considered:
+  en: df02d27768b2fb0d
+  zh: 1374d3c3b310da53
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/acceptance-criteria:
+  en: 769d9f5c5375d91a
+  zh: 531bd457737be465
+/agent-note-uouo-work-and-deepseek-harness-business-copilot/risks:
+  en: aa80095b75d5bd36
+  zh: 2499bc7f3534de79

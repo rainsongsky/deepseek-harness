@@ -107,6 +107,19 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'account/startSignIn': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/watch': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/watchExpiry': 'owner-only', // owner account and sign-in; the served page never reads it
+  'uouoworkAccount/cancelLogin': 'owner-only', // owner account and sign-in; the served page never reads it
+  'uouoworkAccount/getAvatar': 'owner-only', // profile photos belong to the signed-in account
+  'uouoworkAccount/getPreferences': 'owner-only', // account preferences belong to the signed-in account
+  'uouoworkAccount/getServiceOrigin': 'owner-only', // owner account and sign-in; the served page never reads it
+  'uouoworkAccount/getSnapshot': 'owner-only', // owner account and sign-in; the served page never reads it
+  'uouoworkAccount/listCapabilities': 'owner-only', // owner account and sign-in; the served page never reads it
+  'uouoworkAccount/listTenants': 'owner-only', // owner account and sign-in; the served page never reads it
+  'uouoworkAccount/logout': 'owner-only', // owner account and sign-in; the served page never reads it
+  'uouoworkAccount/startLogin': 'owner-only', // owner account and sign-in; the served page never reads it
+  'uouoworkAccount/setAvatar': 'owner-only', // profile photos belong to the signed-in account
+  'uouoworkAccount/setPreferences': 'owner-only', // account preferences belong to the signed-in account
+  'uouoworkAccount/switchTenant': 'owner-only', // owner account and sign-in; the served page never reads it
+  'uouoworkAccount/watch': 'owner-only', // owner account and sign-in; the served page never reads it
   'commands/execute': 'owner-only', // owner executes a slash command
   'job/kill': 'owner-only', // owner background jobs
   'session/create': 'owner-only', // owner creates a Session

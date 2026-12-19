@@ -41,10 +41,11 @@ Global model selection API over the LLM registry and the configured Agent defaul
 @Remote async initializeDefaultModel(): Promise<void>
 
 /**
- * Describe every currently routable model for Host-generation selectors.
+ * Describe currently routable models for a global or Session-bound selector.
+ * @param request - optional Session whose immutable tenant supplies Uouo Work models.
  * @returns provider-grouped models, the deployment default, and isolated provider failures.
  */
-@Remote catalog(): Promise<ModelCatalog>
+@Remote catalog(request?: ModelCatalogRequest): Promise<ModelCatalog>
 ```
 
 Source: [`packages/api/settings-controller/src/models.ts`](../../packages/api/settings-controller/src/models.ts)

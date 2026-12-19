@@ -298,6 +298,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
     'conversation.hero.frame': { kind: 'hoc'; scope: 'root'; owner: HeroFrameOwnerProps }
     /** Brand mark shown before the blank-session headline. */
     'conversation.hero.brand.mark': { kind: 'single'; scope: 'root'; owner: HeroBrandMarkOwnerProps }
+    /** Headline shown beside the blank-session brand mark. */
+    'conversation.hero.brand.title': { kind: 'single'; scope: 'root'; owner: HeroBrandTitleOwnerProps }
     /**
      * Layers wrapping the default headline text of the standalone blank home; a layer that omits `children`
      * replaces that text, and the preview badge still follows it. An owner `headline` and embedded occurrences
@@ -421,6 +423,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
         'conversation.input.dock': { kind: 'list'; scope: 'session' }
         'conversation.hero.frame': { kind: 'hoc'; scope: 'root' }
         'conversation.hero.brand.mark': { kind: 'single'; scope: 'root' }
+        'conversation.hero.brand.title': { kind: 'single'; scope: 'root' }
         'conversation.hero.headline': { kind: 'hoc'; scope: 'root'; inline: true }
         'conversation.hero.workspace': { kind: 'single'; scope: 'root' }
         'conversation.hero.workspace.mark': { kind: 'list'; scope: 'session'; inline: true }
@@ -665,6 +668,12 @@ export type ComposerFileIntake = (target: ComposerFileIntakeTarget) => () => voi
 export interface ComposerBarInjected {
   /** Document paste routing across mounted composers. */
   registerFileIntake: ComposerFileIntake
+  /**
+   * Create a distinct Workspace Session with the supplied initial prompt.
+   * @param prompt - plain-text draft for the new Session.
+   * @returns whether the Session opened after preparation.
+   */
+  startFreshSession?: (prompt: string) => Promise<boolean>
   keyboard: ComposerKeyboard | undefined
   /**
    * Register one picked batch; resolves to the rejection copy or null. Where
@@ -765,6 +774,14 @@ export interface HeroFrameOwnerProps {
 export interface HeroBrandMarkOwnerProps {
   /** Requested square edge in pixels. */
   size: number
+}
+
+/** Headline supplied to the blank-home title slot. */
+export interface HeroBrandTitleOwnerProps {
+  /** Existing headline, including an embedding owner's override. */
+  title: string
+  /** Whether `title` is the built-in blank-home headline. */
+  isDefault: boolean
 }
 
 /** Full props of the resident optional-Session Conversation shell. */

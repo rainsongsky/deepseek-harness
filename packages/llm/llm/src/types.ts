@@ -382,6 +382,8 @@ export interface LlmModelInfo {
    * omits it, and no model request or Session event carries it.
    */
   badge?: LlmModelBadge
+  /** The selector must allow reselecting this current route to commit provider-owned Session state. */
+  requiresExplicitSelection?: boolean
 }
 
 /** Provider-owned context capacity for one exact provider/model route. */

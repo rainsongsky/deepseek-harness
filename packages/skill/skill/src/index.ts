@@ -12,6 +12,7 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-llm'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { errorMessage } from '@deepseek-ai/dsh-error'
 import { SkillError } from './error.ts'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
@@ -109,6 +110,8 @@ export type SkillRegistration = Omit<SkillDefinition, 'invocation' | 'provider'>
 
 /** Caller context used for cwd-sensitive and abortable provider work. */
 export interface SkillLookupOptions {
+  /** Durable Session whose tenant-specific skills are being requested. */
+  readonly sessionId?: SessionId | undefined
   /** Workspace selector for the current lookup. */
   readonly cwd?: string | undefined
   /**
@@ -278,8 +281,9 @@ export interface SkillProvider {
    * plugins register synchronously during `apply()`; remote initialization,
    * authentication, and discovery are awaited inside this method. Implementations
    * should settle promptly when `options.signal` aborts.
-   * @param options - lookup options; `cwd` and `host` select workspace-sensitive skills, `hostIsOnlyMachine` says that
-   *   `host` is the Agent's only machine, so host-installed skills come from there alone, and `signal` cancels work.
+   * @param options - lookup options; `sessionId` selects Session-bound provider data, `cwd` and `host` select
+   *   workspace-sensitive skills, `hostIsOnlyMachine` says that `host` is the Agent's only machine, so host-installed
+   *   skills come from there alone, and `signal` cancels work.
    * @returns provider candidates as a complete-array shorthand, or an explicit
    *   observation when usable candidates came from incomplete discovery.
    */
@@ -287,8 +291,9 @@ export interface SkillProvider {
   /**
    * Load a complete skill body for a previously listed candidate.
    * @param candidate - the winning candidate originally returned by this provider.
-   * @param options - lookup options; `cwd` and `host` select workspace-sensitive skills, `hostIsOnlyMachine` says that
-   *   `host` is the Agent's only machine, so host-installed skills come from there alone, and `signal` cancels work.
+   * @param options - lookup options; `sessionId` selects Session-bound provider data, `cwd` and `host` select
+   *   workspace-sensitive skills, `hostIsOnlyMachine` says that `host` is the Agent's only machine, so host-installed
+   *   skills come from there alone, and `signal` cancels work.
    * @returns the full skill body, or `undefined` if it is no longer loadable.
    */
   readonly get: (candidate: SkillCandidate, options: SkillLookupOptions) => Promise<SkillDefinition | undefined>
@@ -492,9 +497,9 @@ export class SkillRegistry extends Service {
    * model or user invocation policy at their operational boundary. Lookup
    * options and provider candidates are readonly same-process values borrowed
    * throughout discovery.
-   * @param options - view options; `scope` selects the viewing agent's layers, `cwd` and `host` select project roots,
-   *   `hostIsOnlyMachine` says that `host` is the Agent's only machine, and `signal` cancels discovery. A lookup that
-   *   names a `host` is never served from or stored in the catalog cache.
+   * @param options - view options; `scope` selects the viewing agent's layers, `sessionId` selects Session-bound
+   *   provider data, `cwd` and `host` select project roots, `hostIsOnlyMachine` says that `host` is the Agent's only
+   *   machine, and `signal` cancels discovery. A lookup that names a `host` is never served from or stored in the catalog cache.
    * @returns all sorted winning summaries.
    */
   async list(options: SkillViewOptions = {}): Promise<SkillSummary[]> {
@@ -505,9 +510,9 @@ export class SkillRegistry extends Service {
    * Observe the current invocation-neutral catalog and whether discovery completed within a stable revision.
    * Incomplete observations are never cached, allowing consumers to retain last-good state and
    * retry on their next request boundary.
-   * @param options - view options; `scope` selects the viewing agent's layers, `cwd` and `host` select project roots,
-   *   `hostIsOnlyMachine` says that `host` is the Agent's only machine, and `signal` cancels discovery. A lookup that
-   *   names a `host` is never served from or stored in the catalog cache.
+   * @param options - view options; `scope` selects the viewing agent's layers, `sessionId` selects Session-bound
+   *   provider data, `cwd` and `host` select project roots, `hostIsOnlyMachine` says that `host` is the Agent's only
+   *   machine, and `signal` cancels discovery. A lookup that names a `host` is never served from or stored in the catalog cache.
    * @returns sorted summaries plus discovery-completeness state.
    */
   async snapshot(options: SkillViewOptions = {}): Promise<SkillCatalogSnapshot> {
@@ -526,8 +531,8 @@ export class SkillRegistry extends Service {
    * loading so an uncooperative provider cannot hang the caller.
    * @param name - kebab-case skill name.
    * @param options - view options; `scope` selects the viewing agent's layers,
-   *   `cwd` and `host` select workspace-sensitive skills, `hostIsOnlyMachine` says that `host` is the Agent's only
-   *   machine, and `signal` cancels work.
+   *   `sessionId` selects Session-bound provider data, `cwd` and `host` select workspace-sensitive skills,
+   *   `hostIsOnlyMachine` says that `host` is the Agent's only machine, and `signal` cancels work.
    * @returns the full skill, including body content, or `undefined`.
    */
   async get(name: string, options: SkillViewOptions = {}): Promise<SkillDefinition | undefined> {
@@ -557,7 +562,7 @@ export class SkillRegistry extends Service {
       // The chain is part of the key rather than assumed stable: a blank-session
       // recompose re-parents an existing scope without touching this registry,
       // and only a chain-bearing key makes the next read see the new preset.
-      const key = this.collectCacheKey(options.cwd, scopeChainOf(options.scope), revision)
+      const key = this.collectCacheKey(options.cwd, options.sessionId, scopeChainOf(options.scope), revision)
       // No provider watches a non-local execution host's files, so a lookup there is discovered again each time.
       const remote = options.host !== undefined
       const cached = remote ? undefined : this.collectCache.get(key)
@@ -675,8 +680,8 @@ export class SkillRegistry extends Service {
     return id
   }
 
-  private collectCacheKey(cwd: string | undefined, chain: ScopeKey[], revision: number): string {
-    return JSON.stringify({ cwd, scopes: chain.map(key => this.scopeId(key)), revision })
+  private collectCacheKey(cwd: string | undefined, sessionId: SessionId | undefined, chain: ScopeKey[], revision: number): string {
+    return JSON.stringify({ cwd, sessionId, scopes: chain.map(key => this.scopeId(key)), revision })
   }
 
   /** Notify catalog observers without making their refresh work load-bearing. */

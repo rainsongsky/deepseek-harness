@@ -173,6 +173,7 @@ const SENTENCE_MODEL_EXPERIENCE: Readonly<Record<string, SentenceContract>> = {
   'packages/client/connection': { kind: 'none', reason: 'Browser-side UI plugin layer; registers nothing model-facing.' },
   'packages/host/device-hub': { kind: 'none', reason: 'The authenticated device directory is available to plugins.' },
   'packages/client/remote-connection': { kind: 'none', reason: 'Browser authentication and settings UI; contributes no model input.' },
+  'packages/client/ui-uouowork-account': { kind: 'indirect', reason: 'Tenant selection updates the Host-bound tenant used by newly created Harness Sessions.' },
   'packages/client/file-upload': { kind: 'none', reason: 'Browser-side request-body transport; registers nothing model-facing.' },
   'packages/api/remotes': { kind: 'none', reason: 'The Remote BFF selects business methods and forwarded events; selected services own any model-visible effect.' },
   'packages/api/remote-access': { kind: 'none', reason: 'Remote access decisions for Client callers; registers nothing model-facing.' },

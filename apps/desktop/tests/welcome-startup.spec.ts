@@ -6,7 +6,10 @@ vi.mock('../src/web-document.ts', () => ({
 import { afterEach, expect, it, vi } from 'vitest'
 import type { BrowserWindowConstructorOptions } from 'electron'
 import type { DesktopLocale } from '../src/locale.ts'
-import type { AccountView } from '@deepseek-ai/dsh-deepseek-account/types'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type {
+  UouoAccountSnapshot, UouoLoginAttemptId, UouoLoginRequest, UouoLogoutResult, UouoUserId,
+} from '@deepseek-ai/dsh-uouowork-account/types'
 import type { WelcomeOperations } from '../src/welcome-api.ts'
 import { DESKTOP_IPC } from '../src/ipc.ts'
 
@@ -16,11 +19,16 @@ const state = vi.hoisted(() => ({
   beforeRead: vi.fn(async () => {}),
   beforeWelcome: vi.fn(async () => {}),
   copy: vi.fn(),
-  expiryListener: undefined as (() => void) | undefined,
-  accountListener: undefined as ((value: AccountView) => void) | undefined,
-  accountState: vi.fn<() => Promise<AccountView>>().mockResolvedValue({
-    status: 'signed-out', attempt: null, links: { usageUrl: '', topUpUrl: '' },
+  accountListener: undefined as ((value: UouoAccountSnapshot) => void) | undefined,
+  accountState: vi.fn<() => Promise<UouoAccountSnapshot>>().mockResolvedValue({
+    status: 'signed-out', user: null, tenants: [], activeTenantId: null, attempt: null,
   }),
+  startLogin: vi.fn<() => Promise<UouoLoginRequest>>(),
+  cancelLogin: vi.fn<() => Promise<UouoAccountSnapshot>>(),
+  openAuthorization: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  closeAuthorization: vi.fn(),
+  closeOffice: vi.fn(),
+  clearAccountStorage: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   quit: vi.fn(),
   startHost: vi.fn().mockResolvedValue({ url: 'http://127.0.0.1:3080/', injections: [], authenticationCookie: 'dsh-desktop-session=fixture' }),
   stopHost: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
@@ -135,6 +143,22 @@ vi.mock('../src/host-process.ts', () => ({
     }
   },
 }))
+vi.mock('../src/uouowork-window.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/uouowork-window.ts')>()
+  return {
+    ...actual,
+    DesktopUouoWorkWindows: class {
+      openAuthorization = state.openAuthorization
+      closeAuthorization = state.closeAuthorization
+      closeOffice = state.closeOffice
+      clearAccountStorage = state.clearAccountStorage
+      openOffice = vi.fn(async () => {})
+      isOfficeOpen = vi.fn(() => false)
+      focusOffice = vi.fn(() => false)
+      dispose = vi.fn()
+    },
+  }
+})
 vi.mock('../src/welcome-backend.ts', () => ({
   connectDesktopWelcome: () => ({
     analyticsEnabled: async () => false,
@@ -146,12 +170,16 @@ vi.mock('../src/welcome-backend.ts', () => ({
     },
     save: async () => ({ ok: true }),
     account: {
-      watch: (listener: (value: AccountView) => void, _failed: () => void, expired: () => void) => {
+      getServiceOrigin: async () => 'https://example.test',
+      getSnapshot: state.accountState,
+      startLogin: state.startLogin,
+      cancelLogin: state.cancelLogin,
+      logout: async (): Promise<UouoLogoutResult> => ({ state: await state.accountState(), revocation: 'no-session' }),
+      switchTenant: async () => state.accountState(),
+      watch: (listener: (value: UouoAccountSnapshot) => void, _failed: () => void) => {
         state.accountListener = listener
-        state.expiryListener = expired
         return () => {}
       },
-      state: state.accountState,
     },
   }),
 }))
@@ -195,8 +223,11 @@ it.each([['darwin', false], ['linux', false], ['win32', true]] as const)('starts
   state.themePreference = updated ? 'dark' : 'light'
   state.hasApiKey = false
   state.operations = undefined
-  state.accountState.mockResolvedValue({ status: 'signed-out', attempt: null, links: { usageUrl: '', topUpUrl: '' } })
-  vi.stubGlobal('process', { ...process, platform, argv: updated ? ['desktop', '--updated'] : ['desktop'] })
+  state.accountState.mockResolvedValue({ status: 'signed-out', user: null, tenants: [], activeTenantId: null, attempt: null })
+  state.startLogin.mockReset()
+  state.cancelLogin.mockReset()
+  state.openAuthorization.mockReset().mockResolvedValue(undefined)
+  if (updated) vi.stubGlobal('process', { ...process, platform: 'win32', argv: ['desktop', '--updated'] })
   vi.useFakeTimers()
   vi.stubEnv('DSH_CLIENT_VERSION', '1.2.3')
   vi.stubEnv('DSH_DESKTOP_DEV_PROJECT_DIR', '/development-profile')
@@ -216,7 +247,7 @@ it.each([['darwin', false], ['linux', false], ['win32', true]] as const)('starts
     await loading.promise
   })
   const activate = () => {
-    state.appListeners.get('second-instance')!()
+    state.appListeners.get('second-instance')!(undefined, [...process.argv])
     state.appListeners.get('open-url')!({ preventDefault: vi.fn() }, 'dsh://open')
   }
   await import('../src/main.ts')
@@ -240,18 +271,23 @@ it.each([['darwin', false], ['linux', false], ['win32', true]] as const)('starts
   expect(state.welcomeLocale).toMatchObject({ id: 'zh-CN' })
   expect(await state.operations!.takeNotice()).toBeUndefined()
   expect(state.dialogLocale!().id).toBe('zh-CN')
-  const attemptId = 'login' as NonNullable<AccountView['attempt']>['id']
-  const account: AccountView = { status: 'signed-out', links: { usageUrl: '', topUpUrl: '' },
-    attempt: { id: attemptId, phase: 'waiting-browser', authorizeUrl: 'https://example.test/login' } }
-  state.accountState.mockResolvedValue(account)
+  const attemptId = brandString<UouoLoginAttemptId>('login')
+  const authorizeUrl = 'https://example.test/login?state=0123456789abcdef0123456789abcdef'
+  const redirectUri = 'http://127.0.0.1:3081/uouo/oauth/callback'
+  const waiting: UouoAccountSnapshot = { status: 'signed-out', user: null, tenants: [], activeTenantId: null,
+    attempt: { id: attemptId, phase: 'waiting' } }
+  state.startLogin.mockResolvedValue({ attemptId, authorizeUrl, redirectUri })
+  state.accountState.mockResolvedValue(waiting)
+  await state.operations!.startSignIn()
+  expect(state.openAuthorization).toHaveBeenCalledExactlyOnceWith(authorizeUrl, redirectUri, 'https://example.test')
   await state.operations!.copySignInLink(attemptId)
-  expect(state.copy).toHaveBeenCalledExactlyOnceWith('https://example.test/login?theme=light')
+  expect(state.copy).toHaveBeenCalledExactlyOnceWith(`${authorizeUrl}&theme=light`)
   state.nativeTheme.shouldUseDarkColors = true
   await state.operations!.copySignInLink(attemptId)
-  expect(state.copy).toHaveBeenLastCalledWith('https://example.test/login?theme=dark')
+  expect(state.copy).toHaveBeenLastCalledWith(`${authorizeUrl}&theme=dark`)
   state.nativeTheme.shouldUseDarkColors = false
-  await expect(state.operations!.copySignInLink('stale' as typeof attemptId)).rejects.toThrow('login link is unavailable')
-  state.accountState.mockResolvedValue({ ...account, attempt: { id: attemptId, phase: 'expired' } })
+  await expect(state.operations!.copySignInLink(brandString<UouoLoginAttemptId>('stale'))).rejects.toThrow('login link is unavailable')
+  state.accountState.mockResolvedValue({ ...waiting, attempt: { id: attemptId, phase: 'failed' } })
   await expect(state.operations!.copySignInLink(attemptId)).rejects.toThrow('login link is unavailable')
   expect(state.copy).toHaveBeenCalledTimes(2)
   if (platform === 'linux') {
@@ -280,16 +316,22 @@ it.each([['darwin', false], ['linux', false], ['win32', true]] as const)('starts
     state.quit.mockClear()
   }
   expect(state.loadWorkspace).not.toHaveBeenCalled()
-  expect(state.showWorkspace).toHaveBeenCalledOnce()
+  expect(state.showWorkspace).not.toHaveBeenCalled()
   expect(state.moveTopWorkspace).not.toHaveBeenCalled()
   expect(state.focusWorkspace).not.toHaveBeenCalled()
   expect(state.windowOptions).toMatchObject({
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 }, vibrancy: 'sidebar' } : {}),
     webPreferences: { contextIsolation: true, sandbox: true },
   })
+  expect(state.closeWelcome).not.toHaveBeenCalled()
+  const signedIn: UouoAccountSnapshot = {
+    status: 'signed-in', user: { id: brandString<UouoUserId>('welcome-user'), name: 'User', email: 'user@example.test' },
+    tenants: [], activeTenantId: null, attempt: null,
+  }
+  state.accountListener!(signedIn)
+  await vi.waitFor(() => { expect(state.showInactiveWorkspace).toHaveBeenCalledOnce() })
   expect(state.closeWelcome).toHaveBeenCalledOnce()
-  activate()
-  expect(state.showWorkspace).toHaveBeenCalledTimes(3)
+  state.accountState.mockResolvedValue(signedIn)
   expect(state.quit).not.toHaveBeenCalled()
   expect(state.stopHost).not.toHaveBeenCalled()
   const contents = state.contents as { mainFrame: { url: string }; send: ReturnType<typeof vi.fn> }
@@ -310,30 +352,23 @@ it.each([['darwin', false], ['linux', false], ['win32', true]] as const)('starts
   expect(await bootstrap(event)).toEqual({ languages: ['en-US'], preference: 'en' })
   const welcomeCount = state.beforeWelcome.mock.calls.length
   state.hasApiKey = true
-  state.accountListener!({ ...account, status: 'credential-stored', attempt: null })
-  state.accountListener!({ ...account, status: 'signed-out', attempt: null })
-  state.expiryListener!()
-  await vi.advanceTimersByTimeAsync(0)
-  expect(state.beforeWelcome).toHaveBeenCalledTimes(welcomeCount)
-  expect(await state.operations!.takeNotice()).toBeUndefined()
-  state.hasApiKey = false
-  state.accountListener!({ ...account, status: 'credential-stored', attempt: null })
-  state.accountListener!({ ...account, status: 'signed-out', attempt: null })
-  state.expiryListener!()
+  const signedOut: UouoAccountSnapshot = {
+    status: 'signed-out', user: null, tenants: [], activeTenantId: null, attempt: null,
+  }
+  state.accountState.mockResolvedValue(signedOut)
+  state.accountListener!(signedOut)
   await vi.waitFor(() => { expect(state.beforeWelcome).toHaveBeenCalledTimes(welcomeCount + 1) })
-  expect(await state.operations!.takeNotice()).toBe('session-expired')
   expect(await state.operations!.takeNotice()).toBeUndefined()
-  state.accountListener!({ ...account, status: 'signed-out', attempt: null })
+  state.accountListener!(signedOut)
   await vi.advanceTimersByTimeAsync(0)
-  expect(await state.operations!.takeNotice()).toBeUndefined()
-  state.accountListener!({ ...account, status: 'credential-stored', attempt: null })
-  state.accountListener!({ ...account, status: 'signed-out', attempt: null })
-  await vi.advanceTimersByTimeAsync(0)
+  expect(state.beforeWelcome).toHaveBeenCalledTimes(welcomeCount + 1)
   expect(await state.operations!.takeNotice()).toBeUndefined()
   state.showWorkspace.mockClear()
   state.focusWorkspace.mockClear()
+  state.showInactiveWorkspace.mockClear()
   vi.stubEnv('DSH_DESKTOP_OPEN_DEVTOOLS', '1')
-  state.accountListener!({ ...account, status: 'credential-stored', attempt: { id: attemptId, phase: 'succeeded' } })
+  state.accountState.mockResolvedValue(signedIn)
+  state.accountListener!(signedIn)
   await vi.waitFor(() => { expect(state.showInactiveWorkspace).toHaveBeenCalledOnce() })
   expect(state.showWorkspace).not.toHaveBeenCalled()
   expect(state.focusWorkspace).not.toHaveBeenCalled()

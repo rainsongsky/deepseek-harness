@@ -165,9 +165,9 @@ export class SessionCommandController {
   }
 
   /**
-   * Validate and record one Session model selection; save the default in the background.
+   * Validate and record one Session model selection; persist a non-tenant default in the background.
    * @param request - Session identity and requested model selection.
-   * @returns the normalized selection recorded for the Session, without waiting for default persistence.
+   * @returns the normalized selection recorded for the Session, without waiting for optional default persistence.
    */
   async selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
     const agent = await this.resolveAgent(request.sessionId)
@@ -181,13 +181,16 @@ export class SessionCommandController {
             ? {}
             : { reasoningEffort: brandString<ReasoningEffortId>(request.reasoningEffort) }),
         }
-        await this.ctx.llm.resolveCallConfig(selected)
+        await this.ctx.llm.resolveCallConfig(selected, undefined, request.sessionId)
+        await this.ctx.llm.commitModelSelection(selected.provider, selected.model, request.sessionId)
         agent.model.select(selected)
-        void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
-          this.ctx.logger.warn(
-            `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
-          )
-        })
+        if (selected.provider !== 'uouowork') {
+          void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
+            this.ctx.logger.warn(
+              `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
+            )
+          })
+        }
         return { selected: { ...selected } }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error
@@ -374,7 +377,7 @@ export class SessionCommandController {
         if (hasImage) {
           const current = agent.model.current()
           if (current !== undefined) {
-            const model = await this.ctx.llm.resolveModelInfo(current.provider, current.model)
+            const model = await this.ctx.llm.resolveModelInfo(current.provider, current.model, undefined, agent.id)
             if (model.inputModalities !== undefined && !model.inputModalities.includes('image')) {
               throw new RemoteError(
                 'session/attachment-invalid',
@@ -438,10 +441,10 @@ export class SessionCommandController {
     return receipts.requests.has(requestId)
   }
 
-  private async requireModel(selection: Pick<AgentModelSelection, 'provider' | 'model'>): Promise<void> {
-    if (!await modelAvailable(this.ctx, selection)) {
+  private async requireModel(request: SessionSelectModelRequest): Promise<void> {
+    if (!await modelAvailable(this.ctx, request, request.sessionId)) {
       throw new RemoteError('session/model-unavailable', 'Select an available model before sending a message.',
-        { provider: selection.provider, model: selection.model })
+        { provider: request.provider, model: request.model })
     }
   }
 

@@ -6236,6 +6236,33 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-typert-loader -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-uouowork-account -->
+<a id="deepseek-aidsh-uouowork-account"></a>
+
+## `@deepseek-ai/dsh-uouowork-account`
+
+- `inject`: `agents` · `webServer` · `storageDomain` · `sessions` · `credentials`
+- `source`: [`packages/account/uouowork-account/src/index.ts`](../packages/account/uouowork-account/src/index.ts)
+
+```ts config-catalog
+/** Deployment origin and deadline for the Uouo Work Platform API. */
+export interface Config {
+  /** HTTPS Uouo Work origin hosting the authorize page and API; defaults to production, while dev/test deployments use `https://dev.uouo.work`. */
+  uouoOrigin?: string
+  /** Advertised Web root used to build the OAuth callback URI; omitted for Desktop's loopback callback. */
+  callbackBaseUrl?: string
+  /** Path prefix for Platform API requests behind a local proxy; Office navigation uses the configured origin root. */
+  apiPathPrefix?: string
+  /** Permit HTTP only for a loopback development origin. */
+  allowLoopbackHttp?: boolean
+  /** Deadline for each Platform request. */
+  requestTimeoutMs?: number
+  /** How long a tenant model catalog stays reusable across Sessions; zero disables successful catalog caching. */
+  modelCatalogCacheTtlMs?: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-uouowork-account -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-upstream-skills -->
 <a id="deepseek-aidsh-upstream-skills"></a>
 
@@ -6665,6 +6692,7 @@ export interface Config {
 | `@deepseek-ai/dsh-client-ui-slots` | — | [`packages/client/ui-slots/src/index.js`](../packages/client/ui-slots/src/index.js) |
 | `@deepseek-ai/dsh-client-ui-subagent` | — | [`packages/client/ui-subagent/src/index.ts`](../packages/client/ui-subagent/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-tool` | — | [`packages/client/ui-tool/src/index.ts`](../packages/client/ui-tool/src/index.ts) |
+| `@deepseek-ai/dsh-client-ui-uouowork-account` | — | [`packages/client/ui-uouowork-account/src/index.ts`](../packages/client/ui-uouowork-account/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-user-questions` | — | [`packages/client/ui-user-questions/src/index.ts`](../packages/client/ui-user-questions/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-workspace` | — | [`packages/client/ui-workspace/src/index.ts`](../packages/client/ui-workspace/src/index.ts) |
 | `@deepseek-ai/dsh-command-compact` | `commands` · `compaction` | [`packages/compaction/command-compact/src/index.ts`](../packages/compaction/command-compact/src/index.ts) |
@@ -6698,6 +6726,7 @@ export interface Config {
 | `@deepseek-ai/dsh-im-connector-qq` | `imConnector` · `http` | [`packages/experimental/im-connector-qq/src/index.ts`](../packages/experimental/im-connector-qq/src/index.ts) |
 | `@deepseek-ai/dsh-im-telegram-store` | `credentials` · `storageDomain` | [`packages/experimental/im-telegram-store/src/index.ts`](../packages/experimental/im-telegram-store/src/index.ts) |
 | `@deepseek-ai/dsh-llm` | — | [`packages/llm/llm/src/index.ts`](../packages/llm/llm/src/index.ts) |
+| `@deepseek-ai/dsh-llm-uouowork` | `llm` · `uouoAccount` · `attachments` | [`packages/llm/llm-uouowork/src/index.ts`](../packages/llm/llm-uouowork/src/index.ts) |
 | `@deepseek-ai/dsh-lsp` | — | [`packages/lsp/lsp/src/index.ts`](../packages/lsp/lsp/src/index.ts) |
 | `@deepseek-ai/dsh-mcp-account` | `mcpManager` · `connectorAccounts` | [`packages/mcp/mcp-account/src/index.ts`](../packages/mcp/mcp-account/src/index.ts) |
 | `@deepseek-ai/dsh-mcp-resources` | `tools` | [`packages/mcp/mcp-resources/src/index.ts`](../packages/mcp/mcp-resources/src/index.ts) |
@@ -6725,6 +6754,7 @@ export interface Config {
 | `@deepseek-ai/dsh-tool-session-control` | `tools` · `sessionController` · `workspaceRegistry` | [`packages/session/tool-session-control/src/index.ts`](../packages/session/tool-session-control/src/index.ts) |
 | `@deepseek-ai/dsh-tool-session-list` | `tools` · `sessions` · `sessionQuery` · `workspaceRegistry` · `sessionProjections` | [`packages/session-query/tool-session-list/src/index.ts`](../packages/session-query/tool-session-list/src/index.ts) |
 | `@deepseek-ai/dsh-tools` | `systemPrompt` | [`packages/core/tools/src/index.ts`](../packages/core/tools/src/index.ts) |
+| `@deepseek-ai/dsh-uouowork` | `uouoAccount` · `sessionQuery` · `skills` · `tools` | [`packages/connector/uouowork/src/index.ts`](../packages/connector/uouowork/src/index.ts) |
 | `@deepseek-ai/dsh-user-questions` | — | [`packages/interaction/user-questions/src/index.ts`](../packages/interaction/user-questions/src/index.ts) |
 | `@deepseek-ai/dsh-webhook` | `agents` · `agentDefaultModel` · `agentPresets` · `permissionPresets` · `sessionTitle` · `workspaceRegistry` | [`packages/experimental/webhook/src/index.ts`](../packages/experimental/webhook/src/index.ts) |
 <!-- END GENERATED config-catalog:no-config -->

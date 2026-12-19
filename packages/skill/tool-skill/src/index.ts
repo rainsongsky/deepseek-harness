@@ -111,8 +111,12 @@ export function apply(ctx: Context, config: Config = {}): void {
     const switchable = canSwitch === true
     const hostIsOnlyMachine = canSwitch === false
     const host = ctx.workingDirectory.host(agent.session)
-    if (host === undefined) return { cwd: await ctx.workingDirectory.ensure(agent, signal), switchable, signal, scope: agent }
-    return { cwd: host.cwd, host: host.id, hostIsOnlyMachine, switchable, signal, scope: agent }
+    if (host === undefined) {
+      return { cwd: await ctx.workingDirectory.ensure(agent, signal), sessionId: agent.id, switchable, signal, scope: agent }
+    }
+    return {
+      cwd: host.cwd, host: host.id, hostIsOnlyMachine, sessionId: agent.id, switchable, signal, scope: agent,
+    }
   }
 
   // On an agent's only machine, a skill qualifies when its resources are in a directory on that host or at a URL,
@@ -266,7 +270,8 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (decision.kind === 'reject') return decision
     signal.throwIfAborted()
     const lookup = await lookupFor(agent, signal)
-    const snapshot = await ctx.skills.snapshot(lookup)
+    const toolVisible = ctx.tools.get(skillTool.name, agent) === skillTool
+    const snapshot = toolVisible ? await ctx.skills.snapshot(lookup) : { skills: [], complete: true }
     signal.throwIfAborted()
     const skills = snapshot.skills.filter(skill => isModelInvocable(skill) && !excludedSkills.has(skill.name) && usable(lookup, skill))
     const entries = catalogSourceEntries(skills, catalogDescriptionMaxLength)

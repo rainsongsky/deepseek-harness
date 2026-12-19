@@ -99,6 +99,18 @@ describe('product icon set', () => {
     expect(render(<primitives.IconCloseCircleFillRegular />).container.querySelector('svg')!.getAttribute('width')).toBe('16')
   })
 
+  it('draws the briefcase as a two-part outline with a non-scaling stroke', () => {
+    for (const [weight, stroke] of [['regular', 1], ['medium', 1.3]] as const) {
+      const svg = artwork('briefcase-outline', weight).documentElement
+      const paths = [...svg.querySelectorAll('path')]
+      expect(svg.getAttribute('viewBox')).toBe('0 0 16 16')
+      expect(svg.getAttribute('stroke-width')).toBe(String(stroke))
+      expect(paths).toHaveLength(2)
+      expect(paths.every(path => path.getAttribute('vector-effect') === 'non-scaling-stroke')).toBe(true)
+      expect(paths.every(path => path.getAttribute('stroke') === null)).toBe(true)
+    }
+  })
+
   it('draws the open eye as an outline with a pupil and the closed eye with a slash through the same contour', () => {
     for (const weight of ['regular', 'medium'] as const) {
       const eye = artwork('eye-outline', weight)

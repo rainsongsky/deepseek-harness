@@ -1,0 +1,40 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/llm/llm-uouowork/README.md
+/:
+  en: b66ba0ef41a0e031
+  zh: f7cb14ff92d960ec
+/deepseek-ai-dsh-llm-uouowork:
+  en: 2e9d1b7deda6fabe
+  zh: e522b39925c46621
+/deepseek-ai-dsh-llm-uouowork/summary:
+  en: 0f7f6e06c9f0767d
+  zh: 4dea3b04124c3f5c
+/deepseek-ai-dsh-llm-uouowork/table-of-contents:
+  en: 2e89ddb1e73218cb
+  zh: 8a6bc778724bb498
+/deepseek-ai-dsh-llm-uouowork/use-this-package:
+  en: e5aa6302ed723e51
+  zh: 52dd2f60bf0d7d4b
+/deepseek-ai-dsh-llm-uouowork/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-llm-uouowork/model-experience/uouo-tenant-requests:
+  en: edb1bb3cf3629731
+  zh: 0721bba962e174cd
+/deepseek-ai-dsh-llm-uouowork/model-experience/uouo-tenant-requests/what-the-model-sees:
+  en: 93b2329e89ec44fd
+  zh: 0edb7fc9b4637012
+/deepseek-ai-dsh-llm-uouowork/model-experience/uouo-tenant-requests/token-effect:
+  en: daab688225f3629f
+  zh: ad6c76e769e38509
+/deepseek-ai-dsh-llm-uouowork/model-experience/uouo-tenant-requests/kv-cache-effect:
+  en: 017227aba8599d5f
+  zh: 1a5551d5e817cbc0
+/deepseek-ai-dsh-llm-uouowork/known-limitations-and-deferred-work:
+  en: 8dff65925694b680
+  zh: 2a84678fe158e1e4
+/deepseek-ai-dsh-llm-uouowork/known-limitations-and-deferred-work/dev-note:
+  en: 0a1253c6f7b5e8b9
+  zh: 9f56528562c7c914

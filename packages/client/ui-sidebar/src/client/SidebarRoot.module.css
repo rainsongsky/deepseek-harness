@@ -203,11 +203,7 @@
   from { opacity: 0; }
 }
 
-/* macOS hiddenInset titlebar: the strip spans the column's top edge (negative
-   margins cancel the root padding) so it clears the traffic lights at
-   (16, 18). The strip marks itself `data-window-drag` in markup (SidebarRoot), so
-   its own run is the column's draggable geometry and no frame band has to match
-   the strip's height; the toggle inside subtracts via the base.css rule. */
+/* macOS sidebar fallback for a shell without the full-width topbar. */
 .topStrip {
   flex: none;
   display: flex;
@@ -222,11 +218,24 @@
   padding: 0 12px 2px;
 }
 
+/* The sidebar brand row replaces this strip when the full-width topbar is mounted. */
+:global([data-shell-topbar]) .root > .topStrip {
+  display: none;
+}
+
+:global([data-shell-topbar]) .topStrip + .logoRow {
+  margin-top: 0;
+}
+
+[data-shell-topbar-sidebar-toggle] { display: none; }
+
+:global([data-shell-topbar]) .logoRow [data-shell-topbar-sidebar-toggle] { display: inline-flex; }
+
 :global(html[data-platform='darwin']:not([data-fullscreen])) .root:not(.collapsed) > .topStrip > .toggle {
   transform: translateX(4px);
 }
 
-/* Window fullscreen hides the traffic lights (html[data-fullscreen], desktop
+/* Window fullscreen hides native window controls (`data-fullscreen`, desktop
    preload): the toggle takes their spot at the strip's left edge. */
 :global([data-fullscreen]) .topStrip {
   justify-content: flex-start;
@@ -242,8 +251,9 @@
 /* Logo row: 8px vertical and leading padding, with no trailing padding or
    bottom margin. Expanded keeps the panel toggle at the
    right edge; the rail gives every control the same base left anchor before
-   the shared entry translation is applied. macOS hiddenInset titlebar: the row
-   is marked `data-window-drag` in markup (SidebarRoot), so ui-web base.css's
+   the shared entry translation is applied. On macOS, the native titlebar sits
+   above the renderer; the row is marked `data-window-drag` in markup (SidebarRoot),
+   so ui-web base.css's
    single darwin rule carries the drag over its own box — below the top strip
    (40–100px: the strip's 52px foot with the row's -12px tuck). The brand rides
    that box (SidebarRoot renders the wordmark as a plain span there, so the
@@ -253,6 +263,7 @@
    source: it precedes the sidebar's overlay slots in document order, so their
    no-drag still wins. */
 .logoRow {
+  container: sidebar-brand / inline-size;
   flex: none;
   display: flex;
   align-items: center;

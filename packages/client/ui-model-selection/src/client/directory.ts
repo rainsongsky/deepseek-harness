@@ -1,6 +1,6 @@
 /**
  * Per-session model directory: the ONE state both selection entries share.
- * The /model popup and composer seat combine one shared Host catalog with the
+ * The /model popup and composer seat combine one Session-bound catalog with the
  * Session's durable selection projection, then submit through the same
  * selectModel call. A switch made in either entry updates this shared state.
  */
@@ -140,12 +140,19 @@ export class ModelDirectory {
   resetConnected(): void {
     if (this.disposed) return
     ++this.generation
+    this.catalog.resetGeneration()
     this.store.update((state) => {
       if (state.status === 'selecting') state.status = 'idle'
       state.pending = null
       state.error = null
     })
     this.syncInputs()
+  }
+
+  /** Refresh model availability after a Host model input changes. */
+  refreshCatalog(): void {
+    if (this.disposed) return
+    this.catalog.refresh()
   }
 
   /** Scope teardown: late settlements lose write access to the store. */

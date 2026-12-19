@@ -50,7 +50,7 @@ async function createControl(runtime: LlmRuntime, initial?: ModelSelection) {
   const options = initial ?? {}
   const projection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
   const model = new AgentModel(() => projection.stateOf(session), session, options)
-  return { control: new AcpModelControl(runtime, model), session, model }
+  return { control: new AcpModelControl(runtime, model, session.id), session, model }
 }
 
 describe('ACP model configuration control', () => {
@@ -97,7 +97,7 @@ describe('ACP model configuration control', () => {
 
     const options = await control.options()
 
-    expect(listModels).toHaveBeenCalledWith('mock')
+    expect(listModels).toHaveBeenCalledWith('mock', 'model-control')
     expect(options[0]).toMatchObject({
       type: 'select',
       options: [{ group: 'mock', options: [{ name: 'mock' }] }],

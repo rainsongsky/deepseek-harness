@@ -9,22 +9,28 @@ import type {} from '@deepseek-ai/dsh-settings'
 import type { Context } from '@deepseek-ai/cordis'
 import type {
   ModelCatalog,
+  ModelCatalogRequest,
   ModelReasoning,
 } from './types.ts'
 
 /**
- * Build the browser model catalog without requiring a Session.
+ * Build the browser model catalog, using a Session only for tenant-bound routes.
  * @param ctx - Host context carrying the live LLM registry.
+ * @param defaultSelection - deployment default used before a Session selects a model.
+ * @param request - optional Session identity for tenant-bound provider catalogs.
  * @returns successful non-empty provider groups and isolated provider failures.
  */
-async function buildModelCatalog(ctx: Context): Promise<ModelCatalog> {
-  const defaultSelection = ctx.agentDefaultModel.currentSelection()
+async function buildModelCatalog(
+  ctx: Context,
+  defaultSelection = ctx.agentDefaultModel.currentSelection(),
+  request: ModelCatalogRequest = {},
+): Promise<ModelCatalog> {
   const providers = ctx.llm.listProviders()
   const catalog = await Promise.all(providers.map(async (provider) => {
     try {
-      const models = await ctx.llm.listModels(provider.id)
+      const models = await ctx.llm.listModels(provider.id, request.sessionId)
       const entries = await Promise.all(models.map(async (model) => {
-        const resolved = await ctx.llm.resolveModelInfo(provider.id, model.id)
+        const resolved = await ctx.llm.resolveModelInfo(provider.id, model.id, undefined, request.sessionId)
         let reasoning: ModelReasoning | undefined
         if (resolved.reasoning !== undefined) {
           reasoning = {
@@ -120,28 +126,32 @@ export class ModelController extends TypertRemoteService {
    */
   @Remote
   async initializeDefaultModel(): Promise<void> {
-    const provider = 'deepseek-account'
-    if (await hasProviderApiKey(this.ctx)) return
+    const provider = 'uouowork'
+    const hasApiKey = await hasProviderApiKey(this.ctx)
+    const current = this.ctx.agentDefaultModel.currentSelection()
+    if (hasApiKey && current.provider !== provider) return
     const catalog = await buildModelCatalog(this.ctx)
     const models = catalog.groups.find(group => group.id === provider)?.models ?? []
+    if (hasApiKey && models.some(model => model.id === current.model)) return
     const model = models[0]
     if (model === undefined) throw new RemoteError('models/provider-models-unavailable',
       `provider "${provider}" has no available models`, { provider })
-    const saved = this.ctx.agentDefaultModel.currentSelection()
-    if (saved.provider === provider && models.some(listed => listed.id === saved.model)) return
     const selection = { provider, model: model.id,
       ...model.reasoning?.defaultEffort === undefined ? {}
         : { reasoningEffort: brandString<ReasoningEffortId>(model.reasoning.defaultEffort) },
     }
+    const latest = this.ctx.agentDefaultModel.currentSelection()
+    if (hasApiKey && (latest.provider !== provider || models.some(candidate => candidate.id === latest.model))) return
     await this.ctx.agentDefaultModel.saveSelection(selection)
   }
 
   /**
-   * Describe every currently routable model for Host-generation selectors.
+   * Describe currently routable models for a global or Session-bound selector.
+   * @param request - optional Session whose immutable tenant supplies Uouo Work models.
    * @returns provider-grouped models, the deployment default, and isolated provider failures.
    */
   @Remote
-  catalog(): Promise<ModelCatalog> {
-    return buildModelCatalog(this.ctx)
+  catalog(request?: ModelCatalogRequest): Promise<ModelCatalog> {
+    return buildModelCatalog(this.ctx, undefined, request ?? {})
   }
 }

@@ -4,6 +4,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
 import type { LlmRuntime } from '@deepseek-ai/dsh-llm'
 import type { AgentOptions } from '@deepseek-ai/dsh-agent'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { SubagentError } from '@deepseek-ai/dsh-subagent'
 import { ToolArgsError, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
@@ -194,6 +195,7 @@ export function hasConfiguredLlmSelection(options: AgentOptions | undefined): bo
  * @param requested - Per-child options after request/config merging.
  * @param signal - Tool-call cancellation signal.
  * @param inheritParentReasoningEffort - Whether an omitted effort may inherit from the parent route; false for explicit model selection.
+ * @param sessionId - Parent Session whose tenant supplies bound model metadata.
  */
 export async function preflightChildLlmRoute(
   llm: LlmRuntime,
@@ -201,6 +203,7 @@ export async function preflightChildLlmRoute(
   requested: AgentOptions | undefined,
   signal: AbortSignal,
   inheritParentReasoningEffort = true,
+  sessionId?: SessionId,
 ): Promise<void> {
   const provider = requested?.provider ?? parentOptions.provider
   const model = requested?.model ?? parentOptions.model
@@ -214,5 +217,5 @@ export async function preflightChildLlmRoute(
     provider,
     model,
     ...reasoningEffort === undefined ? {} : { reasoningEffort },
-  }, signal)
+  }, signal, sessionId)
 }

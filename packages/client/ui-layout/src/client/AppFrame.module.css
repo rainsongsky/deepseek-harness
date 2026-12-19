@@ -1,7 +1,7 @@
 .frame {
   position: relative; /* anchors the drag handles, which straddle column borders */
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   height: 100%;
   box-sizing: border-box;
   overflow: hidden;
@@ -58,7 +58,7 @@
 
 .sidebarCol {
   grid-column: 1;
-  grid-row: 1;
+  grid-row: 2;
   min-width: 0;
   overflow: hidden;
   background: var(--dsw-specific-sidebar-fill);
@@ -67,7 +67,7 @@
 
 .centerCol {
   grid-column: 2;
-  grid-row: 1;
+  grid-row: 2;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -91,13 +91,9 @@
   background: transparent;
 }
 
-/* The constant step below the window's top strip (traffic lights, sidebar
-   toggle, shell.leading controls), the same in both sidebar states. Entry
-   pages in the main panel (plugin manager, settings-like pages — not the
-   conversation, which owns its header) pad their top by it so their leading
-   content clears the strip, and overlay primitives add their own safe inset.
-   Declared on the root element rather than the frame so
-   overlays portalled to document.body inherit it too. */
+/* The native macOS titlebar sits above the renderer. The shared 52px app
+   topbar starts at the renderer's first row; portalled overlays keep a
+   48px inset below it. Entry pages retain their own top spacing. */
 :global(html[data-platform='darwin']) {
   --dsh-frame-top-clearance: 48px;
 }
@@ -194,27 +190,16 @@
   border-left: none;
 }
 
-/* Published while the shell.leading seat is mounted (same condition as the
-   TSX mount: darwin with the sidebar collapsed — the collapse that hides the
-   column entirely): the inline band the window chrome occupies, measured from
-   the frame's left edge — traffic lights to x 68, controls at x 88
-   (28 + 8 + 28), then 8px of air. Main panels whose content reaches the
-   top-left corner pad by this. */
+/* The topbar's leading seat is mounted when the macOS sidebar is collapsed.
+   Reserve room for its 28px opener, 8px gap, 28px New Session control, and
+   8px of air before the tenant and mode controls. */
 :global([data-platform='darwin']) .frame[data-sidebar-collapsed] {
-  --dsh-frame-leading-clearance: 160px;
+  --dsh-frame-leading-clearance: 72px;
 }
 
-/* Fullscreen hides the traffic lights (preload mirrors the window state onto
-   html[data-fullscreen]): the seat takes their band and the clearance keeps
-   only the controls (12 + 28 + 8 + 28 + 8). The 12px start matches the
-   expanded sidebar strip's inline padding (ui-sidebar .topStrip), so
-   collapsing never shifts the toggle. */
+/* Fullscreen keeps the same titlebar-independent topbar controls. */
 :global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-collapsed] {
-  --dsh-frame-leading-clearance: 84px;
-}
-
-:global([data-platform='darwin'][data-fullscreen]) .leadingSeat {
-  left: 12px;
+  --dsh-frame-leading-clearance: 72px;
 }
 
 /* The frame declares no window drag of its own: every chrome row owns the drag
@@ -224,15 +209,14 @@
    beside #root, which puts it after every drag row in document order. The Windows
    caption row above is the other platform's chrome and stays. */
 
-/* The seat itself: the two 28px controls centered on the conversation title
-   row (10px header inset + 30px row → centre y 25) and level with the traffic
-   lights (centre y ≈ 24). Sits above column content, below frame overlays
+/* The seat itself: two 28px controls centered in the 52px app topbar. It sits
+   above column content and below frame overlays
    (20) and the fullscreen right panel (40). The box subtracts itself from any
    window drag row beneath (Electron app-regions are geometry, not stacking). */
 .leadingSeat {
   position: absolute;
   top: 11px;
-  left: 88px;
+  left: 16px;
   z-index: 15;
   display: flex;
   align-items: center;
@@ -247,7 +231,7 @@
    over the centre. */
 .handle {
   position: absolute;
-  grid-area: 1 / 1 / 2 / -1;
+  grid-area: 2 / 1 / 3 / -1;
   top: 0;
   bottom: 0;
   width: 8px;
@@ -292,7 +276,7 @@
  */
 .rightbarCol {
   grid-column: 3;
-  grid-row: 1;
+  grid-row: 2;
   position: relative;
   min-width: 0;
   overflow: visible;
@@ -309,7 +293,7 @@
 }
 
 .frame[data-sidebar-drawer] .mainPanel[data-global-panel] {
-  padding-top: max(0px, calc(48px - var(--dsh-frame-top-clearance, 0px)));
+  padding-top: 0;
 }
 
 /* The open drawer keeps `transform: none`. Any other value, even an identity
@@ -364,19 +348,11 @@
 }
 
 :global([data-platform='darwin']) .frame[data-sidebar-drawer] {
-  --dsh-frame-leading-clearance: 160px;
-}
-
-:global([data-platform='darwin']) .frame[data-sidebar-drawer] .leadingSeat {
-  left: 88px;
+  --dsh-frame-leading-clearance: 72px;
 }
 
 :global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-drawer] {
-  --dsh-frame-leading-clearance: 84px;
-}
-
-:global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-drawer] .leadingSeat {
-  left: 12px;
+  --dsh-frame-leading-clearance: 72px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -389,6 +365,7 @@
 
 .bottomRow {
   grid-column: 1 / -1;
+  grid-row: 3;
   min-width: 0;
   min-height: 0;
   overflow: auto;

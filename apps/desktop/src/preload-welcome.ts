@@ -1,4 +1,4 @@
-import type { AccountView, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
+import type { UouoAccountSnapshot, UouoLoginAttemptId } from '@deepseek-ai/dsh-uouowork-account/types'
 /** Localized welcome copy and write-only credential actions. */
 
 import { installLinuxCaption } from './linux-caption.ts'
@@ -17,11 +17,11 @@ const api: WelcomeApi = {
   },
   analyticsEnabled: () => ipcRenderer.invoke(WELCOME_IPC.analyticsEnabled) as Promise<boolean>,
   takeNotice: () => ipcRenderer.invoke(WELCOME_IPC.takeNotice) as Promise<WelcomeNotice | undefined>,
-  startSignIn: () => ipcRenderer.invoke(WELCOME_IPC.start) as Promise<AccountView>,
-  cancelSignIn: (id: SignInAttemptId) => ipcRenderer.invoke(WELCOME_IPC.cancel, id) as Promise<AccountView>,
-  copySignInLink: (id: SignInAttemptId) => ipcRenderer.invoke(WELCOME_IPC.copyLink, id) as Promise<void>,
+  startSignIn: () => ipcRenderer.invoke(WELCOME_IPC.start) as ReturnType<WelcomeApi['startSignIn']>,
+  cancelSignIn: (id: UouoLoginAttemptId) => ipcRenderer.invoke(WELCOME_IPC.cancel, id) as Promise<UouoAccountSnapshot>,
+  copySignInLink: (id: UouoLoginAttemptId) => ipcRenderer.invoke(WELCOME_IPC.copyLink, id) as Promise<void>,
   onAccountState: (listener) => {
-    const receive = (_event: Electron.IpcRendererEvent, state: AccountView): void =>{  listener(state) }
+    const receive = (_event: Electron.IpcRendererEvent, state: UouoAccountSnapshot): void =>{  listener(state) }
     ipcRenderer.on(WELCOME_IPC.state, receive)
     return () => { ipcRenderer.removeListener(WELCOME_IPC.state, receive) }
   },

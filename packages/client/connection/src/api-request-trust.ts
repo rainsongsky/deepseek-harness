@@ -103,12 +103,65 @@ function isBindAddressAuthority(hostUrl: URL, bindHost: string | undefined): boo
 }
 
 /**
+ * Whether a handoff query value is exactly one serialized HTTP(S) origin.
+ * @param value - the query value to validate.
+ * @returns true when the value contains only a canonical origin.
+ */
+function isCanonicalHandoffOrigin(value: string): boolean {
+  try {
+    const origin = new URL(value)
+    return (origin.protocol === 'http:' || origin.protocol === 'https:') && origin.origin === value
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether an explicitly cross-site request is an allowed top-level app-root navigation.
+ * @param request - request facts supplied by the active HTTP carrier.
+ * @returns true for a GET document navigation to `/` with no query, or Uouo's Web bootstrap query
+ * with an optional canonical handoff origin.
+ */
+function isCrossSiteRootNavigation(request: ConnectionTrustRequest): boolean {
+  if (request.method !== 'GET'
+    || header(request.headers, 'sec-fetch-mode') !== 'navigate'
+    || header(request.headers, 'sec-fetch-dest') !== 'document'
+    || request.url === undefined) return false
+  try {
+    const url = new URL(request.url)
+    if (url.pathname !== '/') return false
+    if (url.search === '') return true
+
+    // Uouo Work's deep link selects the initial Web tenant and may identify a message-handoff opener.
+    // In particular, do not admit the root Token exchange query cross-site.
+    const allowedKeys = new Set(['dsh_client', 'dsh_surface', 'tenant_id', 'uouo_handoff_origin'])
+    for (const key of url.searchParams.keys()) {
+      if (!allowedKeys.has(key)) return false
+    }
+    const clients = url.searchParams.getAll('dsh_client')
+    const surfaces = url.searchParams.getAll('dsh_surface')
+    const tenants = url.searchParams.getAll('tenant_id')
+    const handoffOrigins = url.searchParams.getAll('uouo_handoff_origin')
+    return clients.length === 1
+      && clients[0] === '1'
+      && surfaces.length === 1
+      && surfaces[0] === 'web'
+      && tenants.length <= 1
+      && (tenants.length === 0 || tenants[0] !== '')
+      && handoffOrigins.length <= 1
+      && (handoffOrigins.length === 0 || isCanonicalHandoffOrigin(handoffOrigins[0] ?? ''))
+  } catch {
+    return false
+  }
+}
+
+/**
  * Decide whether one request satisfies the deployment's source policy.
  * @param request - Node HTTP or Fetch request facts (headers).
  * @param trustedHosts - non-loopback authorities this deployment serves: exact `host:port`, or port-less `host` matching any port.
  * @param bindHost - the listener's own bind IP literal, accepted on any port independently of `trustedHosts`.
  * @param protocol - listener protocol for default Host ports; HTTP when no Web carrier is mounted.
- * @returns true when the Host is ours (loopback, the bind address, or trusted) and any attached browser markers are same-origin.
+ * @returns true when the Host is ours and browser markers are same-origin, except the permitted cross-site root navigation.
  */
 export function isTrustedApiRequest(
   request: ConnectionTrustRequest,
@@ -130,9 +183,14 @@ export function isTrustedApiRequest(
   if (!isLoopbackHostname(hostUrl.hostname)
     && !isTrustedAuthority(hostUrl, trustedHosts, protocol)
     && !isBindAddressAuthority(hostUrl, bindHost)) return false
-  // Cross-site fence: modern browsers label the initiator relationship on
-  // every fetch; an explicit cross-site marker is refused regardless of Origin.
-  if (header(request.headers, 'sec-fetch-site') === 'cross-site') return false
+  // Cross-site pages may open only the read-only app root as a top-level GET.
+  // Fetch Metadata cannot be set by page scripts; Host was already checked
+  // above, and the same-origin policy prevents the initiator from reading HTML.
+  if (header(request.headers, 'sec-fetch-site') === 'cross-site') {
+    // A cross-site document navigation is expected to carry the initiator's
+    // Origin when present, so the exact root-navigation exception returns here.
+    return isCrossSiteRootNavigation(request)
+  }
   // Origin fence: when a browser attaches an Origin it must be exactly this
   // authority (compared through the same normalization as the Host). Absent
   // Origin is fine — the Host fence above already bound the request. The

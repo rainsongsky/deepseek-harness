@@ -237,10 +237,26 @@ export abstract class LlmAdapter {
    * as the GUI may require membership. Adapters used there must advertise
    * their available models; the base empty catalog offers no GUI selection.
    * @param _provider - one provider route owned by this adapter.
+   * @param _sessionId - optional Session selecting tenant-bound model catalog data.
    * @returns discoverable models in adapter-preferred order.
    */
-  listModels(_provider: string): Promise<readonly LlmModelInfo[]> {
+  listModels(_provider: string, _sessionId?: GenerateOptions['sessionId']): Promise<readonly LlmModelInfo[]> {
     return Promise.resolve([])
+  }
+
+  /**
+   * Commit provider-owned Session state after a user explicitly selects one of its models.
+   * @param _provider - one provider route owned by this adapter.
+   * @param _model - exact model id selected by the user.
+   * @param _sessionId - Session receiving the model selection.
+   * @returns when provider-specific selection state is durable.
+   */
+  commitModelSelection(
+    _provider: string,
+    _model: string,
+    _sessionId?: GenerateOptions['sessionId'],
+  ): Promise<boolean> {
+    return Promise.resolve(false)
   }
 
   /**
@@ -250,12 +266,14 @@ export abstract class LlmAdapter {
    * @param model - exact model id passed to {@link GenerateOptions.model}.
    * @param _signal - cancellation for this exact-model lookup; asynchronous
    *   implementations must settle promptly after it aborts.
+   * @param _sessionId - optional Session that selects tenant-bound model metadata.
    * @returns provider/model identity plus any context, call-default, and reasoning metadata.
    */
   resolveModel(
     provider: string,
     model: string,
     _signal?: AbortSignal,
+    _sessionId?: GenerateOptions['sessionId'],
   ): Promise<LlmResolvedModelInfo> {
     return Promise.resolve({ provider, id: model, name: model })
   }
@@ -267,11 +285,17 @@ export abstract class LlmAdapter {
    * @param provider - registered provider route.
    * @param model - exact model id.
    * @param signal - cancellation for model resolution.
+   * @param sessionId - optional Session selecting tenant-bound model metadata.
    * @returns model metadata and a one-generation stream entry point.
    */
-  async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall> {
+  async prepareCall(
+    provider: string,
+    model: string,
+    signal?: AbortSignal,
+    sessionId?: GenerateOptions['sessionId'],
+  ): Promise<PreparedAdapterCall> {
     return {
-      model: await this.resolveModel(provider, model, signal),
+      model: await this.resolveModel(provider, model, signal, sessionId),
       stream: options => this.stream(options),
     }
   }
@@ -357,17 +381,33 @@ export class LlmRuntime extends TypertRemoteService {
           // An emit listener may still be an async function; its rejection
           // is contained here instead of becoming an unhandled rejection.
           void Promise.resolve(returned as PromiseLike<unknown>).then(undefined, (error: unknown) => {
-            this.warnAdaptersListenerFailure(error)
+            this.warnListenerFailure(error)
           })
         }
       } catch (error) {
-        this.warnAdaptersListenerFailure(error)
+        this.warnListenerFailure(error)
+      }
+    }
+  }
+
+  /** Publish model-catalog changes without letting one listener veto a committed model selection. */
+  private emitModelsUpdated(provider: string): void {
+    for (const listener of this.ctx.events.dispatch('emit', ['llm/models-updated', provider]) as Array<() => unknown>) {
+      try {
+        const returned = listener()
+        if (returned != null && typeof (returned as PromiseLike<unknown>).then === 'function') {
+          void Promise.resolve(returned as PromiseLike<unknown>).then(undefined, (error: unknown) => {
+            this.warnListenerFailure(error)
+          })
+        }
+      } catch (error) {
+        this.warnListenerFailure(error)
       }
     }
   }
 
   /** Contained-listener diagnostic shared by the sync and async failure paths. */
-  private warnAdaptersListenerFailure(error: unknown): void {
+  private warnListenerFailure(error: unknown): void {
     this.ctx.logger.warn('llm: an llm/adapters-updated listener failed')
     this.ctx.logger.warn(error)
   }
@@ -695,11 +735,12 @@ export class LlmRuntime extends TypertRemoteService {
    * does not constrain core routing. Catalog-driven entry points may restrict
    * selection and submission to the advertised models.
    * @param provider - registered provider route to inspect.
+   * @param sessionId - optional Session selecting immutable tenant model data.
    * @returns detached model metadata in adapter-preferred order.
    */
-  async listModels(provider: string): Promise<LlmModelInfo[]> {
+  async listModels(provider: string, sessionId?: GenerateOptions['sessionId']): Promise<LlmModelInfo[]> {
     const adapter = this.registration(provider).adapter
-    const models = await adapter.listModels(provider)
+    const models = await adapter.listModels(provider, sessionId)
     const seen = new Set<string>()
     return models.map((model) => {
       if (
@@ -723,6 +764,7 @@ export class LlmRuntime extends TypertRemoteService {
         name: model.name,
         ...model.description === undefined ? {} : { description: model.description },
         ...inputModalities === undefined ? {} : { inputModalities },
+        ...model.requiresExplicitSelection === true ? { requiresExplicitSelection: true } : {},
         ...badge === undefined ? {} : {
           badge: { text: typeof badge.text === 'string' ? badge.text : { ...badge.text }, tone: badge.tone },
         },
@@ -731,16 +773,35 @@ export class LlmRuntime extends TypertRemoteService {
   }
 
   /**
+   * Commit explicit provider-owned Session state before recording a GUI model selection.
+   * @param provider - registered provider route.
+   * @param model - exact model id selected by the user.
+   * @param sessionId - Session receiving the model selection.
+   * @returns when the owning adapter has committed selection-specific state.
+   */
+  async commitModelSelection(
+    provider: string,
+    model: string,
+    sessionId?: GenerateOptions['sessionId'],
+  ): Promise<void> {
+    const registration = this.registration(provider)
+    if (await registration.adapter.commitModelSelection(provider, model, sessionId)) {
+      this.emitModelsUpdated(provider)
+    }
+  }
+
+  /**
    * Report whether a registered provider advertises a model in its current
    * catalog. Catalog-driven entry points use it to accept only listed models.
    * @param provider - provider route to inspect.
    * @param model - provider-owned model id.
+   * @param sessionId - optional Session selecting tenant-bound catalog data.
    * @returns false when the provider is unregistered or its catalog omits the model.
    * @throws the provider's catalog failure, unchanged.
    */
-  async isModelInCatalog(provider: string, model: string): Promise<boolean> {
+  async isModelInCatalog(provider: string, model: string, sessionId?: GenerateOptions['sessionId']): Promise<boolean> {
     if (!this.adapters.has(provider)) return false
-    return (await this.listModels(provider)).some(entry => entry.id === model)
+    return (await this.listModels(provider, sessionId)).some(entry => entry.id === model)
   }
 
   /**
@@ -750,22 +811,25 @@ export class LlmRuntime extends TypertRemoteService {
    * @param provider - registered provider route to inspect.
    * @param model - exact model id passed to the adapter.
    * @param signal - optional cancellation for adapter-owned asynchronous lookup.
+   * @param sessionId - optional Session selecting tenant-bound model metadata.
    * @returns exact model identity plus available context and reasoning metadata.
    */
   async resolveModelInfo(
     provider: string,
     model: string,
     signal?: AbortSignal,
+    sessionId?: GenerateOptions['sessionId'],
   ): Promise<LlmResolvedModelInfo> {
-    return this.resolveModelInfoFor(this.registration(provider), model, signal)
+    return this.resolveModelInfoFor(this.registration(provider), model, signal, sessionId)
   }
 
   private async resolveModelInfoFor(
     registration: AdapterRegistration,
     model: string,
     signal?: AbortSignal,
+    sessionId?: GenerateOptions['sessionId'],
   ): Promise<LlmResolvedModelInfo> {
-    const resolved = await registration.adapter.resolveModel(registration.provider.id, model, signal)
+    const resolved = await registration.adapter.resolveModel(registration.provider.id, model, signal, sessionId)
     return this.normalizeModelInfo(registration, model, resolved)
   }
 
@@ -888,18 +952,24 @@ export class LlmRuntime extends TypertRemoteService {
    * when logging and streaming must share one adapter registration.
    * @param config - provider/model route and optional request controls.
    * @param signal - optional cancellation for adapter-owned capability lookup.
+   * @param sessionId - optional Session selecting tenant-bound model metadata.
    * @returns a detached config only when a default must be materialized.
    */
-  async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<LlmCallConfig> {
-    return (await this.resolveCallFor(this.registration(config.provider), config, signal)).config
+  async resolveCallConfig(
+    config: LlmCallConfig,
+    signal?: AbortSignal,
+    sessionId?: GenerateOptions['sessionId'],
+  ): Promise<LlmCallConfig> {
+    return (await this.resolveCallFor(this.registration(config.provider), config, signal, sessionId)).config
   }
 
   private async resolveCallFor(
     registration: AdapterRegistration,
     config: LlmCallConfig,
     signal?: AbortSignal,
+    sessionId?: GenerateOptions['sessionId'],
   ): Promise<{ config: LlmCallConfig; context?: LlmModelContext; modelInfo: LlmResolvedModelInfo }> {
-    const info = await this.resolveModelInfoFor(registration, config.model, signal)
+    const info = await this.resolveModelInfoFor(registration, config.model, signal, sessionId)
     return this.resolveCallWithInfo(config, info)
   }
 
@@ -950,17 +1020,19 @@ export class LlmRuntime extends TypertRemoteService {
    * @param config - provider/model route and optional concrete request controls.
    * @param signal - optional cancellation for adapter-owned capability lookup.
    * @param configure - pure control selection, called once before defaults and validation.
+   * @param sessionId - optional Session selecting tenant-bound model metadata.
    * @returns a prepared config and its registration-bound stream entry point.
    */
   async prepareCall(
     config: LlmCallConfig,
     signal?: AbortSignal,
     configure?: ConfigureCall,
+    sessionId?: GenerateOptions['sessionId'],
   ): Promise<PreparedLlmCall> {
     signal?.throwIfAborted()
     const { provider, model, ...controls } = config
     const registration = this.registration(provider)
-    const adapterCall = await registration.adapter.prepareCall(provider, model, signal)
+    const adapterCall = await registration.adapter.prepareCall(provider, model, signal, sessionId)
     signal?.throwIfAborted()
     const modelInfo = this.normalizeModelInfo(registration, model, adapterCall.model)
     const proposed = configure === undefined
@@ -1072,7 +1144,7 @@ export class LlmRuntime extends TypertRemoteService {
       let resolvedConfig: LlmCallConfig
       let dispatch: (options: GenerateOptions) => AsyncIterable<StreamChunk>
       if (prepared === undefined) {
-        const adapterCall = await adapter.prepareCall(options.provider, options.model, options.signal)
+        const adapterCall = await adapter.prepareCall(options.provider, options.model, options.signal, options.sessionId)
         modelInfo = this.normalizeModelInfo(registration, options.model, adapterCall.model)
         resolvedConfig = this.resolveCallWithInfo(options, modelInfo).config
         dispatch = options => adapterCall.stream(options)

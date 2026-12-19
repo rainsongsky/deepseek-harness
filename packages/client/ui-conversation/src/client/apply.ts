@@ -114,6 +114,7 @@ function hostPathBridge(): HostPathBridge | undefined {
 
 interface WorkspaceNavigation {
   openSession(sessionId: SessionId): void
+  startFreshSession(options?: { readonly prompt?: string; readonly clearPreviousDraft?: boolean }): Promise<boolean>
   openWorkspace(
     workspaceId: Parameters<ConversationShellInjected['openWorkspace']>[0],
     beforeOpen: (sessionId: SessionId) => void,
@@ -159,6 +160,8 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   const slots = ctx.slots
   const fileUploadLimit = config.maxConcurrentFileUploads
   const workspaceNavigation = ctx.get('uiWorkspace') as WorkspaceNavigation
+  const startFreshHandoffSession = (prompt: string): Promise<boolean> =>
+    workspaceNavigation.startFreshSession({ prompt, clearPreviousDraft: true })
   const uiConversation = new UiConversation(ctx, sessions)
   uiConversation.userText.register(sessionReferenceRule)
   uiConversation.userText.register(collapseWhitespaceRule)
@@ -362,6 +365,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
       'conversation.input.dock': { kind: 'list', scope: 'session' },
       'conversation.hero.frame': { kind: 'hoc', scope: 'root' },
       'conversation.hero.brand.mark': { kind: 'single', scope: 'root' },
+      'conversation.hero.brand.title': { kind: 'single', scope: 'root' },
       'conversation.hero.headline': { kind: 'hoc', scope: 'root', inline: true },
       'conversation.hero.workspace': { kind: 'single', scope: 'root' },
       'conversation.hero.workspace.mark': { kind: 'list', scope: 'session', inline: true },
@@ -492,6 +496,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
       if (sessionId === undefined) {
         return {
           registerFileIntake: fileIntake,
+          startFreshSession: startFreshHandoffSession,
           keyboard: undefined,
           addFiles: undefined,
           removeAttachment: undefined,
@@ -516,6 +521,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
       const bridge = hostPathBridge()
       return {
         registerFileIntake: fileIntake,
+        startFreshSession: startFreshHandoffSession,
         keyboard: shell,
         addFiles: (files, directories = new Set()) => {
           if (sessions.binding(sessionId) === undefined) return t('file.sessionUnavailable')

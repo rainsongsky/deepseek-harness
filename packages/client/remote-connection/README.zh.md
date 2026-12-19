@@ -44,7 +44,9 @@ Web bundle 挂载此插件。Host 端依赖 `connection`、`connection.authentic
 
 仅供 owner 调用的 `loginUrl()` 从同一 WebServer 的 `webserver/entry-url` 读取 Token 登录链接。链接在 `?token=…` 中携带 Host 进程启动 Token，在 Host 重启前可重复使用。每次进入远程连接面板时，插件重新读取链接并暂存在内存中。Host 确认访问权限前，链接框仅显示当前页面的协议、主机和端口，复制按钮禁用。另一台设备让本浏览器退登时，即使面板一直开着，连接断开也会清除链接并禁用复制。同一次面板访问中的设置请求在原连接上失败时，插件先收回链接，再向应用根地址核验登录态。登录仍有效但 Token 链接不可用时，可以复制不含凭据的公布地址。离开面板会清除凭据。成功复制当前凭据后，本次访问会显示告警。面板关闭前发起的复制仍可通过 Toast 报告结果，剪贴板拒绝写入后可以重试。复制地址和生成二维码邀请可独立操作。链接读取和复制结果不写入日志或持久存储。
 
-Remote 将签名密钥保存在 `client-remote-connection/browser-session`。二维码兑换或获批配对建立新登录时，会签发独立的 v2 Cookie，即使两份登录同时建立也能区分。兑换时若携带同一访问地址下有效且未被撤销的 Remote Cookie，Remote 会签发 v3 Cookie，延长有效期并保留原登录身份。旧 Cookie 仍可使用，直到自身到期或退登。已有的 v1 Cookie 也遵循同样的续期和到期规则。三个版本都绑定监听协议、规范化 Host 和绝对到期时间。保留签名记录可在重启后继续验证登录。签名记录损坏会阻止插件激活。
+Host 插件可通过 `registerLoginProvider()` 注册外部浏览器登录方式。Remote 会在匿名页显示本地化登录链接，并可在 Client 插件加载前将匹配的应用启动查询重定向到该提供方。提供方负责匿名登录开始路由和回调路由；验证一次性 state 与账号身份后，调用 `completeExternalBrowserLogin()` 签发 Host owner cookie。提供方必须先验证回调来源、state 和身份，再签发 cookie；只有 cookie 签发成功后才能把浏览器送回公告的应用 URL。
+
+Remote 将签名密钥保存在 `client-remote-connection/browser-session`。二维码兑换或获批配对建立新登录时，会签发独立的 v2 Cookie，即使两份登录同时建立也能区分。兑换时若携带同一访问地址下有效且未被撤销的 Remote Cookie，Remote 会签发 v3 Cookie，延长有效期并保留原登录身份。旧 Cookie 仍可使用，直到自身到期或退登。已有的 v1 Cookie 也遵循同样的续期和到期规则。三个版本都绑定监听协议、规范化 Host 和绝对到期时间，并使用 `HttpOnly`、`SameSite=Lax` 和 `Path=/`，使顶层 GET 链接可以复用现有登录；验证不续期。保留签名记录可在重启后继续验证登录。签名记录损坏会阻止插件激活。
 
 Remote 持有它为二维码和配对签发的凭据所对应的 Peer。每份独立登录凭据首次通过认证时都会获得自己的 owner Peer，即使请求只提供请求头。同一份登录的请求与 WebSocket 共用活跃的 Peer，在其他标签页续期 Cookie 后仍然如此。首页渲染完成后就释放本次读取对 Peer 的引用。启用[设备目录](../../host/device-hub/README.zh.md)后，Remote 会登记待审批的配对申请和已认证的 Peer。Hub 按当前策略识别出 Peer 所属的设备后，Remote 记录其设备 ID。重连或 Hub 重载时，Remote 会用临时设备身份和该登录上次识别到的设备 ID 重新登记 Peer。Hub 等待本次识别成功后再将 Peer 关联到设备，已有 WebSocket 在重载期间保持连接。浏览器可同时持有 Token Cookie 和 Remote Cookie。每个签发方都跟踪自己签发的登录所关联的设备。与该设备从未关联的凭据，在设备退登后仍可能有效。
 

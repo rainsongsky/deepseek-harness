@@ -8,6 +8,7 @@
  */
 
 import type { LlmModelBadge } from '@deepseek-ai/dsh-llm/types'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
@@ -60,6 +61,8 @@ export interface ModelCatalogModel {
   readonly reasoning?: ModelReasoning
   /** Provider-authored label shown beside the name; display data only. */
   readonly badge?: LlmModelBadge
+  /** The user may explicitly reselect this current route to commit provider-owned Session state. */
+  readonly requiresExplicitSelection?: boolean
 }
 
 /** One provider and its successfully loaded model catalog. */
@@ -81,6 +84,12 @@ export interface ModelCatalogSelection {
   readonly provider: string
   readonly model: string
   readonly reasoningEffort?: string
+}
+
+/** Optional Session identity for catalogs containing Session-bound tenant models. */
+export interface ModelCatalogRequest {
+  /** Read tenant model availability from the immutable tenant binding for this Session. */
+  readonly sessionId?: SessionId
 }
 
 /** Host-generation model catalog and the default used by unconfigured Sessions. */

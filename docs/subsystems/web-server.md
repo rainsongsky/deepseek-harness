@@ -353,6 +353,19 @@ Source: [`packages/host/device-hub/src/index.ts`](../../packages/host/device-hub
 Owner-authorized browser login through QR codes, private links, or pairing requests.
 
 ```ts cordis-catalog
+/** Register a localized external login link for the anonymous browser page.
+ * @param provider - validated same-origin route and launch-query policy owned by the provider.
+ * @returns a disposer that removes only this provider registration.
+ * @throws when the provider id, path, label, or query policy is invalid or already registered.
+ */
+registerLoginProvider(provider: BrowserLoginProvider): () => void
+
+/** Issue the owner browser cookie after a provider validates its one-use login response.
+ * @param completion - callback request and response after external state and identity validation.
+ * @returns true when the request Host can receive the signed browser cookie.
+ */
+completeExternalBrowserLogin(completion: BrowserLoginCompletion): boolean
+
 /**
  * Read prerequisites and the state of one invitation without disclosing its credential.
  * @param id - invitation to inspect, or null to inspect only deployment prerequisites.

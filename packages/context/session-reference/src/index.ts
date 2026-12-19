@@ -334,7 +334,7 @@ export class SessionReferenceResolver extends TypertRemoteService {
     const inputs = normalizeReferences(agent.id, references, this.config.maxReferences)
     if (inputs.length === 0) return { content: acceptedContent }
     assertNotCancelled(signal)
-    const maxReferenceBytes = await this.referenceBudget(route, signal)
+    const maxReferenceBytes = await this.referenceBudget(route, signal, agent.id)
     assertNotCancelled(signal)
     let prepared: PreparedSource[]
     try {
@@ -385,14 +385,18 @@ export class SessionReferenceResolver extends TypertRemoteService {
     return { content: acceptedContent, additionalContext }
   }
 
-  private async referenceBudget(route: Readonly<Pick<LlmCallConfig, 'provider' | 'model'>>, signal: AbortSignal | undefined): Promise<number> {
+  private async referenceBudget(
+    route: Readonly<Pick<LlmCallConfig, 'provider' | 'model'>>,
+    signal: AbortSignal | undefined,
+    sessionId: Agent['id'],
+  ): Promise<number> {
     if (this.config.maxReferenceBytes !== undefined) return this.config.maxReferenceBytes
     const { provider, model } = route
     const llm = this.ctx.get('llm')
     if (llm === undefined) return DEFAULT_MAX_REFERENCE_BYTES
     let info: LlmResolvedModelInfo
     try {
-      info = await settleWithCancellation(llm.resolveModelInfo(provider, model, signal), signal)
+      info = await settleWithCancellation(llm.resolveModelInfo(provider, model, signal, sessionId), signal)
     } catch (error: unknown) {
       // Stream middleware can serve routes without a registered adapter.
       if (!(error instanceof LlmError) || error.code !== 'NO_ADAPTER') throw error

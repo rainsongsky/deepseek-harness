@@ -125,7 +125,7 @@ export async function assertImageCapableRoute(ctx: Context, exec: ToolExecution,
   if (provider === undefined || model === undefined || llm === undefined) {
     throw new ToolContextUnavailableError(`cannot read "${requestedPath}" as an image: the current model route could not be resolved`)
   }
-  const active = await llm.resolveModelInfo(provider, model, exec.signal)
+  const active = await llm.resolveModelInfo(provider, model, exec.signal, exec.agent?.id)
   if (active.inputModalities === undefined || !active.inputModalities.includes('image')) {
     throw new ImageInputError(
       `cannot read "${requestedPath}" as an image: model "${model}" does not declare image input; switch to an image-capable model to read images`,

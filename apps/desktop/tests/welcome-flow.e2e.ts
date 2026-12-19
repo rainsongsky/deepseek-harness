@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopHostProcess } from '../src/host-process.ts'
-import { desktopClientMetadata } from '../src/client-metadata.ts'
 import { connectDesktopWelcome, type DesktopWelcomeBackend } from '../src/welcome-backend.ts'
 import { builtHost, prepareDesktopHome } from './harness.ts'
 
@@ -15,22 +14,24 @@ afterEach(() => { vi.unstubAllEnvs() })
 
 async function mockPlatform() {
   let origin = ''
-  let init: Record<string, string> = {}
+  let authorization: { authorizeUrl: string; redirectUri: string } | undefined
   let failExchange = false
   const server = createServer((req, res) => {
-    // The real Host composition identifies every Platform request with the five client headers.
-    const expected = {
-      'x-client-bundle-id': '', 'x-client-platform': process.platform === 'win32' ? 'desktop-win' : 'desktop-mac',
-      'x-client-version': '1.2.3', 'x-client-locale': 'en_US',
-      'x-client-timezone-offset': String(-new Date().getTimezoneOffset() * 60),
+    if (req.url === '/api/v1/harness/tenants' && req.method === 'GET') {
+      if (req.headers.authorization !== 'Bearer dsh_mock_composition_test') { res.writeHead(401).end(); return }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        success: true,
+        data: { tenants: [{ tenantId: '123e4567-e89b-42d3-a456-426614174000', name: 'Test tenant', status: 'active' }] },
+      }))
+      return
     }
-    for (const [name, value] of Object.entries(expected)) {
-      if (req.headers[name] !== value) { res.writeHead(400).end(); return }
-    }
-    if (req.headers.cookie !== 'test_gate=synthetic') { res.writeHead(403).end(); return }
-    if (req.url === '/auth-api/v0/users/logout' && req.method === 'POST') {
-      if (req.headers['x-dsh-auth-token'] !== 'dsh_mock_composition_test') { res.writeHead(401).end(); return }
+    if (req.url === '/api/v1/auth/harness/logout' && req.method === 'POST') {
+      if (req.headers.authorization !== 'Bearer dsh_mock_composition_test') { res.writeHead(401).end(); return }
       res.writeHead(503).end()
+      return
+    }
+    if (req.url !== '/api/v1/auth/harness/exchange' || req.method !== 'POST') {
+      res.writeHead(404).end()
       return
     }
     req.setEncoding('utf8')
@@ -38,26 +39,23 @@ async function mockPlatform() {
     req.on('data', (chunk: string) => { body += chunk })
     req.on('end', () => {
       const input = JSON.parse(body) as Record<string, string>
-      let value: unknown
-      if (req.url?.endsWith('auth_init')) {
-        init = input
-        if (input.locale !== 'en_US') { res.writeHead(400).end(); return }
-        value = { authorize_url: `${origin}/dsh/authorize?authorize_id=test`, expires_in: 600, authorize_id: 'test' }
-      } else if (req.url?.endsWith('auth_cancel')) {
-        const challenge = createHash('sha256').update(input.code_verifier ?? '').digest('base64url')
-        if (input.authorize_id !== 'test' || challenge !== init.code_challenge) { res.writeHead(400).end(); return }
-        value = null
-      } else {
-        if (failExchange) { res.writeHead(503).end(); return }
-        const challenge = createHash('sha256').update(input.code_verifier ?? '').digest('base64url')
-        if (challenge !== init.code_challenge || input.redirect_uri !== init.redirect_uri) {
-          res.writeHead(400).end()
-          return
-        }
-        value = { user: null, token: 'dsh_mock_composition_test', authorized_url: `${origin}/dsh/authorized?result=test&locale=zh_CN` }
+      if (failExchange) { res.writeHead(503).end(); return }
+      if (authorization === undefined) { res.writeHead(400).end(); return }
+      const authorizeUrl = new URL(authorization.authorizeUrl)
+      const challenge = createHash('sha256').update(input.code_verifier ?? '').digest('base64url')
+      if (challenge !== authorizeUrl.searchParams.get('code_challenge')
+        || input.redirect_uri !== authorization.redirectUri || input.code !== 'test') {
+        res.writeHead(400).end()
+        return
       }
-      res.setHeader('content-type', 'application/json')
-      res.end(JSON.stringify({ code: 0, data: { biz_code: 0, biz_data: value } }))
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        success: true,
+        data: {
+          accessToken: 'dsh_mock_composition_test', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          tenantId: '123e4567-e89b-42d3-a456-426614174000',
+          user: { id: 'test-user', email: 'test@example.com', name: 'Test User' },
+        },
+      }))
     })
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -67,13 +65,21 @@ async function mockPlatform() {
   return {
     origin,
     failExchange: (value: boolean) => { failExchange = value },
-    callback: () => `${init.redirect_uri}?code=test&state=${init.state}`,
+    authorize: (request: { authorizeUrl: string; redirectUri: string }) => { authorization = request },
+    callback: () => {
+      if (authorization === undefined) throw new Error('missing Uouo Work authorization request')
+      const authorizeUrl = new URL(authorization.authorizeUrl)
+      const callback = new URL(authorization.redirectUri)
+      callback.searchParams.set('code', 'test')
+      callback.searchParams.set('state', authorizeUrl.searchParams.get('state') ?? '')
+      return callback.href
+    },
     close: () => new Promise<void>((resolve) => { server.close(() => { resolve() }); server.closeAllConnections() }),
   }
 }
 
 describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
-  it('persists explicit API keys and browser account login independently across Host restarts', async () => {
+  it('persists API keys while requiring account authorization again after Host restarts', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-desktop-welcome-'))
     let host: DesktopHostProcess | undefined
     const platform = await mockPlatform()
@@ -82,8 +88,7 @@ describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
       const nodeBin = join(root, 'runtime/primary-runtime/dependencies/node/bin')
       mkdirSync(nodeBin, { recursive: true })
       cpSync(process.execPath, join(nodeBin, process.platform === 'win32' ? 'node.exe' : 'node'))
-      const desktopPlatform = process.platform === 'win32' ? 'win32' : 'darwin'
-      writeFileSync(join(paths.profile, 'cordis.patch.yml'), `- id: webserver\n  config:\n    host: 127.0.0.1\n    port: 0\n- id: deepseek-account\n  config:\n    desktopPlatform: ${desktopPlatform}\n    platformOrigin: ${platform.origin}\n    harnessOrigin: ${platform.origin}\n    allowLoopbackHttp: true\n    requestHeaders:\n      Cookie: test_gate=synthetic\n`)
+      writeFileSync(join(paths.profile, 'cordis.patch.yml'), `- id: webserver\n  config:\n    host: 127.0.0.1\n    port: 0\n- id: uouowork-account\n  config:\n    uouoOrigin: ${platform.origin}\n    allowLoopbackHttp: true\n`)
       let backend: DesktopWelcomeBackend
       let hostOrigin = ''
       const restart = async (): Promise<void> => {
@@ -111,32 +116,45 @@ describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
       expect(await status()).toMatchObject({ hasApiKey: true, localePreference: 'zh' })
       await restart()
       expect(await status()).toMatchObject({ hasApiKey: true })
-      await backend!.account.start(desktopClientMetadata('en'))
-      await expect.poll(async () => (await backend!.account.state()).attempt?.phase).toBe('waiting-browser')
+      const failedLogin = await backend!.account.startLogin()
+      platform.authorize(failedLogin)
+      await expect.poll(async () => (await backend!.account.getSnapshot()).attempt?.phase).toBe('waiting')
       expect(new URL(platform.callback()).origin).toBe(hostOrigin)
       platform.failExchange(true)
       const failed = await fetch(platform.callback(), { redirect: 'manual' })
-      expect(failed.status).toBe(204)
-      expect(await backend!.account.state()).toMatchObject({ status: 'signed-out', attempt: { phase: 'failed' } })
+      expect(failed.status).toBe(200)
+      await expect.poll(async () => (await backend!.account.getSnapshot()).attempt?.phase).toBe('failed')
+      expect(await backend!.account.getSnapshot()).toMatchObject({ status: 'signed-out' })
       expect(await status()).toMatchObject({ hasApiKey: true, loggedIn: false })
       platform.failExchange(false)
-      await backend!.account.start(desktopClientMetadata('en'))
-      await expect.poll(async () => (await backend!.account.state()).attempt?.phase).toBe('waiting-browser')
+      const successfulLogin = await backend!.account.startLogin()
+      platform.authorize(successfulLogin)
+      await expect.poll(async () => (await backend!.account.getSnapshot()).attempt?.phase).toBe('waiting')
       const response = await fetch(platform.callback(), { redirect: 'manual' })
-      expect(response.status).toBe(302)
-      expect(response.headers.get('location')).toBe(`${platform.origin}/dsh/authorized?result=test&locale=zh_CN&login_source=desktop`)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('location')).toBeNull()
+      await expect.poll(async () => (await backend!.account.getSnapshot()).status).toBe('signed-in')
       expect(await status()).toMatchObject({ hasApiKey: true, loggedIn: true })
       await restart()
+      expect(await status()).toMatchObject({ hasApiKey: true, loggedIn: false })
+      const reauthorizationLogin = await backend!.account.startLogin()
+      platform.authorize(reauthorizationLogin)
+      await expect.poll(async () => (await backend!.account.getSnapshot()).attempt?.phase).toBe('waiting')
+      const reauthorized = await fetch(platform.callback(), { redirect: 'manual' })
+      expect(reauthorized.status).toBe(200)
+      await expect.poll(async () => (await backend!.account.getSnapshot()).status).toBe('signed-in')
       expect(await status()).toMatchObject({ hasApiKey: true, loggedIn: true })
       // A failed remote logout must not block local sign-out through the real Host composition.
-      await backend!.account.signOut(desktopClientMetadata('en'))
+      const logout = await backend!.account.logout()
+      expect(logout.revocation).toBe('unconfirmed')
       expect(await status()).toMatchObject({ hasApiKey: true, loggedIn: false })
-      await backend!.account.start(desktopClientMetadata('en'))
-      await expect.poll(async () => (await backend!.account.state()).attempt?.phase).toBe('waiting-browser')
-      const waiting = await backend!.account.state()
+      const canceledLogin = await backend!.account.startLogin()
+      platform.authorize(canceledLogin)
+      await expect.poll(async () => (await backend!.account.getSnapshot()).attempt?.phase).toBe('waiting')
+      const waiting = await backend!.account.getSnapshot()
       const late = platform.callback()
-      await backend!.account.cancel(waiting.attempt!.id)
-      expect((await fetch(late, { redirect: 'manual' })).status).not.toBe(302)
+      await backend!.account.cancelLogin(waiting.attempt!.id)
+      expect((await fetch(late, { redirect: 'manual' })).status).toBe(400)
       expect(await status()).toMatchObject({ loggedIn: false })
       // A handle left open after acknowledged teardown must not fail the update handoff.
       vi.stubEnv('NODE_OPTIONS', `--import=data:text/javascript,${encodeURIComponent(

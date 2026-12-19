@@ -90,8 +90,8 @@
     - id: agent-default-model
       name: '@deepseek-ai/dsh-agent-default-model'
       config:
-        provider: deepseek-official
-        model: deepseek-flash
+        provider: !!js "['desktop', 'web'].includes(ctx.get('profileContext')?.name ?? '') ? 'uouowork' : 'deepseek-official'"
+        model: !!js "['desktop', 'web'].includes(ctx.get('profileContext')?.name ?? '') ? '__tenant_default__' : 'deepseek-flash'"
 
     - id: jobs
       name: '@deepseek-ai/dsh-jobs-local'
@@ -117,10 +117,13 @@
     - id: authorization
       name: '@deepseek-ai/dsh-authorization'
 
-    - id: deepseek-account
-      name: '@deepseek-ai/dsh-deepseek-account'
-      config:
-        desktopPlatform: !!js "ctx.get('profileContext')?.name === 'desktop' && ['darwin', 'win32', 'linux'].includes(process.platform) ? process.platform : null"
+    - id: uouowork-account
+      name: '@deepseek-ai/dsh-uouowork-account'
+      disabled: !!js "!['desktop', 'web'].includes(ctx.get('profileContext')?.name ?? '')"
+
+    - id: uouowork
+      name: '@deepseek-ai/dsh-uouowork'
+      disabled: !!js "!['desktop', 'web'].includes(ctx.get('profileContext')?.name ?? '')"
 
     # DeepSeek model routes and web providers ask this service for the API key or the account sign-in of each request.
     - id: deepseek-auth
@@ -489,13 +492,12 @@
     # defaults to the
     # anonymous local fetcher (http). The DeepSeek Search and Fetch APIs
     # (deepseek-search-api, deepseek-fetch-api) follow the conversation: on the
-    # deepseek-account route they send the account token to that route's
-    # origin, and otherwise the API key of the DeepSeek API-key route to its
-    # origin, so a DEEPSEEK_API_KEY alone serves both without a sign-in.
+    # deepseek-official route they send the configured API key to its
+    # origin. Uouo tenant model requests use the separate server-side
+    # AI Service Center proxy through llm-uouowork.
     # searchBaseURL / searchApiKeyEnv (fetch* for Fetch) pin one capability to
-    # its own endpoint and key instead.
-    # Legacy Messages search uses its own endpoint, with the account token or
-    # DEEPSEEK_API_KEY.
+    # its own endpoint and key instead. Legacy Messages search uses the official
+    # DeepSeek API key; account login is owned by the Uouo Work profile.
     # Anonymous fetch accepts only public
     # HTTP(S) destinations, resolves and validates every destination, and pins
     # every actual connection. This composition gives web_search 60s whichever
@@ -565,5 +567,6 @@
     - id: llm-deepseek
       name: '@deepseek-ai/dsh-llm-deepseek-api-key'
 
-    - id: llm-deepseek-account
-      name: '@deepseek-ai/dsh-llm-deepseek-account'
+    - id: llm-uouowork
+      name: '@deepseek-ai/dsh-llm-uouowork'
+      disabled: !!js "!['desktop', 'web'].includes(ctx.get('profileContext')?.name ?? '')"

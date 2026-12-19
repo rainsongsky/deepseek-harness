@@ -22,6 +22,8 @@ General Settings declares the root-scoped list `settings.general.group`; each gr
 
 ## Declaration and lifecycle
 
+`ui-layout` declares the root-scoped single `shell.topbar` row above the three columns. `ui-sidebar` occupies it and declares `shell.topbar.leading`, `shell.topbar.actions`, and `shell.topbar.account` for tenant/mode controls, quick actions, and account controls. The sidebar brand shell also declares `sidebar.brand.trailing` as a root-scoped single slot for independent controls after the brand action; its expanded-only render keeps those controls outside the New Session button.
+
 `SlotMap` is the compile-time registry. A package declaration-merges the key, cardinality, scope, owner props, keyed props, and optional slot-level inject face. The runtime declaration is the matching `children` entry on the component that owns the render location.
 
 Declaring a child has three effects: it makes the child key live, authorizes that parent entry's `renderSlot` or `renderSlotChain` call, and records the runtime dispatch specification. One live entry owns each declaration. Registering into an undeclared slot or declaring a child already owned elsewhere fails during plugin activation.

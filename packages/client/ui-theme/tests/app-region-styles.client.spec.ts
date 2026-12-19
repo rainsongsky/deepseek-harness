@@ -79,6 +79,12 @@ const CHROME_ROWS: readonly ChromeRow[] = [
     height: ['height', '52px'],
   },
   {
+    file: 'client/ui-sidebar/src/client/ShellTopBar.module.css',
+    selector: '.topbar',
+    markup: 'client/ui-sidebar/src/client/ShellTopBar.tsx',
+    height: ['height', '52px'],
+  },
+  {
     file: SIDEBAR,
     selector: '.logoRow',
     markup: 'client/ui-sidebar/src/client/SidebarRoot.tsx',

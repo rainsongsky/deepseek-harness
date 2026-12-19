@@ -20,6 +20,10 @@ const BUILT_IN_PRESET_KEYS: Readonly<Partial<Record<string, PresetLocaleKeys>>> 
   ptc: { name: 'presetPtcName', description: 'presetPtcDescription' },
   minimal: { name: 'presetMinimalName', description: 'presetMinimalDescription' },
   cordis: { name: 'presetCordisName', description: 'presetCordisDescription' },
+  'business-sales': { name: 'presetBusinessSalesName', description: 'presetBusinessSalesDescription' },
+  'business-production': { name: 'presetBusinessProductionName', description: 'presetBusinessProductionDescription' },
+  'business-supply-chain': { name: 'presetBusinessSupplyChainName', description: 'presetBusinessSupplyChainDescription' },
+  'business-operations': { name: 'presetBusinessOperationsName', description: 'presetBusinessOperationsDescription' },
 }
 
 /**

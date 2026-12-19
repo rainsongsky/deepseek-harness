@@ -413,8 +413,10 @@ export function ModelSelect(
 
   const choose = (selection: ModelSelection): void => {
     if (state.current?.provider === selection.provider && state.current.model === selection.model) {
-      closeAfterSelection()
-      return
+      if (currentChoice?.model.requiresExplicitSelection !== true) {
+        closeAfterSelection()
+        return
+      }
     }
     submit(selection)
   }
