@@ -7,8 +7,17 @@ import type { DesktopKeyboardApi, DesktopShortcutsApi } from '@deepseek-ai/dsh-c
 import type { IpcMainInvokeEvent } from 'electron'
 import type { DesktopBrowserBridge } from '@deepseek-ai/dsh-client-ui-sidebar-browser/types'
 import type { DesktopFileDrag } from '@deepseek-ai/dsh-util-file-drag'
-import type { UouoWorkPage } from '@deepseek-ai/dsh-uouowork-account/types'
+import type { UouoHostConnectionId, UouoWorkPage } from '@deepseek-ai/dsh-uouowork-account/types'
 import type { SharedTextureClientExport } from '@deepseek-ai/dsh-shared-texture/types'
+
+/** Allowlisted Uouo Work message actions forwarded to the Desktop Office view. */
+export type DesktopUouoOfficeAction = 'search' | 'create-room' | 'join-group' | 'add-friend' | 'invite-member'
+
+/** Current local Agent placement stored by the Desktop main process. */
+export interface DesktopLocalAgentTarget {
+  readonly enabled: boolean
+  readonly activeHostId: UouoHostConnectionId | null
+}
 
 /** IPC channel names kept private to the desktop application bundle. */
 export const DESKTOP_IPC = {
@@ -49,6 +58,11 @@ export const DESKTOP_IPC = {
   uouoworkAuthorizationOpen: 'dsh-desktop:uouowork-authorization-open',
   uouoworkAuthorizationClose: 'dsh-desktop:uouowork-authorization-close',
   uouoworkLogout: 'dsh-desktop:uouowork-logout',
+  hostUouoworkLogout: 'dsh-desktop:host-uouowork-logout',
+  hostUouoworkOfficeOpen: 'dsh-desktop:host-uouowork-office-open',
+  hostNavigation: 'dsh-desktop:host-navigation',
+  hostAuthentication: 'dsh-desktop:host-authentication',
+  localAgentTargetGet: 'dsh-desktop:local-agent-target-get',
   windowFullscreen: 'dsh-desktop:window-fullscreen',
   windowsAppearance: 'dsh-desktop:windows-appearance',
   linuxMaximized: 'dsh-desktop:linux-maximized',
@@ -111,8 +125,10 @@ export interface DshDesktopProductApi {
   readonly fileDrag: DesktopFileDrag
   /** Uouo Work account surfaces; available only to the Desktop-owned main document. */
   readonly uouowork: {
-    /** Open the signed-in user's Uouo Work Office window. */
-    openOffice(): Promise<void>
+    /** Open the signed-in user's Uouo Work Office view, optionally with a supported message action.
+     * @param action - fixed topbar action forwarded to the Uouo Work page.
+     */
+    openOffice(action?: DesktopUouoOfficeAction): Promise<void>
     /** Open a fixed Uouo Work page in the isolated Office window.
      * @param page - account menu destination validated by the main process.
      */
@@ -123,6 +139,19 @@ export interface DshDesktopProductApi {
     closeAuthorization(): Promise<void>
     /** Revoke the unified Uouo session and clear Office browser state. */
     logout(): Promise<void>
+    /** Read the target selected in this Desktop window.
+     * @returns Whether this Desktop runs the local Agent and the account Host selection observed at selection time.
+     */
+    getLocalAgentTarget(): Promise<DesktopLocalAgentTarget>
+    /** Open a candidate Host's short authentication handoff in the system browser without switching this window.
+     * @param url - root Web URL carrying the active tenant and one-time challenge in its fragment.
+     */
+    openHostAuthentication(url: string): Promise<void>
+    /** Navigate the Desktop window to a registered Host's Web client.
+     * @param endpoint - selected Host Web Agent URL.
+     * @param linkedEndpoints - account-and-tenant Host endpoint origins.
+     */
+    openHost(endpoint: string): Promise<void>
   }
   readonly keyboard: DesktopKeyboardApi
   readonly shortcuts: DesktopShortcutsApi

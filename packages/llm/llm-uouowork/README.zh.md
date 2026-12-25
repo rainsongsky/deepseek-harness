@@ -21,11 +21,11 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用此包
 
-将本插件与 `@deepseek-ai/dsh-uouowork-account`、`@deepseek-ai/dsh-llm` 及附件提供方一起挂载。插件在 `ctx.llm` 注册 `uouowork`，并在界面中显示为 `uouo.work`；提供方模型 ID 使用目录行的 `id`（即完成路由接受的值），显示名称来自 `displayName`。租户配置了默认模型时，选择器还会列出 `__tenant_default__`；其展示元数据跟随当前租户，每次请求都会在 Session 租户下重新解析后再推理。存活或历史 Session（包括当前未存活的 Session）的模型选择器直接读取其有效绑定租户或当前租户的最新目录，不显示“选择后绑定”标记；旧绑定会在使用时迁移。适配器会重新校验用户选择的 Uouo 模型。
+将本插件与 `@deepseek-ai/dsh-uouowork-account`、`@deepseek-ai/dsh-llm` 及附件提供方一起挂载。插件在 `ctx.llm` 注册 `uouowork`，并在界面中显示为 `uouo.work`；模型显示名称来自目录的 `displayName`。每个已配置模型只显示一次。租户配置默认模型时，该目录行使用 `__tenant_default__` 选择 ID，并显示本地化标记；每次请求都会按 Session 租户重新解析此别名后再推理。存活或历史 Session（包括当前未存活的 Session）的模型选择器读取解析后租户的最新目录，不显示“选择后绑定”标记。尚无对话事件的顶层 Session 在切租户后跟随当前租户；已有对话事件的 Session 保留原绑定。旧绑定或失效绑定会在使用时迁移。适配器会重新校验用户选择的 Uouo 模型。
 
 生成请求必须带 `GenerateOptions.sessionId`。缺失或未绑定的 Session 会被拒绝。适配器将消息、system 文本、工具、工具结果、工具调用、温度、最大输出 token 和推理档位映射到 Uouo 完成接口。它会发送 Harness User-Agent，并在整次请求中使用 Session 的租户。支持视觉的目录条目可接收 data URL 图片附件。非流式端点的完整结果会被转换为文本和工具调用分片，并保留服务端提供的用量。
 
-统一退出会取消所有正在运行的 Agent，并保留队列中的收件箱条目供之后查看。退出会清除 bearer 和内存中的 Session 绑定。持久绑定保留，租户仍有效的旧绑定在重新登录后的首次使用时迁移到当前账号与 origin；租户失效或缺失绑定的历史 Session 自动采用当前租户。有效绑定不会因默认租户变更而改变。
+统一退出会取消所有正在运行的 Agent，并保留队列中的收件箱条目供之后查看。退出会清除 bearer 和内存中的 Session 绑定。持久绑定保留，租户仍有效的旧绑定在重新登录后的首次使用时迁移到当前账号与 origin；租户失效或缺失绑定的历史 Session 自动采用当前租户。尚无对话事件的顶层 Session 会跟随新选择的租户；已有对话事件的 Session 保留原绑定。
 
 <a id="model-experience"></a>
 ## 模型体验

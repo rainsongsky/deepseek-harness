@@ -1265,8 +1265,8 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
 
 /**
  * Search visible Session content without resuming an Agent. A non-owner
- * receives only the hits whose Session `allows()` admits; `hasMore`
- * describes the bounded result before that filtering.
+ * receives only hits admitted for its Session resource; `hasMore` counts
+ * only admitted results.
  * @param request - literal message-content query.
  * @param signal - cancellation for list and search reads.
  * @returns authorized bounded Session search results.
@@ -1278,21 +1278,21 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
  * @param request - optional blank Session to reuse, location, and Agent preset.
  * @returns the created or reused Session identity and its preset when configured.
  */
-@Remote('create') create(request: SessionCreateRequest): Promise<SessionCreateValue>
+@Remote({ name: 'create', resources: { session: request => request.sessionId, workspace: request => request.workspaceId, }, }) async create(request: SessionCreateRequest): Promise<SessionCreateValue>
 
 /**
  * Select one Session-local model after explicitly resuming the Session; persist a non-tenant default in the background.
  * @param request - Session identity and requested model selection.
  * @returns the normalized selection installed for the Session, without waiting for optional default persistence.
  */
-@Remote('selectModel') selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>
+@Remote({ name: 'selectModel', resources: { session: request => request.sessionId } }) selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>
 
 /**
  * Rename one Session after explicitly resuming it.
  * @param request - Session identity and proposed title.
  * @returns the accepted title and durable event sequence.
  */
-@Remote('rename') rename(request: SessionRenameRequest): Promise<SessionRenameValue>
+@Remote({ name: 'rename', resources: { session: request => request.sessionId } }) rename(request: SessionRenameRequest): Promise<SessionRenameValue>
 
 /**
  * Fork one cold-readable exact event prefix into a new Session. An omitted
@@ -1301,7 +1301,7 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
  * @param request - source Session, optional exact inclusive event boundary, and migration preflight choice.
  * @returns the new Session identity.
  */
-@Remote('fork') fork(request: SessionForkRequest): Promise<SessionForkValue>
+@Remote({ name: 'fork', resources: { session: request => request.sessionId } }) fork(request: SessionForkRequest): Promise<SessionForkValue>
 
 /**
  * Fork one Session into a live child for another Host API domain: observe the
@@ -1323,28 +1323,28 @@ forkSession(sessionId: SessionId, plan: ForkPlanner): Promise<SessionForkValue>
  * @param signal - caller cancellation before prompt admission begins.
  * @returns acknowledgement that the Agent accepted the prompt.
  */
-@Remote('prompt') async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue>
+@Remote({ name: 'prompt', resources: { session: request => request.sessionId } }) async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue>
 
 /**
- * Read one image from the attachment store after gateway authorization.
- * @param request - image reference and gateway permission scope; Session existence is not checked.
+ * Read one image after gateway authorization and a durable reference check in the named Session.
+ * @param request - Session identity and image reference that must occur in its message history.
  * @returns the durable attachment reference and base64-encoded bytes.
  */
-@Remote('attachment') attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>
+@Remote({ name: 'attachment', resources: { session: request => request.sessionId } }) attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>
 
 /**
  * Mutate one still-pending queue occurrence, resuming a cold Agent first.
  * @param request - Session, queue item, and requested mutation.
  * @returns acknowledgement that the queue mutation was applied.
  */
-@Remote('updateQueue') updateQueue(request: SessionUpdateQueueRequest): Promise<SessionUpdateQueueValue>
+@Remote({ name: 'updateQueue', resources: { session: request => request.sessionId } }) updateQueue(request: SessionUpdateQueueRequest): Promise<SessionUpdateQueueValue>
 
 /**
  * Cancel one active Agent turn without dropping its pending inbox.
  * @param request - Session whose active Agent turn is cancelled.
  * @returns acknowledgement that cancellation was requested.
  */
-@Remote('cancel') cancel(request: SessionCancelRequest): SessionCancelValue
+@Remote({ name: 'cancel', resources: { session: request => request.sessionId } }) cancel(request: SessionCancelRequest): SessionCancelValue
 
 /**
  * Read one cold-safe, message-aligned Session history page.
@@ -1352,7 +1352,7 @@ forkSession(sessionId: SessionId, plan: ForkPlanner): Promise<SessionForkValue>
  * @param signal - cancellation for persistence reads.
  * @returns one chronological page with its inclusive cursor.
  */
-@Remote events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage>
+@Remote({ resources: { session: request => sessionAddressResource(request) } }) events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage>
 
 /**
  * Subscribe to Session events without reading a snapshot.
@@ -1360,7 +1360,7 @@ forkSession(sessionId: SessionId, plan: ForkPlanner): Promise<SessionForkValue>
  * @param signal - subscription cancellation.
  * @returns readiness and subsequent events, without a snapshot.
  */
-@Remote({ mode: 'stream' }) observeEvent(request: SessionObserveEventRequest, signal: AbortSignal): AsyncIterable<SessionEventFrame>
+@Remote({ mode: 'stream', resources: { session: request => sessionAddressResource(request) } }) observeEvent(request: SessionObserveEventRequest, signal: AbortSignal): AsyncIterable<SessionEventFrame>
 
 /**
  * Subscribe to Session projection changes.
@@ -1368,7 +1368,7 @@ forkSession(sessionId: SessionId, plan: ForkPlanner): Promise<SessionForkValue>
  * @param signal - subscription cancellation.
  * @returns readiness followed by one projection change frame per driven event.
  */
-@Remote({ mode: 'stream' }) observeProjections(request: SessionProjectionsRequest, signal: AbortSignal): AsyncIterable<SessionProjectionFrame>
+@Remote({ mode: 'stream', resources: { session: request => request.sessionId } }) observeProjections(request: SessionProjectionsRequest, signal: AbortSignal): AsyncIterable<SessionProjectionFrame>
 
 /**
  * Read passive Session state.
@@ -1376,7 +1376,7 @@ forkSession(sessionId: SessionId, plan: ForkPlanner): Promise<SessionForkValue>
  * @param signal - read cancellation.
  * @returns current passive state.
  */
-@Remote state(request: SessionStateRequest, signal: AbortSignal): Promise<SessionState>
+@Remote({ resources: { session: request => request.sessionId } }) state(request: SessionStateRequest, signal: AbortSignal): Promise<SessionState>
 
 /**
  * Subscribe to complete Session state replacements.
@@ -1384,7 +1384,7 @@ forkSession(sessionId: SessionId, plan: ForkPlanner): Promise<SessionForkValue>
  * @param signal - subscription cancellation.
  * @returns complete passive state replacements.
  */
-@Remote({ mode: 'stream' }) observeState(request: SessionStateRequest, signal: AbortSignal): AsyncIterable<SessionState>
+@Remote({ mode: 'stream', resources: { session: request => request.sessionId } }) observeState(request: SessionStateRequest, signal: AbortSignal): AsyncIterable<SessionState>
 
 /**
  * Wait for Session quiescence or pending input with bounded assistant output.
@@ -1392,7 +1392,7 @@ forkSession(sessionId: SessionId, plan: ForkPlanner): Promise<SessionForkValue>
  * @param signal - caller cancellation.
  * @returns stopping state and bounded assistant output.
  */
-@Remote wait(request: SessionWaitRequest, signal: AbortSignal): Promise<SessionWaitValue>
+@Remote({ resources: { session: request => request.sessionId } }) wait(request: SessionWaitRequest, signal: AbortSignal): Promise<SessionWaitValue>
 
 /**
  * Follow one Session log from its opening or resume cursor.
@@ -1401,7 +1401,7 @@ forkSession(sessionId: SessionId, plan: ForkPlanner): Promise<SessionForkValue>
  * @returns a complete opening snapshot followed by gap-free durable event
  *   frames and optional cursorless assistant-stream frames.
  */
-@Remote({ mode: 'stream' }) follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame>
+@Remote({ mode: 'stream', resources: { session: request => sessionAddressResource(request) } }) follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame>
 
 /**
  * Read exact projections, returning cached hints only when migration is required.
@@ -1409,10 +1409,11 @@ forkSession(sessionId: SessionId, plan: ForkPlanner): Promise<SessionForkValue>
  * @param signal - cancellation for the Session read.
  * @returns a sequenced baseline, cached hints when migration is deferred, or null when absent.
  */
-@Remote('projections') projections(request: SessionProjectionsRequest, signal: AbortSignal): Promise<SessionProjectionsValue>
+@Remote({ name: 'projections', resources: { session: request => request.sessionId } }) projections(request: SessionProjectionsRequest, signal: AbortSignal): Promise<SessionProjectionsValue>
 
 /**
- * Stream a complete live-control baseline followed by replacement frames.
+ * Stream global live-control state, filtering every baseline and update by Session access.
+ * The call itself has no Session id and is authorized against the global resource.
  * @param signal - cancellation owned by the Remote stream carrier.
  * @returns one complete baseline followed by live replacement frames.
  */
@@ -1654,14 +1655,14 @@ Register the `sideConversations` projection and `sidechat:policy` prompt section
  * @param request - source Session and optional localized title prefix.
  * @returns the new Session identity.
  */
-@Remote('fork') fork(request: SidechatForkRequest): Promise<SidechatForkValue>
+@Remote({ name: 'fork', resources: { session: request => request.sessionId } }) fork(request: SidechatForkRequest): Promise<SidechatForkValue>
 
 /**
  * Silently archive a side conversation when its post-fork Host log contains no usage event.
  * @param request - side conversation Session identity.
  * @returns whether the side conversation was archived.
  */
-@Remote('archiveUnused') archiveUnused(request: SidechatArchiveUnusedRequest): Promise<SidechatArchiveUnusedValue>
+@Remote({ name: 'archiveUnused', resources: { session: request => request.sessionId } }) archiveUnused(request: SidechatArchiveUnusedRequest): Promise<SidechatArchiveUnusedValue>
 ```
 
 Source: [`packages/experimental/client-ui-sidechat/src/index.ts`](../../packages/experimental/client-ui-sidechat/src/index.ts)
@@ -1722,6 +1723,28 @@ One Agent failed outside a durable turn position.
  * @param message - user-safe failure chain.
  */
 'api-session/error'(sessionId: SessionId, message: string): void
+```
+
+Types: [SessionId](core.md)
+
+Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
+
+<a id="api-sessionlist-visible--waterfall"></a>
+
+#### `api-session/list-visible` — waterfall
+
+Whether one Session may appear in the Host catalog, live additions, or content search under the deployment's current visibility state. A deployment can reject a Session by returning `false`; the innermost value allows every Session.
+
+```ts cordis-catalog
+/**
+ * Whether one Session may appear in the Host catalog, live additions, or content search under the deployment's
+ * current visibility state.
+ * A deployment can reject a Session by returning `false`; the innermost value allows every Session.
+ * @param sessionId - Session being checked.
+ * @param next - delegate to remaining visibility policies.
+ * @mode waterfall
+ */
+'api-session/list-visible'(sessionId: SessionId, next: () => boolean): boolean
 ```
 
 Types: [SessionId](core.md)

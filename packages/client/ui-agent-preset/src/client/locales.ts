@@ -83,16 +83,16 @@ export const en: Record<AgentPresetSettingsKey, string> = {
     'Customize DSH through conversation. Let the agent write plugins that add features or UI, or combine tools and prompts to create your own mode.',
   presetBusinessSalesName: 'Sales copilot',
   presetBusinessSalesDescription:
-    'For customer and product work. Uses the tenant’s available partner, product, messaging, group, workflow, and Odoo Skills; actions follow Uouo Work’s Task and confirmation flow.',
+    'For customer and product work. Directly calls the tenant’s published partner, product, messaging, group, workflow, and Odoo Skill capabilities; only group collaboration requests still use Uouo Work Tasks.',
   presetBusinessProductionName: 'Production copilot',
   presetBusinessProductionDescription:
-    'For production-adjacent work using available product, supply-chain, and workflow Skills. This configuration has no production-specific Uouo Work Skill.',
+    'For production-adjacent work by directly calling available product, supply-chain, and workflow Skill capabilities. This configuration has no production-specific Uouo Work Skill; group collaboration requests still use Uouo Work Tasks.',
   presetBusinessSupplyChainName: 'Supply chain copilot',
   presetBusinessSupplyChainDescription:
-    'For planning, logistics, and inventory analysis using Uouo Work supply-chain, product, partner, and workflow Skills. Missing or stale facts block proposals; approvals stay in Uouo Work.',
-  presetBusinessOperationsName: 'Business operations copilot',
+    'For planning, logistics, and inventory analysis by directly calling Uouo Work supply-chain, product, partner, and workflow Skill capabilities. Missing or stale facts block proposals; group collaboration requests still use Uouo Work Tasks.',
+  presetBusinessOperationsName: 'Office copilot',
   presetBusinessOperationsDescription:
-    'For work across schedules, meetings, messages, groups, workflows, products, partners, and supply chain, using the Skills available to this tenant.',
+    'For work across schedules, meetings, messages, groups, workflows, products, partners, and supply chain by directly calling the tenant’s published Skill capabilities; group collaboration requests still use Uouo Work Tasks.',
 
   inUse: 'New task default',
 
@@ -142,13 +142,13 @@ export const zh: Record<AgentPresetSettingsKey, string> = {
   presetCordisName: '创造模式',
   presetCordisDescription: '用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。',
   presetBusinessSalesName: '销售 Copilot',
-  presetBusinessSalesDescription: '用于客户与产品相关工作，调用当前租户已有的伙伴、产品、消息、群组、工作流和 Odoo Skills；业务操作仍走 Uouo.Work Task 与确认流程。',
+  presetBusinessSalesDescription: '用于客户与产品相关工作，直接调用当前租户已发布的伙伴、产品、消息、群组、工作流和 Odoo Skills 能力；仅群协作请求仍走 Uouo.Work Task。',
   presetBusinessProductionName: '生产 Copilot',
-  presetBusinessProductionDescription: '使用现有产品、供应链和工作流 Skills 处理生产相关工作。当前配置没有专用的 Uouo.Work 生产 Skill。',
+  presetBusinessProductionDescription: '直接调用现有产品、供应链和工作流 Skills 能力处理生产相关工作。当前配置没有专用的 Uouo.Work 生产 Skill；仅群协作请求仍走 Uouo.Work Task。',
   presetBusinessSupplyChainName: '供应链 Copilot',
-  presetBusinessSupplyChainDescription: '使用 Uouo.Work 供应链、产品、伙伴和工作流 Skills 做计划、物流和库存分析。事实缺失或过期时阻止提案；审批仍在 Uouo.Work 完成。',
-  presetBusinessOperationsName: '通用业务运营 Copilot',
-  presetBusinessOperationsDescription: '跨日程、会议、消息、群组、工作流、产品、伙伴和供应链开展工作，只使用当前租户已发布的 Skills。',
+  presetBusinessSupplyChainDescription: '直接调用 Uouo.Work 供应链、产品、伙伴和工作流 Skills 能力做计划、物流和库存分析。事实缺失或过期时阻止提案；仅群协作请求仍走 Uouo.Work Task。',
+  presetBusinessOperationsName: '办公 Copilot',
+  presetBusinessOperationsDescription: '跨日程、会议、消息、群组、工作流、产品、伙伴和供应链直接调用当前租户已发布的 Skills 能力；仅群协作请求仍走 Uouo.Work Task。',
 
   inUse: '新任务默认',
 
@@ -203,13 +203,13 @@ export const ja = {
   'presetCordisName': 'クリエイターモード',
   'presetCordisDescription': '会話を通じて DSH をカスタマイズします。機能や UI を追加するプラグインをエージェントに書かせたり、ツールとプロンプトを組み合わせて独自のモードを作成したりできます。',
   'presetBusinessSalesName': '営業 Copilot',
-  'presetBusinessSalesDescription': '顧客と製品に関する業務向けです。テナントで利用可能なパートナー、製品、メッセージ、グループ、ワークフロー、Odoo の Skill を使用し、操作は Uouo Work の Task と確認フローに従います。',
+  'presetBusinessSalesDescription': '顧客と製品に関する業務向けです。テナントで公開済みのパートナー、製品、メッセージ、グループ、ワークフロー、Odoo Skill の能力を直接呼び出します。グループ協力リクエストのみ Uouo Work Task を使用します。',
   'presetBusinessProductionName': '生産 Copilot',
-  'presetBusinessProductionDescription': '利用可能な製品、サプライチェーン、ワークフローの Skill を使って生産関連業務を扱います。この構成には Uouo Work の生産専用 Skill はありません。',
+  'presetBusinessProductionDescription': '利用可能な製品、サプライチェーン、ワークフローの Skill 能力を直接呼び出して生産関連業務を扱います。この構成には Uouo Work の生産専用 Skill はなく、グループ協力リクエストは Uouo Work Task を使用します。',
   'presetBusinessSupplyChainName': 'サプライチェーン Copilot',
-  'presetBusinessSupplyChainDescription': 'Uouo Work のサプライチェーン、製品、パートナー、ワークフローの Skill を使い、計画、物流、在庫を分析します。事実が不足または古い場合は提案を止め、承認は Uouo Work で行います。',
-  'presetBusinessOperationsName': '業務運営 Copilot',
-  'presetBusinessOperationsDescription': 'スケジュール、会議、メッセージ、グループ、ワークフロー、製品、パートナー、サプライチェーンを、テナントで利用可能な Skill を使って横断します。',
+  'presetBusinessSupplyChainDescription': 'Uouo Work のサプライチェーン、製品、パートナー、ワークフローの Skill 能力を直接呼び出し、計画、物流、在庫を分析・実行します。事実が不足または古い場合は提案を止め、グループ協力リクエストは Uouo Work Task を使用します。',
+  'presetBusinessOperationsName': 'オフィス Copilot',
+  'presetBusinessOperationsDescription': 'スケジュール、会議、メッセージ、グループ、ワークフロー、製品、パートナー、サプライチェーンを、テナントで公開済みの Skill 能力を直接呼び出して横断します。グループ協力リクエストは Uouo Work Task を使用します。',
   'inUse': '新しいタスクの既定',
   'noDescription': '説明はありません。',
   'brokenBadge': '読み込みに失敗',
@@ -258,13 +258,13 @@ export const es = {
   presetCordisDescription:
     'Personaliza DSH a través de la conversación. Deje que el agente escriba complementos que agreguen funciones o interfaz de usuario, o combine herramientas e indicaciones para crear su propio modo.',
   presetBusinessSalesName: 'Copiloto de ventas',
-  presetBusinessSalesDescription: 'Para tareas de clientes y productos. Usa las Skills disponibles de socios, productos, mensajes, grupos, flujos de trabajo y Odoo; las acciones siguen el flujo de tareas y confirmación de Uouo Work.',
+  presetBusinessSalesDescription: 'Para tareas de clientes y productos. Llama directamente a las capacidades de las Skills publicadas por el inquilino de socios, productos, mensajes, grupos, flujos de trabajo y Odoo; solo las solicitudes de colaboración en grupo usan Tasks de Uouo Work.',
   presetBusinessProductionName: 'Copiloto de producción',
-  presetBusinessProductionDescription: 'Para tareas relacionadas con producción mediante las Skills disponibles de productos, cadena de suministro y flujos de trabajo. Esta configuración no incluye una Skill específica de producción de Uouo Work.',
+  presetBusinessProductionDescription: 'Para tareas relacionadas con producción llamando directamente a las capacidades de las Skills disponibles de productos, cadena de suministro y flujos de trabajo. Esta configuración no incluye una Skill específica de producción de Uouo Work; las solicitudes de colaboración en grupo usan Tasks de Uouo Work.',
   presetBusinessSupplyChainName: 'Copiloto de cadena de suministro',
-  presetBusinessSupplyChainDescription: 'Para analizar planificación, logística e inventario con las Skills de cadena de suministro, productos, socios y flujos de trabajo de Uouo Work. Los datos faltantes o antiguos bloquean las propuestas; las aprobaciones siguen en Uouo Work.',
-  presetBusinessOperationsName: 'Copiloto de operaciones de negocio',
-  presetBusinessOperationsDescription: 'Para coordinar tareas de calendarios, reuniones, mensajes, grupos, flujos de trabajo, productos, socios y cadena de suministro con las Skills disponibles para este tenant.',
+  presetBusinessSupplyChainDescription: 'Para analizar y ejecutar planificación, logística e inventario llamando directamente a las capacidades de las Skills de cadena de suministro, productos, socios y flujos de trabajo de Uouo Work. Los datos faltantes o antiguos bloquean las propuestas; las solicitudes de colaboración en grupo usan Tasks de Uouo Work.',
+  presetBusinessOperationsName: 'Copiloto de oficina',
+  presetBusinessOperationsDescription: 'Para coordinar tareas de calendarios, reuniones, mensajes, grupos, flujos de trabajo, productos, socios y cadena de suministro llamando directamente a las capacidades de las Skills publicadas por este tenant; las solicitudes de colaboración en grupo usan Tasks de Uouo Work.',
 
   inUse: 'Nueva tarea predeterminada',
 
@@ -319,13 +319,13 @@ export const fr = {
   presetCordisDescription:
     "Personnalisez DSH via la conversation. Laissez l'agent écrire des plugins qui ajoutent des fonctionnalités ou une interface utilisateur, ou combinez des outils et des invites pour créer votre propre mode.",
   presetBusinessSalesName: 'Copilote commercial',
-  presetBusinessSalesDescription: 'Pour les tâches liées aux clients et aux produits. Utilise les Skills partenaires, produits, messages, groupes, workflows et Odoo disponibles ; les actions suivent le flux de tâches et de confirmation de Uouo Work.',
+  presetBusinessSalesDescription: 'Pour les tâches liées aux clients et aux produits. Appelle directement les capacités des Skills publiés par le tenant (partenaires, produits, messages, groupes, workflows et Odoo) ; seules les demandes de collaboration de groupe passent par une Task Uouo Work.',
   presetBusinessProductionName: 'Copilote de production',
-  presetBusinessProductionDescription: 'Pour les tâches liées à la production avec les Skills produits, chaîne logistique et workflows disponibles. Cette configuration ne contient pas de Skill Uouo Work propre à la production.',
+  presetBusinessProductionDescription: 'Pour les tâches liées à la production en appelant directement les capacités des Skills produits, chaîne logistique et workflows disponibles. Cette configuration ne contient pas de Skill Uouo Work propre à la production ; les demandes de collaboration de groupe passent par une Task Uouo Work.',
   presetBusinessSupplyChainName: 'Copilote chaîne logistique',
-  presetBusinessSupplyChainDescription: 'Pour analyser la planification, la logistique et les stocks avec les Skills Uouo Work de chaîne logistique, produits, partenaires et workflows. Les données manquantes ou anciennes bloquent les propositions ; les approbations restent dans Uouo Work.',
-  presetBusinessOperationsName: 'Copilote opérations métier',
-  presetBusinessOperationsDescription: 'Pour coordonner les agendas, réunions, messages, groupes, workflows, produits, partenaires et la chaîne logistique avec les Skills disponibles dans ce tenant.',
+  presetBusinessSupplyChainDescription: 'Pour analyser et exécuter la planification, la logistique et les stocks en appelant directement les capacités des Skills Uouo Work de chaîne logistique, produits, partenaires et workflows. Les données manquantes ou anciennes bloquent les propositions ; les demandes de collaboration de groupe passent par une Task Uouo Work.',
+  presetBusinessOperationsName: 'Copilote de bureau',
+  presetBusinessOperationsDescription: 'Pour coordonner les agendas, réunions, messages, groupes, workflows, produits, partenaires et la chaîne logistique en appelant directement les capacités des Skills publiés par ce tenant ; les demandes de collaboration de groupe passent par une Task Uouo Work.',
 
   inUse: 'Nouvelle tâche par défaut',
 
@@ -380,13 +380,13 @@ export const de = {
   presetCordisDescription:
     'Passen Sie DSH durch Gespräche an. Lassen Sie den Agenten Plugins schreiben, die Funktionen oder Benutzeroberflächen hinzufügen, oder kombinieren Sie Tools und Eingabeaufforderungen, um Ihren eigenen Modus zu erstellen.',
   presetBusinessSalesName: 'Vertriebs-Copilot',
-  presetBusinessSalesDescription: 'Für Kunden- und Produktaufgaben. Verwendet verfügbare Skills zu Partnern, Produkten, Nachrichten, Gruppen, Workflows und Odoo; Aktionen folgen dem Task- und Bestätigungsablauf von Uouo Work.',
+  presetBusinessSalesDescription: 'Für Kunden- und Produktaufgaben. Ruft die Fähigkeiten der vom Mandanten veröffentlichten Skills zu Partnern, Produkten, Nachrichten, Gruppen, Workflows und Odoo direkt auf; nur Gruppen-Kooperationsanfragen nutzen Uouo Work Tasks.',
   presetBusinessProductionName: 'Produktions-Copilot',
-  presetBusinessProductionDescription: 'Für produktionsnahe Aufgaben mit verfügbaren Produkt-, Lieferketten- und Workflow-Skills. Diese Konfiguration enthält keinen eigenen Uouo Work Skill für Produktion.',
+  presetBusinessProductionDescription: 'Für produktionsnahe Aufgaben durch direkten Aufruf verfügbarer Produkt-, Lieferketten- und Workflow-Skill-Fähigkeiten. Diese Konfiguration enthält keinen eigenen Uouo Work Skill für Produktion; Gruppen-Kooperationsanfragen nutzen Uouo Work Tasks.',
   presetBusinessSupplyChainName: 'Lieferketten-Copilot',
-  presetBusinessSupplyChainDescription: 'Für Planung, Logistik und Bestandsanalyse mit Uouo Work Skills für Lieferkette, Produkte, Partner und Workflows. Fehlende oder veraltete Fakten blockieren Vorschläge; Freigaben bleiben in Uouo Work.',
-  presetBusinessOperationsName: 'Copilot für Geschäftsabläufe',
-  presetBusinessOperationsDescription: 'Für Aufgaben über Kalender, Meetings, Nachrichten, Gruppen, Workflows, Produkte, Partner und Lieferkette hinweg, mit den für diesen Mandanten verfügbaren Skills.',
+  presetBusinessSupplyChainDescription: 'Für Planung, Logistik und Bestandsanalyse durch direkten Aufruf der Uouo Work Skill-Fähigkeiten für Lieferkette, Produkte, Partner und Workflows. Fehlende oder veraltete Fakten blockieren Vorschläge; Gruppen-Kooperationsanfragen nutzen Uouo Work Tasks.',
+  presetBusinessOperationsName: 'Büro-Copilot',
+  presetBusinessOperationsDescription: 'Für Aufgaben über Kalender, Meetings, Nachrichten, Gruppen, Workflows, Produkte, Partner und Lieferkette hinweg durch direkten Aufruf der für diesen Mandanten veröffentlichten Skill-Fähigkeiten; Gruppen-Kooperationsanfragen nutzen Uouo Work Tasks.',
 
   inUse: 'Neuer Aufgabenstandard',
 
@@ -441,13 +441,13 @@ export const ru = {
   presetCordisDescription:
     'Настройте DSH через разговор. Позвольте агенту писать плагины, которые добавляют функции или пользовательский интерфейс, или комбинируйте инструменты и подсказки для создания собственного режима.',
   presetBusinessSalesName: 'Копилот для продаж',
-  presetBusinessSalesDescription: 'Для работы с клиентами и продуктами. Использует доступные Skills по партнёрам, продуктам, сообщениям, группам, workflow и Odoo; действия проходят через Task и подтверждение в Uouo Work.',
+  presetBusinessSalesDescription: 'Для работы с клиентами и продуктами. Напрямую вызывает возможности опубликованных tenant Skills по партнёрам, продуктам, сообщениям, группам, workflow и Odoo; только запросы группового сотрудничества идут через Uouo Work Task.',
   presetBusinessProductionName: 'Копилот для производства',
-  presetBusinessProductionDescription: 'Для задач, связанных с производством, с использованием доступных Skills по продуктам, цепочке поставок и workflow. В этой конфигурации нет отдельного производственного Skill Uouo Work.',
+  presetBusinessProductionDescription: 'Для задач, связанных с производством, путём прямого вызова возможностей доступных Skills по продуктам, цепочке поставок и workflow. В этой конфигурации нет отдельного производственного Skill Uouo Work; запросы группового сотрудничества идут через Uouo Work Task.',
   presetBusinessSupplyChainName: 'Копилот для цепочки поставок',
-  presetBusinessSupplyChainDescription: 'Для анализа планирования, логистики и запасов с помощью Skills Uouo Work по цепочке поставок, продуктам, партнёрам и workflow. При отсутствии или устаревании данных предложения блокируются; согласование остаётся в Uouo Work.',
-  presetBusinessOperationsName: 'Копилот для бизнес-операций',
-  presetBusinessOperationsDescription: 'Для задач с расписаниями, встречами, сообщениями, группами, workflow, продуктами, партнёрами и цепочкой поставок с использованием Skills, доступных этому tenant.',
+  presetBusinessSupplyChainDescription: 'Для анализа и выполнения задач планирования, логистики и запасов путём прямого вызова возможностей Skills Uouo Work по цепочке поставок, продуктам, партнёрам и workflow. При отсутствии или устаревании данных предложения блокируются; запросы группового сотрудничества идут через Uouo Work Task.',
+  presetBusinessOperationsName: 'Офисный Copilot',
+  presetBusinessOperationsDescription: 'Для задач с расписаниями, встречами, сообщениями, группами, workflow, продуктами, партнёрами и цепочкой поставок путём прямого вызова возможностей опубликованных этим tenant Skills; запросы группового сотрудничества идут через Uouo Work Task.',
 
   inUse: 'Новая задача по умолчанию',
 
@@ -502,13 +502,13 @@ export const pt = {
   presetCordisDescription:
     'Personalize DSH por meio de conversa. Deixe o agente escrever plug-ins que adicionem recursos ou UI, ou combine ferramentas e prompts para criar seu próprio modo.',
   presetBusinessSalesName: 'Copiloto de vendas',
-  presetBusinessSalesDescription: 'Para tarefas de clientes e produtos. Usa as Skills disponíveis de parceiros, produtos, mensagens, grupos, workflows e Odoo; as ações seguem o fluxo de tarefas e confirmação do Uouo Work.',
+  presetBusinessSalesDescription: 'Para tarefas de clientes e produtos. Chama diretamente as capacidades das Skills publicadas pelo tenant de parceiros, produtos, mensagens, grupos, workflows e Odoo; apenas solicitações de colaboração em grupo usam Tasks do Uouo Work.',
   presetBusinessProductionName: 'Copiloto de produção',
-  presetBusinessProductionDescription: 'Para tarefas relacionadas à produção usando as Skills disponíveis de produtos, cadeia de suprimentos e workflows. Esta configuração não inclui uma Skill específica de produção do Uouo Work.',
+  presetBusinessProductionDescription: 'Para tarefas relacionadas à produção chamando diretamente as capacidades das Skills disponíveis de produtos, cadeia de suprimentos e workflows. Esta configuração não inclui uma Skill específica de produção do Uouo Work; solicitações de colaboração em grupo usam Tasks do Uouo Work.',
   presetBusinessSupplyChainName: 'Copiloto de cadeia de suprimentos',
-  presetBusinessSupplyChainDescription: 'Para analisar planejamento, logística e estoque com as Skills de cadeia de suprimentos, produtos, parceiros e workflows do Uouo Work. Dados ausentes ou desatualizados bloqueiam propostas; as aprovações continuam no Uouo Work.',
-  presetBusinessOperationsName: 'Copiloto de operações de negócio',
-  presetBusinessOperationsDescription: 'Para coordenar tarefas de agendas, reuniões, mensagens, grupos, workflows, produtos, parceiros e cadeia de suprimentos com as Skills disponíveis para este tenant.',
+  presetBusinessSupplyChainDescription: 'Para analisar e executar planejamento, logística e estoque chamando diretamente as capacidades das Skills de cadeia de suprimentos, produtos, parceiros e workflows do Uouo Work. Dados ausentes ou desatualizados bloqueiam propostas; solicitações de colaboração em grupo usam Tasks do Uouo Work.',
+  presetBusinessOperationsName: 'Copiloto de escritório',
+  presetBusinessOperationsDescription: 'Para coordenar tarefas de agendas, reuniões, mensagens, grupos, workflows, produtos, parceiros e cadeia de suprimentos chamando diretamente as capacidades das Skills publicadas para este tenant; solicitações de colaboração em grupo usam Tasks do Uouo Work.',
 
   inUse: 'Novo padrão de tarefa',
 

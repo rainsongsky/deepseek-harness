@@ -96,7 +96,7 @@
       "path": "../../account/deepseek-account"
     },
     {
-      "path": "../../account/uouowork-account"
+      "path": "../../account/uouowork-account/tsconfig.host.json"
     },
     {
       "path": "../../web/web"

@@ -18,6 +18,9 @@
       "path": "../speech-to-text"
     },
     {
+      "path": "../../api/remote-access/tsconfig.host.json"
+    },
+    {
       "path": "../../typert/protocol"
     }
   ]

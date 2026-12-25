@@ -39,7 +39,7 @@ export class ModelDirectoryResolver extends Service {
       for (const directory of this.live.directories.values) directory.resetConnected()
     })
     ctx.remote.$on('llm/adapters-updated', () => { this.refreshCatalogs() })
-    ctx.remote.$on('llm/models-updated', () => { this.refreshCatalogs() })
+    ctx.remote.$on('llm/models-updated', (provider) => { this.refreshCatalogs(provider === 'uouowork') })
     ctx.remote.$on('settings/document-updated', () => { this.refreshCatalogs() })
     ctx.remote.$on('credentials/record-updated', () => { this.refreshCatalogs() })
     ctx.remote.$on('credentials/reference-updated', () => { this.refreshCatalogs() })
@@ -87,7 +87,7 @@ export class ModelDirectoryResolver extends Service {
   }
 
   /** Refresh every live Session catalog after a Host model input changes. */
-  private refreshCatalogs(): void {
-    for (const directory of this.live.directories.values) directory.refreshCatalog()
+  private refreshCatalogs(clearPrevious = false): void {
+    for (const directory of this.live.directories.values) directory.refreshCatalog(clearPrevious)
   }
 }

@@ -15,7 +15,7 @@ import { zh } from '../src/client/locales.ts'
 it('starts authorization from the signed-out profile menu without another sign-in click', async () => {
   const account: UouoAccountUiState = {
     snapshot: { status: 'signed-out', user: null, tenants: [], activeTenantId: null, attempt: null },
-    loading: false, error: null, avatarError: null, loginRequest: null, avatarSrc: null,
+    loading: false, logoutPending: false, error: null, avatarError: null, loginRequest: null, avatarSrc: null,
   }
   const locale: LocaleSnapshot = { active: 'zh', locales: [], revision: 0 }
   const preferences: AccountMenuPreferences = {
@@ -49,7 +49,7 @@ it('starts authorization from the signed-out profile menu without another sign-i
 
   try {
     await act(async () => { root.render(<AccountMenu {...props} />) })
-    const trigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
     if (trigger === null) throw new Error('Account menu trigger was not rendered')
     await act(async () => { trigger.click() })
     const signedOutStatus = document.querySelector('[data-status="signed-out"]')
@@ -75,7 +75,7 @@ it('shows pending authorization and opens its progress without starting a second
       status: 'signed-out', user: null, tenants: [], activeTenantId: null,
       attempt: { id: brandString<UouoLoginAttemptId>('attempt-1'), phase: 'waiting' },
     },
-    loading: false, error: null, avatarError: null, loginRequest: null, avatarSrc: null,
+    loading: false, logoutPending: false, error: null, avatarError: null, loginRequest: null, avatarSrc: null,
   }
   const locale: LocaleSnapshot = { active: 'zh', locales: [], revision: 0 }
   const preferences: AccountMenuPreferences = { theme: 'light', themes: [] }
@@ -107,7 +107,7 @@ it('shows pending authorization and opens its progress without starting a second
 
   try {
     await act(async () => { root.render(<AccountMenu {...props} />) })
-    const trigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
     if (trigger === null) throw new Error('Account menu trigger was not rendered')
     expect(trigger.textContent).toContain(zh.loginInProgress)
     await act(async () => { trigger.click() })
@@ -141,7 +141,7 @@ it('renders the Host-confirmed signed-in identity and account status', async () 
       activeTenantId: brandString<UouoTenantId>('tenant-1'),
       attempt: null,
     },
-    loading: false, error: null, avatarError: null, loginRequest: null, avatarSrc: null,
+    loading: false, logoutPending: false, error: null, avatarError: null, loginRequest: null, avatarSrc: null,
   }
   const locale: LocaleSnapshot = { active: 'zh', locales: [], revision: 0 }
   const preferences: AccountMenuPreferences = { theme: 'light', themes: [] }
@@ -172,12 +172,12 @@ it('renders the Host-confirmed signed-in identity and account status', async () 
 
   try {
     await act(async () => { root.render(<AccountMenu {...props} />) })
-    const trigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
     if (trigger === null) throw new Error('Account menu trigger was not rendered')
     await act(async () => { trigger.click() })
 
     const signedInStatus = document.querySelector('[data-status="connected"]')
-    expect(signedInStatus?.textContent).toBe('已登录')
+    expect(signedInStatus?.textContent).toContain(zh.statusOnline)
     expect(document.body.textContent).toContain('测试用户')
     expect(document.body.textContent).toContain('@u1:uouo.work')
     expect(document.body.textContent).not.toContain('离线')

@@ -159,6 +159,9 @@ describe('preference document validation and conflict resolution', () => {
     expect(bindingIssue(normalizeBinding(primary('Backquote'), 'macos'), 'web', 'macos')).toBe('unsupported-browser')
     expect(bindingIssue(normalizeBinding({ code: 'KeyB', modifiers: ['alt'] }, 'macos'), 'web', 'macos')).toBe('reserved')
     expect(bindingIssue(normalizeBinding(primary('KeyN'), 'windows'), 'web', 'windows')).toBe('unsupported-browser')
+    for (const platform of ['macos', 'windows'] as const) {
+      expect(bindingIssue(normalizeBinding(primary('KeyK'), platform), 'web', platform)).toBeNull()
+    }
   })
 
   it('validates IPC edits and active definitions rather than trusting renderer fields', () => {

@@ -6239,7 +6239,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-uouowork-account`
 
-- `inject`: `agents` · `webServer` · `storageDomain` · `sessions` · `credentials`
+- `inject`: `agents` · `webServer` · `storageDomain` · `sessions` · `credentials` · `remoteAccess` · `connection` · `workspaceRegistry`
 - `source`: [`packages/account/uouowork-account/src/index.ts`](../packages/account/uouowork-account/src/index.ts)
 
 ```ts config-catalog

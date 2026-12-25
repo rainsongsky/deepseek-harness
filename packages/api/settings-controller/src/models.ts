@@ -4,7 +4,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { accountScopedCredentialRef, credentialRef } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-settings'
 import type { Context } from '@deepseek-ai/cordis'
 import type {
@@ -89,6 +89,7 @@ async function hasProviderApiKey(ctx: Context): Promise<boolean> {
     throw new RemoteError('models/provider-credentials-unavailable', 'provider credentials are unavailable', {})
   }
   const namespaces = settings.describe({ redactSecrets: true })
+  const scopeKey = (settings as { accountScopeKey?: () => string | undefined }).accountScopeKey?.()
   for (const provider of ctx.llm.listConfigurableProviders()) {
     if (provider.provider === 'deepseek-account') continue
     let profile = namespaces.find(namespace => namespace.ns === provider.settingsNs)?.value
@@ -97,8 +98,10 @@ async function hasProviderApiKey(ctx: Context): Promise<boolean> {
     }
     if (typeof profile !== 'object' || profile === null) continue
     const ref: unknown = Reflect.get(profile, 'apiKeyEnv')
-    if (typeof ref === 'string' && ref.length > 0
-      && (await credentials.describe(credentialRef(ref))).configured) return true
+    if (typeof ref !== 'string' || ref.length === 0) continue
+    const branded = credentialRef(ref)
+    const target = scopeKey === undefined ? branded : accountScopedCredentialRef(branded, scopeKey)
+    if ((await credentials.describe(target)).configured) return true
   }
   return false
 }
@@ -150,7 +153,7 @@ export class ModelController extends TypertRemoteService {
    * @param request - optional Session whose immutable tenant supplies Uouo Work models.
    * @returns provider-grouped models, the deployment default, and isolated provider failures.
    */
-  @Remote
+  @Remote({ resources: { session: request => request?.sessionId } })
   catalog(request?: ModelCatalogRequest): Promise<ModelCatalog> {
     return buildModelCatalog(this.ctx, undefined, request ?? {})
   }

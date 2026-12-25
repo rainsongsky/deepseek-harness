@@ -170,6 +170,7 @@ function mount(
     ...allowAllAccess,
     useContextMenu: contextMenuHook(),
     ...responsiveHooks(), ...themeHooks(),
+    renderFactorySlot: () => null,
     onDelete: vi.fn<TaskManagerPageProps['onDelete']>(async () => 'deleted'),
     onRetry: vi.fn(async () => {}),
     onNewTask: vi.fn(),

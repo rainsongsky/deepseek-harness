@@ -186,11 +186,11 @@ export class RemoteAccessService extends TypertRemoteService {
    * its own snapshot. Otherwise the action is allowed only when, on every
    * listed resource, some binding of the principal's policy names that
    * resource, has a role listing the action, and has no condition or a
-   * condition that allows. `bindings()` is called once per decision.
+   * condition that allows. `bindings()` and `requiredResources()` are each called once per decision.
    * @param request - the caller or recipient, the action, the resources it
    *   touches, and a call's arguments.
    * @returns `allow`; or `deny` with `no-allow` when the principal kind has
-   *   no policy, the first refusing condition's reason on the first resource
+   *   no policy, the first refusing condition's reason on the first request or required resource
    *   no binding allows, else `explain()`'s reason, else `no-allow`;
    *   `policy-failed` when `bindings()`, a condition, or `explain()` throws,
    *   logged once per policy until the next `invalidate()`. The Gateway
@@ -204,7 +204,9 @@ export class RemoteAccessService extends TypertRemoteService {
     if (entry === undefined) return NO_ALLOW
     const bindings = this.bindingsOf(entry, principal, action)
     if (bindings === undefined) return POLICY_FAILED
-    for (const resource of request.resources) {
+    const required = this.requiredResourcesOf(entry, principal, action)
+    if (required === undefined) return POLICY_FAILED
+    for (const resource of [...request.resources, ...required]) {
       const evaluation = this.evaluate(entry, bindings, action, resource, request.args)
       switch (evaluation.kind) {
         case 'allow':
@@ -240,7 +242,11 @@ export class RemoteAccessService extends TypertRemoteService {
     const entry = this.policies.get(principal.kind)
     if (entry === undefined) return false
     const bindings = this.bindingsOf(entry, principal, action)
-    return bindings !== undefined && this.evaluate(entry, bindings, action, resource, undefined).kind === 'allow'
+    if (bindings === undefined) return false
+    const required = this.requiredResourcesOf(entry, principal, action)
+    if (required === undefined) return false
+    return [...required, resource].every(candidate =>
+      this.evaluate(entry, bindings, action, candidate, undefined).kind === 'allow')
   }
 
   /**
@@ -305,6 +311,20 @@ export class RemoteAccessService extends TypertRemoteService {
     } catch (error) {
       // A policy failure is contained to this question, so one faulty rule cannot break a shared event stream.
       this.report(entry, `list bindings for ${purpose}`, error)
+      return undefined
+    }
+  }
+
+  /** One required-resource read; `undefined` after a logged policy failure. */
+  private requiredResourcesOf(
+    entry: PolicyEntry,
+    principal: Principal,
+    action: RemoteAccessAction,
+  ): readonly RemoteAccessResource[] | undefined {
+    try {
+      return entry.policy.requiredResources?.(principal) ?? []
+    } catch (error) {
+      this.report(entry, `resolve caller resources for ${action}`, error)
       return undefined
     }
   }

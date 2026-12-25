@@ -7,7 +7,7 @@ import {
   IconSearchOutlineRegular, IconTrashOutlineRegular, IconChevronDownOutlineRegular, IconEditOutlineRegular,
   Input, Menu, MenuItemButton, Modal, ReferenceIconRegular, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { HostObservable, InjectFace, PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { ScheduleId, ScheduleCatalogEntry, ScheduleCreateRequest } from '@deepseek-ai/dsh-schedule/client'
 import type { TaskCreateOutcome } from './TaskDetail.tsx'
@@ -55,6 +55,7 @@ export interface TaskManagerInjected extends TaskDetailInjected {
 
 /** Root-scoped task catalog props derived from the framework and injected actions. */
 export type TaskManagerPageProps = PropsRuntime<'main'>
+  & PropsRenderFactories
   & InjectFace<TaskManagerInjected>
   & TaskEditorStoreProps
   & PropsLocale<'schedule.manager'>
@@ -284,6 +285,7 @@ export function TaskManagerPage(props: TaskManagerPageProps) {
         <div className={css.pageScroll}>
           <div className={css.pageContent}>
             <div className={css.pageHeading}>
+              {props.renderFactorySlot('sidebar.main.header.leading', {})}
               <h1 ref={headingRef} tabIndex={-1}>{t('title')}</h1>
               <div className={css.creationActions}>
                 <span className={css.createGroup} role="group" aria-label={t('host.create')}>

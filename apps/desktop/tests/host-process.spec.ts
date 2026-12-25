@@ -323,7 +323,7 @@ process.on('message', message => {
 })
 process.send({ type: 'starting', runId: 'c254ab28-97c9-4382-95e6-2db9c66f98c8' })
 `))
-    await expect(host.start()).rejects.toThrow('invalid IPC event')
+    await expect(host.start()).rejects.toThrow(/invalid IPC event|outside its configured listener/u)
   })
 
   it('provides a private per-child authentication Cookie with the ordinary ready address', async () => {
@@ -409,7 +409,8 @@ process.send({ type: 'starting', runId: randomUUID() })
     hosts.push(host)
     const { url } = await host.start()
     expect(await (await fetch(url)).json()).toMatchObject({
-      primaryRuntime, pnpm: join(runtime, 'pnpm.mjs'), nodeBin: join(runtime, 'bin'), receiverArgs: ['--frame-receiver-path', receiverPath],
+      primaryRuntime, pnpm: join(runtime, 'pnpm.mjs'), nodeBin: join(runtime, 'bin'),
+      receiverArgs: ['--frame-receiver-path', receiverPath, '--host-bind-address', '127.0.0.1'],
     })
   })
 

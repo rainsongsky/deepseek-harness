@@ -51,6 +51,7 @@ import type {
   SessionSelectModelValue,
   SessionProjectionsRequest,
   SessionProjectionsValue,
+  SessionAddress,
   SessionUpdateQueueRequest,
   SessionUpdateQueueValue,
 } from './types.ts'
@@ -156,13 +157,15 @@ export class SessionController extends TypertRemoteService {
     ctx.plugin(ArchivedSessionGate)
 
     ctx.on('session/created', (session) => {
-      ctx.emit('api-session/added', this.listState.summaryFor(session))
+      if (this.listState.isVisible(session.id)) {
+        ctx.emit('api-session/added', this.listState.summaryFor(session))
+      }
     })
     ctx.on('session/disposed', (session) => {
       ctx.emit('api-session/removed', session.id)
     })
     const publishAgentAvailability = ({ agent }: { agent: Agent }): undefined => {
-      if (ctx.sessions.get(agent.id) === agent.session) {
+      if (ctx.sessions.get(agent.id) === agent.session && this.listState.isVisible(agent.id)) {
         ctx.emit('api-session/added', this.listState.summaryFor(agent.session))
       }
     }
@@ -214,22 +217,28 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('list')
   async list(_request: SessionListRequest, signal: AbortSignal): Promise<SessionListValue> {
-    const items = await this.listState.list(signal)
+    await sessionAccountBinding(this.ctx)?.waitForSessionCatalogReady()
+    const items = await this.listState.list(signal, this.ctx)
     return { items: items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })) }
   }
 
   /**
    * Search visible Session content without resuming an Agent. A non-owner
-   * receives only the hits whose Session `allows()` admits; `hasMore`
-   * describes the bounded result before that filtering.
+   * receives only hits admitted for its Session resource; `hasMore` counts
+   * only admitted results.
    * @param request - literal message-content query.
    * @param signal - cancellation for list and search reads.
    * @returns authorized bounded Session search results.
    */
   @Remote('search')
   async search(request: SessionSearchRequest, signal: AbortSignal): Promise<SessionSearchValue> {
-    const result = await this.listState.search(request.query, signal)
-    return { ...result, items: result.items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })) }
+    await sessionAccountBinding(this.ctx)?.waitForSessionCatalogReady()
+    const result = await this.listState.search(request.query, signal,
+      sessionId => this.ctx.remoteAccess.allows({ kind: 'session', id: sessionId }), this.ctx)
+    return {
+      ...result,
+      items: result.items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })),
+    }
   }
 
   /**
@@ -237,9 +246,60 @@ export class SessionController extends TypertRemoteService {
    * @param request - optional blank Session to reuse, location, and Agent preset.
    * @returns the created or reused Session identity and its preset when configured.
    */
-  @Remote('create')
-  create(request: SessionCreateRequest): Promise<SessionCreateValue> {
-    return this.commands.create(request)
+  @Remote({
+    name: 'create', resources: {
+      session: request => request.sessionId,
+      workspace: request => request.workspaceId,
+    },
+  })
+  async create(request: SessionCreateRequest): Promise<SessionCreateValue> {
+    const principal = principalOf(this.ctx.invocation)
+    const userId = uouoworkUserId(principal)
+    const account = sessionAccountBinding(this.ctx)
+    if (userId !== undefined) {
+      const tenant = account?.activeTenantForUser(userId)
+      if (request.workspaceId === undefined) {
+        throw new RemoteError('remote-access/denied', 'Uouo Work users must create Sessions inside their own Workspace', {
+          action: 'session/create', reason: 'no-allow',
+        })
+      }
+      const workspace = this.ctx.workspaceRegistry.get(request.workspaceId)
+      if (tenant === undefined || workspace === undefined) {
+        throw new RemoteError('workspace/not-found', `workspace "${request.workspaceId}" not found`, {
+          workspaceId: request.workspaceId,
+        })
+      }
+      const exactOwner = workspace.ownerUserId === userId
+        && workspace.ownerTenantId === tenant.tenantId && workspace.ownerOrigin === tenant.origin
+      const owner = account?.activeOwnerScope?.()
+      const legacyOwner = workspace.ownerUserId === undefined && workspace.ownerTenantId === undefined
+        && workspace.ownerOrigin === undefined
+        && owner?.userId === userId && owner.origin === tenant.origin
+        && account?.ownerLegacyWorkspaceIds?.(tenant.tenantId).includes(workspace.id) === true
+      if (!exactOwner && !legacyOwner) {
+        throw new RemoteError('workspace/not-found', `workspace "${request.workspaceId}" not found`, {
+          workspaceId: request.workspaceId,
+        })
+      }
+    }
+    const result = await this.commands.create(request)
+    if (principal === undefined || userId !== undefined) {
+      if (account !== undefined) {
+        await account.bindSessionForCurrentAccount(result.sessionId)
+        this.publishAddedSession(result.sessionId)
+      } else if (userId !== undefined) {
+        throw new RemoteError('gateway/internal', 'Uouo Work Session ownership is unavailable', {})
+      }
+    }
+    return result
+  }
+
+  /** Announce a Session created before its account binding made it visible to the catalog. */
+  private publishAddedSession(sessionId: SessionId): void {
+    const session = this.ctx.sessions.get(sessionId)
+    if (session !== undefined && this.listState.isVisible(sessionId)) {
+      this.ctx.emit('api-session/added', this.listState.summaryFor(session))
+    }
   }
 
   /**
@@ -247,7 +307,7 @@ export class SessionController extends TypertRemoteService {
    * @param request - Session identity and requested model selection.
    * @returns the normalized selection installed for the Session, without waiting for optional default persistence.
    */
-  @Remote('selectModel')
+  @Remote({ name: 'selectModel', resources: { session: request => request.sessionId } })
   selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
     return this.commands.selectModel(request)
   }
@@ -257,7 +317,7 @@ export class SessionController extends TypertRemoteService {
    * @param request - Session identity and proposed title.
    * @returns the accepted title and durable event sequence.
    */
-  @Remote('rename')
+  @Remote({ name: 'rename', resources: { session: request => request.sessionId } })
   rename(request: SessionRenameRequest): Promise<SessionRenameValue> {
     return this.commands.rename(request)
   }
@@ -269,7 +329,7 @@ export class SessionController extends TypertRemoteService {
    * @param request - source Session, optional exact inclusive event boundary, and migration preflight choice.
    * @returns the new Session identity.
    */
-  @Remote('fork')
+  @Remote({ name: 'fork', resources: { session: request => request.sessionId } })
   fork(request: SessionForkRequest): Promise<SessionForkValue> {
     return this.commands.fork(request)
   }
@@ -296,7 +356,7 @@ export class SessionController extends TypertRemoteService {
    * @param signal - caller cancellation before prompt admission begins.
    * @returns acknowledgement that the Agent accepted the prompt.
    */
-  @Remote('prompt')
+  @Remote({ name: 'prompt', resources: { session: request => request.sessionId } })
   async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue> {
     signal.throwIfAborted()
     if (request.content.length > 0 && !hasPromptContent(request.content)) {
@@ -324,11 +384,11 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
-   * Read one image from the attachment store after gateway authorization.
-   * @param request - image reference and gateway permission scope; Session existence is not checked.
+   * Read one image after gateway authorization and a durable reference check in the named Session.
+   * @param request - Session identity and image reference that must occur in its message history.
    * @returns the durable attachment reference and base64-encoded bytes.
    */
-  @Remote('attachment')
+  @Remote({ name: 'attachment', resources: { session: request => request.sessionId } })
   attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue> {
     return this.commands.attachment(request)
   }
@@ -338,7 +398,7 @@ export class SessionController extends TypertRemoteService {
    * @param request - Session, queue item, and requested mutation.
    * @returns acknowledgement that the queue mutation was applied.
    */
-  @Remote('updateQueue')
+  @Remote({ name: 'updateQueue', resources: { session: request => request.sessionId } })
   updateQueue(request: SessionUpdateQueueRequest): Promise<SessionUpdateQueueValue> {
     return this.commands.updateQueue(request)
   }
@@ -348,7 +408,7 @@ export class SessionController extends TypertRemoteService {
    * @param request - Session whose active Agent turn is cancelled.
    * @returns acknowledgement that cancellation was requested.
    */
-  @Remote('cancel')
+  @Remote({ name: 'cancel', resources: { session: request => request.sessionId } })
   cancel(request: SessionCancelRequest): SessionCancelValue {
     return this.commands.cancel(request)
   }
@@ -359,7 +419,7 @@ export class SessionController extends TypertRemoteService {
    * @param signal - cancellation for persistence reads.
    * @returns one chronological page with its inclusive cursor.
    */
-  @Remote
+  @Remote({ resources: { session: request => sessionAddressResource(request) } })
   events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
     return this.historyController.events(request, signal)
   }
@@ -370,7 +430,7 @@ export class SessionController extends TypertRemoteService {
    * @param signal - subscription cancellation.
    * @returns readiness and subsequent events, without a snapshot.
    */
-  @Remote({ mode: 'stream' })
+  @Remote({ mode: 'stream', resources: { session: request => sessionAddressResource(request) } })
   observeEvent(request: SessionObserveEventRequest, signal: AbortSignal): AsyncIterable<SessionEventFrame> {
     return this.historyController.observeEvent(request, signal)
   }
@@ -381,7 +441,7 @@ export class SessionController extends TypertRemoteService {
    * @param signal - subscription cancellation.
    * @returns readiness followed by one projection change frame per driven event.
    */
-  @Remote({ mode: 'stream' })
+  @Remote({ mode: 'stream', resources: { session: request => request.sessionId } })
   observeProjections(request: SessionProjectionsRequest, signal: AbortSignal): AsyncIterable<SessionProjectionFrame> {
     return this.historyController.observeProjections(request, signal)
   }
@@ -392,7 +452,7 @@ export class SessionController extends TypertRemoteService {
    * @param signal - read cancellation.
    * @returns current passive state.
    */
-  @Remote
+  @Remote({ resources: { session: request => request.sessionId } })
   state(request: SessionStateRequest, signal: AbortSignal): Promise<SessionState> {
     return this.stateController.state(request, signal)
   }
@@ -403,7 +463,7 @@ export class SessionController extends TypertRemoteService {
    * @param signal - subscription cancellation.
    * @returns complete passive state replacements.
    */
-  @Remote({ mode: 'stream' })
+  @Remote({ mode: 'stream', resources: { session: request => request.sessionId } })
   observeState(request: SessionStateRequest, signal: AbortSignal): AsyncIterable<SessionState> {
     return this.stateController.observeState(request, signal)
   }
@@ -414,7 +474,7 @@ export class SessionController extends TypertRemoteService {
    * @param signal - caller cancellation.
    * @returns stopping state and bounded assistant output.
    */
-  @Remote
+  @Remote({ resources: { session: request => request.sessionId } })
   wait(request: SessionWaitRequest, signal: AbortSignal): Promise<SessionWaitValue> {
     return this.stateController.wait(request, signal)
   }
@@ -426,7 +486,7 @@ export class SessionController extends TypertRemoteService {
    * @returns a complete opening snapshot followed by gap-free durable event
    *   frames and optional cursorless assistant-stream frames.
    */
-  @Remote({ mode: 'stream' })
+  @Remote({ mode: 'stream', resources: { session: request => sessionAddressResource(request) } })
   follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame> {
     return this.webController.follow(request, signal)
   }
@@ -437,18 +497,20 @@ export class SessionController extends TypertRemoteService {
    * @param signal - cancellation for the Session read.
    * @returns a sequenced baseline, cached hints when migration is deferred, or null when absent.
    */
-  @Remote('projections')
+  @Remote({ name: 'projections', resources: { session: request => request.sessionId } })
   projections(request: SessionProjectionsRequest, signal: AbortSignal): Promise<SessionProjectionsValue> {
     return this.historyController.projections(request, signal)
   }
 
   /**
-   * Stream a complete live-control baseline followed by replacement frames.
+   * Stream global live-control state, filtering every baseline and update by Session access.
+   * The call itself has no Session id and is authorized against the global resource.
    * @param signal - cancellation owned by the Remote stream carrier.
    * @returns one complete baseline followed by live replacement frames.
    */
   @Remote({ mode: 'stream' })
   async *control(signal: AbortSignal): AsyncIterable<SessionControlFrame> {
+    await sessionAccountBinding(this.ctx)?.waitForSessionCatalogReady()
     for await (const frame of this.controlState.control(signal)) {
       switch (frame.type) {
         case 'baseline': {
@@ -466,6 +528,52 @@ export class SessionController extends TypertRemoteService {
       }
     }
   }
+}
+
+/** Internal account capability used to bind a newly created Session before its caller can use it. */
+interface SessionAccountBinding {
+  waitForSessionCatalogReady(): Promise<void>
+  bindSessionForCurrentAccount(sessionId: SessionId): Promise<void> | void
+  /** @param userId - verified Uouo Work user identity. @returns the active tenant and origin, or undefined when unscoped. */
+  activeTenantForUser(userId: string): { readonly tenantId: string; readonly origin: string } | undefined
+  /** @returns the signed-in Host owner account's active Uouo identity and tenant, or undefined before sign-in. */
+  activeOwnerScope?(): { readonly userId: string; readonly tenantId: string | null; readonly origin: string } | undefined
+  /** @param tenantId - active tenant id. @returns legacy ownerless Workspace ids belonging to the tenant. */
+  ownerLegacyWorkspaceIds?(tenantId: string): readonly string[]
+}
+
+/** Resolve the optional account Host service without making Session Controller depend on its package. */
+function sessionAccountBinding(ctx: Context): SessionAccountBinding | undefined {
+  const value: unknown = ctx.get('uouoAccount')
+  return isSessionAccountBinding(value) ? value : undefined
+}
+
+/** Narrow one optional cross-package Host capability by its callable method. */
+function isSessionAccountBinding(value: unknown): value is SessionAccountBinding {
+  return typeof value === 'object' && value !== null
+    && typeof Reflect.get(value, 'waitForSessionCatalogReady') === 'function'
+    && typeof Reflect.get(value, 'bindSessionForCurrentAccount') === 'function'
+    && typeof Reflect.get(value, 'activeTenantForUser') === 'function'
+}
+
+/** Read the verified Uouo Work user id without coupling the package to the account plugin's brand type. */
+function uouoworkUserId(principal: ReturnType<typeof principalOf>): string | undefined {
+  if (principal === undefined) return undefined
+  const kind: unknown = Reflect.get(principal, 'kind')
+  if (kind !== 'uouowork-user') return undefined
+  const userId: unknown = Reflect.get(principal, 'userId')
+  return typeof userId === 'string' && userId.length > 0 ? userId : undefined
+}
+
+/** Read the Session whose history address a Remote request names. */
+function sessionIdForAddress(address: SessionAddress): SessionId {
+  return address.kind === 'session' ? address.sessionId : address.childSessionId
+}
+
+/** Reject ambiguous history identity before authorizing the addressed Session. */
+function sessionAddressResource(request: SessionPageRequest & { readonly sessionId?: SessionId }): SessionId {
+  if (request.sessionId !== undefined) throw new Error('Session resource request must identify its target with an address')
+  return sessionIdForAddress(request.address)
 }
 
 export default SessionController

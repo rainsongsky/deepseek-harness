@@ -11,6 +11,7 @@ const userId = z.string().min(1).transform(value => brandString<UouoUserId>(valu
 const sessionTenantBindingSchema = z.object({
   tenantId,
   userId,
+  ownerKind: z.enum(['owner', 'uouowork-user']).default('owner'),
   origin: z.url(),
   createdAt: z.number().int().nonnegative(),
 })

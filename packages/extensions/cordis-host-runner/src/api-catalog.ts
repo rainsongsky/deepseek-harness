@@ -1575,14 +1575,14 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       {
         signature: '@Remote(\'list\') async list(path: string | undefined, signal: AbortSignal): Promise<DirectoryListing>',
         description: 'List one directory level for a Remote caller\'s in-app browser.',
-        parameters: [{ name: 'path', description: 'absolute directory to list; absent lists the home directory.' }, { name: 'signal', description: 'caller lifetime; abort stops the backend\'s scan instead of letting it outlive a disconnected caller.' }],
-        returns: 'the level\'s listing with its ancestry.',
+        parameters: [{ name: 'path', description: 'absolute directory to list; absent selects the Host home for the owner or the active tenant root for a verified Uouo Work user.' }, { name: 'signal', description: 'caller lifetime; abort stops the backend\'s scan instead of letting it outlive a disconnected caller.' }],
+        returns: 'the level\'s listing; a verified Uouo Work user\'s ancestry starts at that account\'s active tenant root.',
       },
       {
         signature: '@Remote(\'createDirectory\') async createDirectory(path: string, name: string): Promise<string>',
         description: 'Create one child directory for a Remote caller\'s in-app browser.',
-        parameters: [{ name: 'path', description: 'absolute existing parent directory.' }, { name: 'name', description: 'single non-blank path segment.' }],
-        returns: 'the created directory\'s absolute path.',
+        parameters: [{ name: 'path', description: 'absolute existing parent directory; a verified Uouo Work user must name a directory below their active tenant root.' }, { name: 'name', description: 'single non-blank path segment.' }],
+        returns: 'the created directory\'s absolute path, below the active tenant root for a verified Uouo Work user.',
       },
     ],
   },
@@ -3576,7 +3576,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'after saving the first available model or retaining the existing default.',
       },
       {
-        signature: '@Remote catalog(request?: ModelCatalogRequest): Promise<ModelCatalog>',
+        signature: '@Remote({ resources: { session: request => request?.sessionId } }) catalog(request?: ModelCatalogRequest): Promise<ModelCatalog>',
         description: 'Describe currently routable models for a global or Session-bound selector.',
         parameters: [{ name: 'request', description: 'optional Session whose immutable tenant supplies Uouo Work models.' }],
         returns: 'provider-grouped models, the deployment default, and isolated provider failures.',
@@ -3800,7 +3800,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{PluginManagerError} `PLUGIN_MANAGER_PROFILE_READ_FAILED` to in-process callers when the profile patches cannot be read; Remote callers receive `gateway/internal`.'],
       },
       {
-        signature: '@Remote listBundles(options?: ListBundlesOptions): Promise<BundleInfo[]>',
+        signature: '@Remote async listBundles(options?: ListBundlesOptions): Promise<BundleInfo[]>',
         description: 'Read installed, installation-provided, and offline Official catalog bundles, plus selected non-bundle names. A dependency without a bundle patch is listed, as a `not-bundle` problem, only while it is selected.',
         parameters: [{ name: 'options', description: '`names` limits the listing to those packages; absent, every bundle.' }],
         returns: 'Package versions, manifest descriptions, the installable spec of profile dependencies, rows, optional display metadata, activation selections, whether the installation offers the bundle, and removal availability.',
@@ -3831,13 +3831,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'The versions, the last step that ran with its result, and the reinstallation when one ran.',
       },
       {
-        signature: '@Remote setPluginEnabled(id: PluginEntryId, enabled: boolean): Promise<ChangeResult>',
+        signature: '@Remote async setPluginEnabled(id: PluginEntryId, enabled: boolean): Promise<ChangeResult>',
         description: 'Persist a plugin entry\'s desired enablement and apply it on live profiles.',
         parameters: [{ name: 'id', description: 'Loader entry identity returned by listPlugins.' }, { name: 'enabled', description: 'Whether the plugin should run.' }],
         returns: 'Saved and runtime outcomes, including higher-priority overrides.',
       },
       {
-        signature: '@Remote setBundleEnabled(name: string, enabled: boolean): Promise<ChangeResult>',
+        signature: '@Remote async setBundleEnabled(name: string, enabled: boolean): Promise<ChangeResult>',
         description: 'Select or remove a bundle layer while retaining installed dependencies.',
         parameters: [{ name: 'name', description: 'Bundle package name.' }, { name: 'enabled', description: 'Whether the bundle contributes its patch layer.' }],
         returns: 'Persisted and runtime outcomes.',
@@ -3861,7 +3861,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: '`cancelled` once the Git check or pnpm exited and the files are restored, `too-late` once the bundle is being applied, `not-running` for any other id.',
       },
       {
-        signature: '@Remote removeBundle(name: string): Promise<ChangeResult>',
+        signature: '@Remote async removeBundle(name: string): Promise<ChangeResult>',
         description: 'Unload and remove a profile-owned bundle dependency through dsh plugin\'s pnpm path; a selected name no dependency holds is only deselected.',
         parameters: [{ name: 'name', description: 'Installed dependency or selected bundle name.' }],
         returns: 'Removal diagnostics and the remaining profile state.',
@@ -4108,9 +4108,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'decide(request: RemoteAccessRequest<Principal>): RemoteAccessDecision',
-        description: 'Gateway-only: decide one request whose resources the Gateway resolved. The owner is allowed, and so is `remoteAccess/follow`: every Peer reads its own snapshot. Otherwise the action is allowed only when, on every listed resource, some binding of the principal\'s policy names that resource, has a role listing the action, and has no condition or a condition that allows. `bindings()` is called once per decision.',
+        description: 'Gateway-only: decide one request whose resources the Gateway resolved. The owner is allowed, and so is `remoteAccess/follow`: every Peer reads its own snapshot. Otherwise the action is allowed only when, on every listed resource, some binding of the principal\'s policy names that resource, has a role listing the action, and has no condition or a condition that allows. `bindings()` and `requiredResources()` are each called once per decision.',
         parameters: [{ name: 'request', description: 'the caller or recipient, the action, the resources it touches, and a call\'s arguments.' }],
-        returns: '`allow`; or `deny` with `no-allow` when the principal kind has no policy, the first refusing condition\'s reason on the first resource no binding allows, else `explain()`\'s reason, else `no-allow`; `policy-failed` when `bindings()`, a condition, or `explain()` throws, logged once per policy until the next `invalidate()`. The Gateway throws `remote-access/denied` for a denied call and drops a denied event.',
+        returns: '`allow`; or `deny` with `no-allow` when the principal kind has no policy, the first refusing condition\'s reason on the first request or required resource no binding allows, else `explain()`\'s reason, else `no-allow`; `policy-failed` when `bindings()`, a condition, or `explain()` throws, logged once per policy until the next `invalidate()`. The Gateway throws `remote-access/denied` for a denied call and drops a denied event.',
       },
       {
         signature: 'allows(resource: RemoteAccessResource): boolean',
@@ -4153,8 +4153,8 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   },
   {
     key: 'remoteConnection',
-    summary: 'Owner-authorized browser login through QR codes, private links, or pairing requests.',
-    description: 'Owner-authorized browser login through QR codes, private links, or pairing requests.',
+    summary: 'Remote browser authentication with owner-authorized QR and pairing login.',
+    description: 'Remote browser authentication with owner-authorized QR and pairing login.',
     methods: [
       {
         signature: 'registerLoginProvider(provider: BrowserLoginProvider): () => void',
@@ -4164,10 +4164,17 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['when the provider id, path, label, or query policy is invalid or already registered.'],
       },
       {
+        signature: 'registerPrincipalProvider(kind: string, createPeer: (subject: string) => PeerScope): () => void',
+        description: 'Register the Host-owned Peer constructor for one signed browser identity kind.',
+        parameters: [{ name: 'kind', description: 'principal kind written into browser cookies by a verified login provider.' }, { name: 'createPeer', description: 'creates a Peer whose principal contains the verified subject.' }],
+        returns: 'a disposer that removes only this constructor registration.',
+        throws: ['when the kind is empty, too long, reserved for owner login, or already registered.'],
+      },
+      {
         signature: 'completeExternalBrowserLogin(completion: BrowserLoginCompletion): boolean',
-        description: 'Issue the owner browser cookie after a provider validates its one-use login response.',
+        description: 'Issue a browser cookie after a provider validates its one-use login response and identity.',
         parameters: [{ name: 'completion', description: 'callback request and response after external state and identity validation.' }],
-        returns: 'true when the request Host can receive the signed browser cookie.',
+        returns: 'true when the registered principal kind and request Host can receive the signed browser cookie.',
       },
       {
         signature: '@Remote status(id: RemoteLoginId | null): RemoteConnectionStatus',
@@ -4177,7 +4184,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote create(): RemoteLoginTicket',
-        description: 'Authorize a new browser by generating a one-use login invitation; replaces any older invitation.',
+        description: 'Authorize a new browser by generating a one-use login invitation; replaces any older invitation. Owner invitations sign in as the Host owner; tenant user invitations preserve that signed account identity.',
         parameters: [],
         returns: 'the invitation credential and its fixed expiry.',
       },
@@ -4299,9 +4306,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'The stored task. Cancellation does not roll back an in-flight write.',
       },
       {
-        signature: 'async list(request: ScheduleListRequest = {}): Promise<ScheduleListResult>',
+        signature: 'async list(request: ScheduleListRequest = {}, actorSessionId?: SessionId): Promise<ScheduleListResult>',
         description: 'Read one page of Host tasks without activating target Sessions.',
-        parameters: [{ name: 'request', description: 'Optional activity filter, page size, and offset.' }],
+        parameters: [{ name: 'request', description: 'Optional activity filter, page size, and offset.' }, { name: 'actorSessionId', description: 'Session of the acting Agent, or undefined for a human Remote caller.' }],
         returns: 'The requested page and total matching task count.',
       },
       {
@@ -4317,9 +4324,15 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'All tasks, active first, with target and execution metadata.',
       },
       {
-        signature: '@Remote(\'view\') async view(request: ScheduleViewRequest): Promise<ScheduleViewResult>',
-        description: 'Read one task without activating its target Sessions.',
+        signature: '@Remote(\'view\') async remoteView(request: ScheduleViewRequest): Promise<ScheduleViewResult>',
+        description: 'Remote form of the shared ScheduleService.view.',
         parameters: [{ name: 'request', description: 'Task identity.' }],
+        returns: 'The task, or a non-mutating miss.',
+      },
+      {
+        signature: 'async view(request: ScheduleViewRequest, actorSessionId?: SessionId): Promise<ScheduleViewResult>',
+        description: 'Read one task without activating its target Sessions.',
+        parameters: [{ name: 'request', description: 'Task identity.' }, { name: 'actorSessionId', description: 'Session of the acting Agent, or undefined for a human Remote caller.' }],
         returns: 'The task, or a non-mutating miss.',
       },
       {
@@ -4397,30 +4410,30 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote(\'search\') async search(request: SessionSearchRequest, signal: AbortSignal): Promise<SessionSearchValue>',
-        description: 'Search visible Session content without resuming an Agent. A non-owner receives only the hits whose Session `allows()` admits; `hasMore` describes the bounded result before that filtering.',
+        description: 'Search visible Session content without resuming an Agent. A non-owner receives only hits admitted for its Session resource; `hasMore` counts only admitted results.',
         parameters: [{ name: 'request', description: 'literal message-content query.' }, { name: 'signal', description: 'cancellation for list and search reads.' }],
         returns: 'authorized bounded Session search results.',
       },
       {
-        signature: '@Remote(\'create\') create(request: SessionCreateRequest): Promise<SessionCreateValue>',
+        signature: '@Remote({ name: \'create\', resources: { session: request => request.sessionId, workspace: request => request.workspaceId, }, }) async create(request: SessionCreateRequest): Promise<SessionCreateValue>',
         description: 'Create one ordinary Session for a new conversation, reusing the named blank Session while it is reusable.',
         parameters: [{ name: 'request', description: 'optional blank Session to reuse, location, and Agent preset.' }],
         returns: 'the created or reused Session identity and its preset when configured.',
       },
       {
-        signature: '@Remote(\'selectModel\') selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>',
+        signature: '@Remote({ name: \'selectModel\', resources: { session: request => request.sessionId } }) selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>',
         description: 'Select one Session-local model after explicitly resuming the Session; persist a non-tenant default in the background.',
         parameters: [{ name: 'request', description: 'Session identity and requested model selection.' }],
         returns: 'the normalized selection installed for the Session, without waiting for optional default persistence.',
       },
       {
-        signature: '@Remote(\'rename\') rename(request: SessionRenameRequest): Promise<SessionRenameValue>',
+        signature: '@Remote({ name: \'rename\', resources: { session: request => request.sessionId } }) rename(request: SessionRenameRequest): Promise<SessionRenameValue>',
         description: 'Rename one Session after explicitly resuming it.',
         parameters: [{ name: 'request', description: 'Session identity and proposed title.' }],
         returns: 'the accepted title and durable event sequence.',
       },
       {
-        signature: '@Remote(\'fork\') fork(request: SessionForkRequest): Promise<SessionForkValue>',
+        signature: '@Remote({ name: \'fork\', resources: { session: request => request.sessionId } }) fork(request: SessionForkRequest): Promise<SessionForkValue>',
         description: 'Fork one cold-readable exact event prefix into a new Session. An omitted boundary selects the latest completed-turn prefix; an open cut receives synthetic fork closers.',
         parameters: [{ name: 'request', description: 'source Session, optional exact inclusive event boundary, and migration preflight choice.' }],
         returns: 'the new Session identity.',
@@ -4433,80 +4446,80 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{RemoteError} `session/not-found`, whatever `plan` throws, `session/fork-unavailable` when no stored event satisfies the cut, the `agent-preset/*` refusal of the source\'s Agent preset, `gateway/internal`, or `session/workspace-attach-failed` once the child is published.'],
       },
       {
-        signature: '@Remote(\'prompt\') async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue>',
+        signature: '@Remote({ name: \'prompt\', resources: { session: request => request.sessionId } }) async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue>',
         description: 'Admit one prompt after explicitly resuming its Session.',
         parameters: [{ name: 'request', description: 'Session identity, prompt content, source metadata, and delivery mode.' }, { name: 'signal', description: 'caller cancellation before prompt admission begins.' }],
         returns: 'acknowledgement that the Agent accepted the prompt.',
       },
       {
-        signature: '@Remote(\'attachment\') attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>',
-        description: 'Read one image from the attachment store after gateway authorization.',
-        parameters: [{ name: 'request', description: 'image reference and gateway permission scope; Session existence is not checked.' }],
+        signature: '@Remote({ name: \'attachment\', resources: { session: request => request.sessionId } }) attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>',
+        description: 'Read one image after gateway authorization and a durable reference check in the named Session.',
+        parameters: [{ name: 'request', description: 'Session identity and image reference that must occur in its message history.' }],
         returns: 'the durable attachment reference and base64-encoded bytes.',
       },
       {
-        signature: '@Remote(\'updateQueue\') updateQueue(request: SessionUpdateQueueRequest): Promise<SessionUpdateQueueValue>',
+        signature: '@Remote({ name: \'updateQueue\', resources: { session: request => request.sessionId } }) updateQueue(request: SessionUpdateQueueRequest): Promise<SessionUpdateQueueValue>',
         description: 'Mutate one still-pending queue occurrence, resuming a cold Agent first.',
         parameters: [{ name: 'request', description: 'Session, queue item, and requested mutation.' }],
         returns: 'acknowledgement that the queue mutation was applied.',
       },
       {
-        signature: '@Remote(\'cancel\') cancel(request: SessionCancelRequest): SessionCancelValue',
+        signature: '@Remote({ name: \'cancel\', resources: { session: request => request.sessionId } }) cancel(request: SessionCancelRequest): SessionCancelValue',
         description: 'Cancel one active Agent turn without dropping its pending inbox.',
         parameters: [{ name: 'request', description: 'Session whose active Agent turn is cancelled.' }],
         returns: 'acknowledgement that cancellation was requested.',
       },
       {
-        signature: '@Remote events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage>',
+        signature: '@Remote({ resources: { session: request => sessionAddressResource(request) } }) events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage>',
         description: 'Read one cold-safe, message-aligned Session history page.',
         parameters: [{ name: 'request', description: 'durable address, optional fixed cut, backward cursor, and page budget.' }, { name: 'signal', description: 'cancellation for persistence reads.' }],
         returns: 'one chronological page with its inclusive cursor.',
       },
       {
-        signature: '@Remote({ mode: \'stream\' }) observeEvent(request: SessionObserveEventRequest, signal: AbortSignal): AsyncIterable<SessionEventFrame>',
+        signature: '@Remote({ mode: \'stream\', resources: { session: request => sessionAddressResource(request) } }) observeEvent(request: SessionObserveEventRequest, signal: AbortSignal): AsyncIterable<SessionEventFrame>',
         description: 'Subscribe to Session events without reading a snapshot.',
         parameters: [{ name: 'request', description: 'Session address.' }, { name: 'signal', description: 'subscription cancellation.' }],
         returns: 'readiness and subsequent events, without a snapshot.',
       },
       {
-        signature: '@Remote({ mode: \'stream\' }) observeProjections(request: SessionProjectionsRequest, signal: AbortSignal): AsyncIterable<SessionProjectionFrame>',
+        signature: '@Remote({ mode: \'stream\', resources: { session: request => request.sessionId } }) observeProjections(request: SessionProjectionsRequest, signal: AbortSignal): AsyncIterable<SessionProjectionFrame>',
         description: 'Subscribe to Session projection changes.',
         parameters: [{ name: 'request', description: 'target Session.' }, { name: 'signal', description: 'subscription cancellation.' }],
         returns: 'readiness followed by one projection change frame per driven event.',
       },
       {
-        signature: '@Remote state(request: SessionStateRequest, signal: AbortSignal): Promise<SessionState>',
+        signature: '@Remote({ resources: { session: request => request.sessionId } }) state(request: SessionStateRequest, signal: AbortSignal): Promise<SessionState>',
         description: 'Read passive Session state.',
         parameters: [{ name: 'request', description: 'target Session.' }, { name: 'signal', description: 'read cancellation.' }],
         returns: 'current passive state.',
       },
       {
-        signature: '@Remote({ mode: \'stream\' }) observeState(request: SessionStateRequest, signal: AbortSignal): AsyncIterable<SessionState>',
+        signature: '@Remote({ mode: \'stream\', resources: { session: request => request.sessionId } }) observeState(request: SessionStateRequest, signal: AbortSignal): AsyncIterable<SessionState>',
         description: 'Subscribe to complete Session state replacements.',
         parameters: [{ name: 'request', description: 'target Session.' }, { name: 'signal', description: 'subscription cancellation.' }],
         returns: 'complete passive state replacements.',
       },
       {
-        signature: '@Remote wait(request: SessionWaitRequest, signal: AbortSignal): Promise<SessionWaitValue>',
+        signature: '@Remote({ resources: { session: request => request.sessionId } }) wait(request: SessionWaitRequest, signal: AbortSignal): Promise<SessionWaitValue>',
         description: 'Wait for Session quiescence or pending input with bounded assistant output.',
         parameters: [{ name: 'request', description: 'Session, wait bounds and output window.' }, { name: 'signal', description: 'caller cancellation.' }],
         returns: 'stopping state and bounded assistant output.',
       },
       {
-        signature: '@Remote({ mode: \'stream\' }) follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame>',
+        signature: '@Remote({ mode: \'stream\', resources: { session: request => sessionAddressResource(request) } }) follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame>',
         description: 'Follow one Session log from its opening or resume cursor.',
         parameters: [{ name: 'request', description: 'durable address and last committed sequence already held by the caller.' }, { name: 'signal', description: 'cancellation owned by the Remote stream carrier.' }],
         returns: 'a complete opening snapshot followed by gap-free durable event frames and optional cursorless assistant-stream frames.',
       },
       {
-        signature: '@Remote(\'projections\') projections(request: SessionProjectionsRequest, signal: AbortSignal): Promise<SessionProjectionsValue>',
+        signature: '@Remote({ name: \'projections\', resources: { session: request => request.sessionId } }) projections(request: SessionProjectionsRequest, signal: AbortSignal): Promise<SessionProjectionsValue>',
         description: 'Read exact projections, returning cached hints only when migration is required.',
         parameters: [{ name: 'request', description: 'Session whose current values are required.' }, { name: 'signal', description: 'cancellation for the Session read.' }],
         returns: 'a sequenced baseline, cached hints when migration is deferred, or null when absent.',
       },
       {
         signature: '@Remote({ mode: \'stream\' }) async *control(signal: AbortSignal): AsyncIterable<SessionControlFrame>',
-        description: 'Stream a complete live-control baseline followed by replacement frames.',
+        description: 'Stream global live-control state, filtering every baseline and update by Session access. The call itself has no Session id and is authorized against the global resource.',
         parameters: [{ name: 'signal', description: 'cancellation owned by the Remote stream carrier.' }],
         returns: 'one complete baseline followed by live replacement frames.',
       },
@@ -5026,6 +5039,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'Forms keyed by unique profile entry ids.',
       },
       {
+        signature: 'accountScopeKey(): string | undefined',
+        description: 'Resolve the account-scope storage key for the current Remote invocation.',
+        parameters: [],
+        returns: 'canonical scope key, or undefined outside an account-scoped invocation.',
+      },
+      {
+        signature: 'accountScopeSection(ns: string, scopeKey: string): Record<string, unknown> | undefined',
+        description: 'Resolve one namespace\'s effective volatile form value for a stored account scope.',
+        parameters: [{ name: 'ns', description: 'plugin profile entry id.' }, { name: 'scopeKey', description: 'canonical account scope key.' }],
+        returns: 'projected form values for that scope, or undefined when the entry is unavailable.',
+      },
+      {
         signature: 'async update(ns: string, patch: object, expectedRevision?: number): Promise<void>',
         description: 'Merge editable fields into an entry\'s config.',
         parameters: [{ name: 'ns', description: 'Profile entry id.' }, { name: 'patch', description: 'Fields to merge.' }, { name: 'expectedRevision', description: 'Revision returned by describe.' }],
@@ -5148,13 +5173,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Register the `sideConversations` projection and `sidechat:policy` prompt section, and record each side conversation on its source upon its first post-fork turn, user message, logged command, compaction, or admitted user prompt so unused side tabs stay out of the source\'s Session panel until used. A resident source receives the record at once; a cold source is resumed through the Session Controller first, as the next prompt to it would. A source that already lists the side conversation is left alone, and a source that cannot be resumed is logged while the side conversation stays unlisted. Unload stops new `fork`, `archiveUnused`, and `session/event` admissions, drains in-flight forks and pending source records, and releases the projection last.',
     methods: [
       {
-        signature: '@Remote(\'fork\') fork(request: SidechatForkRequest): Promise<SidechatForkValue>',
+        signature: '@Remote({ name: \'fork\', resources: { session: request => request.sessionId } }) fork(request: SidechatForkRequest): Promise<SidechatForkValue>',
         description: 'Fork a side conversation from the source\'s latest stored event, a running turn included, which requires a started turn. Concurrent forks of the same source run in arrival order so numbered initial titles never collide. The child records the source as its `parentSession` with `origin: \'side\'`, joins the source\'s Workspace, and never runs the input its source had queued: the inherited queue is canceled before the child\'s setup. A subagent or a side conversation cannot be the source.',
         parameters: [{ name: 'request', description: 'source Session and optional localized title prefix.' }],
         returns: 'the new Session identity.',
       },
       {
-        signature: '@Remote(\'archiveUnused\') archiveUnused(request: SidechatArchiveUnusedRequest): Promise<SidechatArchiveUnusedValue>',
+        signature: '@Remote({ name: \'archiveUnused\', resources: { session: request => request.sessionId } }) archiveUnused(request: SidechatArchiveUnusedRequest): Promise<SidechatArchiveUnusedValue>',
         description: 'Silently archive a side conversation when its post-fork Host log contains no usage event.',
         parameters: [{ name: 'request', description: 'side conversation Session identity.' }],
         returns: 'whether the side conversation was archived.',
@@ -5227,7 +5252,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'providerId', description: 'selected recognizer.' }, { name: 'options', description: 'task-local source selection validated by the provider.' }],
       },
       {
-        signature: '@Remote cancelPreparation(providerId: SpeechProviderId): Promise<void>',
+        signature: '@Remote async cancelPreparation(providerId: SpeechProviderId): Promise<void>',
         description: 'Explicitly cancel resource preparation.',
         parameters: [{ name: 'providerId', description: 'selected recognizer.' }],
         returns: 'after the preparation task settles.',
@@ -5258,38 +5283,38 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'available provider facts in registration order.',
       },
       {
-        signature: 'async *follow(caller: AbortSignal): AsyncIterable<SpeechSnapshot>',
+        signature: 'async *follow(caller: AbortSignal, scopeKey?: string): AsyncIterable<SpeechSnapshot>',
         description: 'Observe complete readiness snapshots; a slow reader coalesces intermediate progress.',
-        parameters: [{ name: 'caller', description: 'observer lifetime, independent of any preparation task.' }],
+        parameters: [{ name: 'caller', description: 'observer lifetime, independent of any preparation task.' }, { name: 'scopeKey', description: 'verified tenant-and-user key used to read that account\'s saved selection.' }],
         returns: 'an initial snapshot followed by the latest provider states.',
       },
       {
-        signature: 'snapshot(): SpeechSnapshot',
+        signature: 'snapshot(scopeKey?: string): SpeechSnapshot',
         description: 'Read provider readiness and current user preferences together.',
-        parameters: [],
+        parameters: [{ name: 'scopeKey', description: 'verified tenant-and-user key used to read that account\'s saved selection.' }],
         returns: 'one detached complete observation.',
       },
       {
-        signature: 'async configure(patch: SpeechSelectionPatch): Promise<void>',
+        signature: 'async configure(patch: SpeechSelectionPatch, scopeKey?: string): Promise<void>',
         description: 'Persist changed selection fields into this plugin\'s profile entry. The language must be listed by at least one registered provider; a provider that does not list it receives `auto` when it transcribes.',
-        parameters: [{ name: 'patch', description: 'explicit provider, `auto`, or language changes.' }],
+        parameters: [{ name: 'patch', description: 'explicit provider, `auto`, or language changes.' }, { name: 'scopeKey', description: 'verified tenant-and-user key used to validate the current selection.' }],
         returns: 'after the profile write and the live update it applies.',
       },
       {
-        signature: 'prepare(id: SpeechProviderId, options?: SpeechPreparationOptions): void',
+        signature: 'prepare(id: SpeechProviderId, options?: SpeechPreparationOptions, scopeKey?: string): void',
         description: 'Start or join provider-owned preparation.',
-        parameters: [{ name: 'id', description: 'exact registered provider identity.' }, { name: 'options', description: 'task-local source selection validated by the provider.' }],
+        parameters: [{ name: 'id', description: 'exact registered provider identity.' }, { name: 'options', description: 'task-local source selection validated by the provider.' }, { name: 'scopeKey', description: 'verified account and tenant scope allowed to cancel this preparation.' }],
       },
       {
-        signature: 'async cancelPreparation(id: SpeechProviderId): Promise<void>',
+        signature: 'async cancelPreparation(id: SpeechProviderId, scopeKey?: string): Promise<boolean>',
         description: 'Explicitly cancel provider preparation without tying it to a browser connection.',
-        parameters: [{ name: 'id', description: 'exact registered provider identity.' }],
-        returns: 'after the preparation task settles.',
+        parameters: [{ name: 'id', description: 'exact registered provider identity.' }, { name: 'scopeKey', description: 'verified account and tenant scope that must own the task; omission is the Host owner.' }],
+        returns: 'whether this scope may cancel the preparation, after it settles when admitted.',
       },
       {
-        signature: 'resolve(request: SpeechRequest): SpeechSpec',
+        signature: 'resolve(request: SpeechRequest, scopeKey?: string): SpeechSpec',
         description: 'Apply the saved selection and capture the provider. Missing providers and requested hints no registered provider lists fail explicitly; a saved hint no registered provider lists becomes `auto`. The captured provider receives the hint when it lists it and `auto` otherwise.',
-        parameters: [{ name: 'request', description: 'complete recording and optional selection.' }],
+        parameters: [{ name: 'request', description: 'complete recording and optional selection.' }, { name: 'scopeKey', description: 'verified tenant-and-user key used when the request omits provider or language.' }],
         returns: 'provider-pinned input for transcribe().',
       },
       {
@@ -6108,9 +6133,53 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   },
   {
     key: 'uouoAccount',
-    summary: 'Keeps the Platform bearer in Host memory and the Host credential store, synchronizes Matrix profile photos, and binds task Sessions to the active tenant.',
-    description: 'Keeps the Platform bearer in Host memory and the Host credential store, synchronizes Matrix profile photos, and binds task Sessions to the active tenant. An unbound live Session is claimed for the active tenant when first used after sign-in.',
+    summary: 'Keeps the Platform bearer in Host memory and the Host credential store, synchronizes Matrix profile photos, and binds task Sessions to a tenant.',
+    description: 'Keeps the Platform bearer in Host memory and the Host credential store, synchronizes Matrix profile photos, and binds task Sessions to a tenant. An unstarted top-level Session follows the active tenant until its first conversation content.',
     methods: [
+      {
+        signature: 'activeTenantForUser(userId: string): { readonly tenantId: UouoTenantId; readonly origin: string } | undefined',
+        description: 'Resolve the active tenant for one authenticated account without using caller-supplied tenant data.',
+        parameters: [{ name: 'userId', description: 'verified Uouo Work account identifier from the Remote principal.' }],
+        returns: 'the current tenant and this account\'s issuing origin, or undefined when signed out or tenantless.',
+      },
+      {
+        signature: 'ownerLegacyWorkspaceIds(tenantId: string): readonly string[]',
+        description: 'Resolve the legacy tenant of ownerless Host Workspaces for one active tenant.',
+        parameters: [{ name: 'tenantId', description: 'active Uouo tenant id.' }],
+        returns: 'Workspace ids whose earliest bound Session belongs to the tenant.',
+      },
+      {
+        signature: 'sessionOwnerScope(sessionId: SessionId): { readonly userId: string; readonly tenantId: string; readonly origin: string } | undefined',
+        description: 'Resolve the stored owning Uouo account and tenant of one bound Session.',
+        parameters: [{ name: 'sessionId', description: 'Session identity.' }],
+        returns: 'stored owner tuple, or undefined when the Session has no tenant binding.',
+      },
+      {
+        signature: 'activeOwnerScope(): { readonly userId: UouoUserId; readonly tenantId: UouoTenantId | null; readonly origin: string } | undefined',
+        description: 'Resolve the signed-in Host owner account\'s Uouo identity and active tenant.',
+        parameters: [],
+        returns: 'the signed-in user, active tenant or null when tenantless, and issuing origin; undefined before any Uouo sign-in.',
+      },
+      {
+        signature: 'activeSettingsScope(): { readonly userId: string; readonly tenantId: string | null; readonly origin: string } | undefined',
+        description: 'Resolve the account and tenant of the most recent account-scope transition for scoped preferences.',
+        parameters: [],
+        returns: 'the last active user, tenant or null, and issuing origin; undefined before any sign-in selects a tenant.',
+      },
+      {
+        signature: 'async withSessionAccount<T>(sessionId: SessionId, run: () => Promise<T>): Promise<T>',
+        description: 'Run a Session operation under the owner recorded by its durable tenant binding.',
+        parameters: [{ name: 'sessionId', description: 'Session whose stored owner and tenant select the account.' }, { name: 'run', description: 'operation that reads the selected account state.' }],
+        returns: 'the operation result after it settles under that account.',
+        throws: ['when the Session binding, account grant, or deployment origin does not match.'],
+      },
+      {
+        signature: 'async bindSessionForCurrentAccount(sessionId: SessionId): Promise<void>',
+        description: 'Bind a new top-level Session to the principal on the current Host call.',
+        parameters: [{ name: 'sessionId', description: 'live Session just created by the calling Host handler.' }],
+        returns: 'resolution after the binding is durable. An owner Session remains unbound when no Uouo account or tenant is selected.',
+        throws: ['when a Uouo user has no active account or tenant, the Session is not new and top-level, or an existing binding belongs to another account.'],
+      },
       {
         signature: '@Remote getSnapshot(): UouoAccountSnapshot',
         description: 'Read account state without exposing a bearer or PKCE verifier.',
@@ -6146,6 +6215,42 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['when the current account does not match userId, the patch is empty, or the Harness preferences API is unavailable.'],
       },
       {
+        signature: '@Remote async listHostConnections(userId: UouoUserId, tenantId: UouoTenantId): Promise<UouoHostDirectory>',
+        description: 'Read the linked DSH Hosts for one active tenant membership.',
+        parameters: [{ name: 'userId', description: 'expected signed-in Uouo Work account identifier.' }, { name: 'tenantId', description: 'active tenant whose linked Hosts are listed.' }],
+        returns: 'linked endpoints and the account\'s selected Host for that tenant.',
+      },
+      {
+        signature: '@Remote async renameHostConnection(userId: UouoUserId, tenantId: UouoTenantId, hostId: UouoHostConnectionId, name: string): Promise<UouoHostConnection>',
+        description: 'Rename an existing Host connection without changing its endpoint or execution location.',
+        parameters: [{ name: 'userId', description: 'expected signed-in Uouo Work account identifier.' }, { name: 'tenantId', description: 'active tenant that owns the link.' }, { name: 'hostId', description: 'existing account-and-tenant Host connection.' }, { name: 'name', description: 'new display name.' }],
+        returns: 'saved Host connection without credentials.',
+      },
+      {
+        signature: '@Remote async createHostLinkChallenge(userId: UouoUserId, tenantId: UouoTenantId, input: { readonly name: string; readonly endpoint: string; readonly kind: \'cloud\' | \'desktop\' }): Promise<UouoHostLinkChallenge>',
+        description: 'Create a one-time request that a candidate Host can consume after password reauthentication.',
+        parameters: [{ name: 'userId', description: 'expected signed-in Uouo Work account identifier.' }, { name: 'tenantId', description: 'active tenant that owns the pending link.' }, { name: 'input', description: 'requested Host name, origin and execution location.' }],
+        returns: 'a short-lived opaque token to pass to the candidate Host in a URL fragment.',
+      },
+      {
+        signature: '@Remote async completeHostLinkChallenge(userId: UouoUserId, tenantId: UouoTenantId, token: string): Promise<UouoHostConnection>',
+        description: 'Complete a pending Host link using the fresh Harness session created by password reauthentication.',
+        parameters: [{ name: 'userId', description: 'expected signed-in Uouo Work account identifier.' }, { name: 'tenantId', description: 'tenant to verify and associate with the candidate Host.' }, { name: 'token', description: 'opaque, short-lived token issued by createHostLinkChallenge.' }],
+        returns: 'the Host connection that the account may now select.',
+      },
+      {
+        signature: '@Remote async selectHostConnection(userId: UouoUserId, tenantId: UouoTenantId, hostId: UouoHostConnectionId): Promise<UouoHostConnectionId>',
+        description: 'Select one linked Host as the account\'s active Host for the tenant.',
+        parameters: [{ name: 'userId', description: 'expected signed-in Uouo Work account identifier.' }, { name: 'tenantId', description: 'tenant that owns the selected link.' }, { name: 'hostId', description: 'Host connection returned by listHostConnections.' }],
+        returns: 'the selected account-level Host ID.',
+      },
+      {
+        signature: '@Remote async unlinkHostConnection(userId: UouoUserId, tenantId: UouoTenantId, hostId: UouoHostConnectionId): Promise<void>',
+        description: 'Unlink a Host from one tenant without deleting its data.',
+        parameters: [{ name: 'userId', description: 'expected signed-in Uouo Work account identifier.' }, { name: 'tenantId', description: 'tenant that owns the link.' }, { name: 'hostId', description: 'Host connection returned by listHostConnections.' }],
+        returns: 'void after the registry confirms removal.',
+      },
+      {
         signature: '@Remote getServiceOrigin(): string',
         description: 'Return the validated Uouo origin for Office mode navigation.',
         parameters: [],
@@ -6162,6 +6267,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Create a PKCE authorize URL for the application-owned Uouo browser view.',
         parameters: [{ name: 'tenantId', description: 'optional tenant to request during initial authorization.' }],
         returns: 'authorize URL, remembered email hint when available, and exact Desktop or Web callback URI; verifier stays in Host memory.',
+      },
+      {
+        signature: '@Remote async startHostLinkReauthentication(tenantId: UouoTenantId): Promise<UouoLoginRequest>',
+        description: 'Start an explicit Uouo Work password reauthentication for a Host link.',
+        parameters: [{ name: 'tenantId', description: 'tenant that the new authorization must select.' }],
+        returns: 'PKCE authorize URL, attempt ID, and exact callback URI.',
+        throws: ['when the account is signed out, the tenant is unavailable, or another login is pending.'],
       },
       {
         signature: '@Remote cancelLogin(attemptId: UouoLoginAttemptId): void',
@@ -6181,7 +6293,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'safe catalog metadata; non-executable capabilities remain visible with their policy fields.',
       },
       {
-        signature: 'async listCapabilitiesForSession(sessionId: SessionId): Promise<UouoCapabilityCatalog>',
+        signature: '@sessionAccount async listCapabilitiesForSession(sessionId: SessionId): Promise<UouoCapabilityCatalog>',
         description: 'Read the immutable tenant catalog assigned to one Session.',
         parameters: [{ name: 'sessionId', description: 'live Session whose tenant was captured at creation.' }],
         returns: 'capabilities and skills for that Session\'s tenant.',
@@ -6200,10 +6312,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'signed-out state and whether server revocation was confirmed.',
       },
       {
-        signature: 'async getTenantForSession(sessionId: SessionId): Promise<UouoTenantId>',
-        description: 'Resolve a durable tenant binding for one live Session. Missing historical bindings and origin changes migrate to the current account origin and active tenant.',
+        signature: '@sessionAccount async getTenantForSession(sessionId: SessionId): Promise<UouoTenantId>',
+        description: 'Resolve a durable tenant binding for one live Session. An unstarted top-level Session follows the active tenant; a Session with conversation content keeps its tenant unless its binding is unavailable or belongs to an older account or origin.',
         parameters: [{ name: 'sessionId', description: 'Session identity stamped on an LLM request.' }],
-        returns: 'tenant captured at creation, migrated from a stale binding, or bound on first use.',
+        returns: 'the Session tenant after applying active-tenant and stale-binding rules.',
         throws: ['when the Session belongs to another user or the account is signed out.'],
       },
       {
@@ -6213,71 +6325,71 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'server models belonging to the currently selected tenant.',
       },
       {
-        signature: 'async listModelsForSession(sessionId: SessionId, signal?: AbortSignal): Promise<UouoModelCatalog>',
-        description: 'Read the model catalog for the immutable tenant assigned to one Session.',
-        parameters: [{ name: 'sessionId', description: 'live Session whose tenant was captured at creation.' }, { name: 'signal', description: 'optional cancellation for this catalog request.' }],
+        signature: '@sessionAccount async listModelsForSession(sessionId: SessionId, signal?: AbortSignal): Promise<UouoModelCatalog>',
+        description: 'Read the model catalog for the tenant currently resolved for one Session.',
+        parameters: [{ name: 'sessionId', description: 'live Session whose resolved tenant supplies the catalog.' }, { name: 'signal', description: 'optional cancellation for this catalog request.' }],
         returns: 'server models belonging to that Session\'s tenant.',
         throws: ['when the Session has no active-user tenant binding.'],
       },
       {
-        signature: 'async listModelsForSelection(sessionId: SessionId, signal?: AbortSignal): Promise<UouoModelCatalog>',
-        description: 'Read the latest models for a model picker, using the Session\'s active tenant binding or the current active tenant\'s catalog. Bindings from an earlier deployment origin or account identity remain usable while their tenant is active; unbound or inactive historical bindings read the active tenant catalog.',
+        signature: '@sessionAccount async listModelsForSelection(sessionId: SessionId, signal?: AbortSignal): Promise<UouoModelCatalog>',
+        description: 'Read the latest models for a model picker, using the Session\'s active tenant binding or the current active tenant\'s catalog. An unstarted top-level live Session follows the active tenant after a tenant switch. Bindings from an earlier deployment origin or account identity remain usable while their tenant is active; unbound or inactive historical bindings read the active tenant catalog.',
         parameters: [{ name: 'sessionId', description: 'Session whose model picker is open; it does not need to be live.' }, { name: 'signal', description: 'optional cancellation for this catalog request.' }],
         returns: 'models for the Session tenant, or the active tenant for an unbound or unusable historical binding.',
         throws: ['when the account, tenant, or model catalog is unavailable.'],
       },
       {
-        signature: 'async bindSessionForModelSelection(sessionId: SessionId, modelId: string): Promise<boolean>',
-        description: 'Verify a selected model against the Session tenant and bind an unbound live Session to the active tenant. Existing same-user bindings remain fixed; the model must still be present in the Session tenant catalog.',
+        signature: '@sessionAccount async bindSessionForModelSelection(sessionId: SessionId, modelId: string): Promise<boolean>',
+        description: 'Verify a selected model against the Session tenant and bind an unbound live Session to the active tenant. Top-level Sessions without conversation content follow the active tenant; Sessions with conversation content keep their existing tenant.',
         parameters: [{ name: 'sessionId', description: 'live Session whose user selected a Uouo Work model.' }, { name: 'modelId', description: 'selected catalog model id or the tenant-default alias.' }],
         returns: 'whether the Session received a new durable tenant binding.',
         throws: ['when the selected model is unavailable, the Session belongs to another user, or the binding cannot be stored.'],
       },
       {
-        signature: 'async completeForSession( sessionId: SessionId, modelId: string, request: UouoCompletionRequest, attribution: Readonly<Record<string, string>>, signal?: AbortSignal, ): Promise<UouoCompletion>',
+        signature: '@sessionAccount async completeForSession( sessionId: SessionId, modelId: string, request: UouoCompletionRequest, attribution: Readonly<Record<string, string>>, signal?: AbortSignal, ): Promise<UouoCompletion>',
         description: 'Send one model request through the tenant captured by its Session.',
         parameters: [{ name: 'sessionId', description: 'originating Session; it is never rebound after a tenant switch.' }, { name: 'modelId', description: 'tenant model id selected by the LLM adapter.' }, { name: 'request', description: 'provider-neutral messages, tools, and generation options.' }, { name: 'attribution', description: 'provider identity headers; authorization is always owned by this service.' }, { name: 'signal', description: 'LLM request cancellation.' }],
         returns: 'complete response and tool calls from the tenant model endpoint.',
       },
       {
-        signature: 'async invokeCapabilityForSession( sessionId: SessionId, capabilityId: string, input: Readonly<Record<string, unknown>>, signal?: AbortSignal, ): Promise<UouoCapabilityResult>',
+        signature: '@sessionAccount async invokeCapabilityForSession( sessionId: SessionId, capabilityId: string, input: Readonly<Record<string, unknown>>, signal?: AbortSignal, ): Promise<UouoCapabilityResult>',
         description: 'Invoke one approved read-only capability using the Session\'s immutable tenant binding.',
         parameters: [{ name: 'sessionId', description: 'originating Session; it is never rebound after tenant switching.' }, { name: 'capabilityId', description: 'capability id from the tenant catalog.' }, { name: 'input', description: 'JSON object validated by the registered capability schema on the server.' }, { name: 'signal', description: 'caller cancellation.' }],
         returns: 'a typed result for one of the first-party read-only catalog capabilities.',
         throws: ['when the Session is unbound, the capability requires approval, or the API fails.'],
       },
       {
-        signature: 'async handoffTaskForSession( sessionId: SessionId, input: { requestId: string; domain: UouoTaskDomain; title?: string; goal: string }, signal?: AbortSignal, ): Promise<UouoAgentTaskSummary>',
+        signature: '@sessionAccount async handoffTaskForSession( sessionId: SessionId, input: { requestId: string; domain: UouoTaskDomain; title?: string; goal: string }, signal?: AbortSignal, ): Promise<UouoAgentTaskSummary>',
         description: 'Create an idempotent draft Uouo Work task for one Harness Session tenant.',
         parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant owns the task.' }, { name: 'input', description: 'stable request ID, business domain, goal, and optional title.' }, { name: 'signal', description: 'optional cancellation for the Platform request.' }],
         returns: 'the server-owned Task summary.',
       },
       {
-        signature: 'async getTaskForSession(sessionId: SessionId, taskId: string, signal?: AbortSignal): Promise<UouoAgentTaskSummary>',
+        signature: '@sessionAccount async getTaskForSession(sessionId: SessionId, taskId: string, signal?: AbortSignal): Promise<UouoAgentTaskSummary>',
         description: 'Read only a Task owned by the actor and tenant bound to one Harness Session.',
         parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the task.' }, { name: 'taskId', description: 'Uouo Work Task identifier.' }, { name: 'signal', description: 'optional cancellation for the Platform request.' }],
         returns: 'the server-owned Task summary.',
       },
       {
-        signature: 'async getSupplyChainFactsForSession( sessionId: SessionId, taskId: string, recordId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainFacts>',
+        signature: '@sessionAccount async getSupplyChainFactsForSession( sessionId: SessionId, taskId: string, recordId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainFacts>',
         description: 'Read source-classified facts or a recorded plan for a record owned by this Session\'s Task.',
         parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'Uouo Work Task identifier.' }, { name: 'recordId', description: 'supply-chain record already associated with that Task.' }, { name: 'signal', description: 'optional cancellation for the Platform request.' }],
         returns: 'validated scenario facts or plan with freshness, approval, and execution summaries when present.',
       },
       {
-        signature: 'async proposeSupplyChainDecisionForSession( sessionId: SessionId, taskId: string, recordId: string, reason?: string, signal?: AbortSignal, ): Promise<UouoSupplyChainDecisionSummary>',
+        signature: '@sessionAccount async proposeSupplyChainDecisionForSession( sessionId: SessionId, taskId: string, recordId: string, reason?: string, signal?: AbortSignal, ): Promise<UouoSupplyChainDecisionSummary>',
         description: 'Record or refresh Uouo Work\'s deterministic replenishment decision proposal.',
         parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'owned Uouo Work Task identifier.' }, { name: 'recordId', description: 'replenishment record associated with that Task.' }, { name: 'reason', description: 'required explanation when revising a prior decision after facts changed.' }, { name: 'signal', description: 'caller cancellation.' }],
         returns: 'a bounded proposal summary that still requires Uouo Work review.',
       },
       {
-        signature: 'async planSupplyChainTransferForSession( sessionId: SessionId, taskId: string, input: { sku: string productId: string variantId: string siteCode: string sourceLocationId: string destinationLocationId: string targetCoverDays: number sourceSafetyQuantity: number destinationSafetyQuantity: number }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainTransferProposal>',
+        signature: '@sessionAccount async planSupplyChainTransferForSession( sessionId: SessionId, taskId: string, input: { sku: string productId: string variantId: string siteCode: string sourceLocationId: string destinationLocationId: string targetCoverDays: number sourceSafetyQuantity: number destinationSafetyQuantity: number }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainTransferProposal>',
         description: 'Record a deterministic two-location inventory transfer proposal in Uouo Work.',
         parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'owned Uouo Work Task identifier.' }, { name: 'input', description: 'product, locations, and tenant policy inputs for the transfer rules.' }, { name: 'requestId', description: 'stable Harness tool call ID used to retry the same proposal safely.' }, { name: 'signal', description: 'caller cancellation.' }],
         returns: 'a bounded facts and calculation summary that still requires Uouo Work review.',
       },
       {
-        signature: 'async executeSupplyChainTransferForSession( sessionId: SessionId, taskId: string, recordId: string, input: { action: \'submit\' | \'reconcile\' connectorId: string decisionEventId: string idempotencyKey?: string externalReference?: string | null }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainTransferExecution>',
+        signature: '@sessionAccount async executeSupplyChainTransferForSession( sessionId: SessionId, taskId: string, recordId: string, input: { action: \'submit\' | \'reconcile\' connectorId: string decisionEventId: string idempotencyKey?: string externalReference?: string | null }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainTransferExecution>',
         description: 'Submit an already prepared transfer after Uouo Work confirms its linked Workflow approval, or reconcile an unknown result.',
         parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'owned Uouo Work Task identifier.' }, { name: 'recordId', description: 'owned inventory transfer record identifier.' }, { name: 'input', description: 'approved decision and fixed connector operation.' }, { name: 'requestId', description: 'stable Harness tool call ID for submit idempotency.' }, { name: 'signal', description: 'caller cancellation.' }],
         returns: 'bounded execution status without the underlying planning event.',
@@ -6289,31 +6401,31 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'bounded execution status without the underlying planning event.',
       },
       {
-        signature: 'async reportSupplyChainExecutionReceiptForSession( sessionId: SessionId, taskId: string, recordId: string, input: { decisionEventId: string actionType: \'purchase_order_reported\' | \'inventory_transfer_reported\' | \'other\' externalReference: string evidenceReference: string note: string }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainExecutionReceipt>',
+        signature: '@sessionAccount async reportSupplyChainExecutionReceiptForSession( sessionId: SessionId, taskId: string, recordId: string, input: { decisionEventId: string actionType: \'purchase_order_reported\' | \'inventory_transfer_reported\' | \'other\' externalReference: string evidenceReference: string note: string }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainExecutionReceipt>',
         description: 'Record a completed manual supply-chain action for review in Uouo Work.',
         parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'owned Uouo Work Task identifier.' }, { name: 'recordId', description: 'owned replenishment or transfer record identifier.' }, { name: 'input', description: 'current decision and user-provided action, external reference, evidence reference, and note.' }, { name: 'requestId', description: 'stable Harness tool call ID used to derive the receipt idempotency key.' }, { name: 'signal', description: 'caller cancellation.' }],
         returns: 'bounded receipt summary awaiting Uouo Work review; this method does not perform the reported action.',
       },
       {
-        signature: 'async planSupplyChainProcurementForSession( sessionId: SessionId, taskId: string, input: { sourceRecordId: string; sourceDecisionEventId: string; quantityBasis: \'with_confirmed_inbound\' | \'without_inbound\' }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainProcurementProposal>',
+        signature: '@sessionAccount async planSupplyChainProcurementForSession( sessionId: SessionId, taskId: string, input: { sourceRecordId: string; sourceDecisionEventId: string; quantityBasis: \'with_confirmed_inbound\' | \'without_inbound\' }, requestId: string, signal?: AbortSignal, ): Promise<UouoSupplyChainProcurementProposal>',
         description: 'Create a procurement proposal from the current replenishment decision and saved supplier selection.',
         parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'owned Uouo Work Task identifier.' }, { name: 'input', description: 'replenishment decision and explicit inbound quantity policy.' }, { name: 'requestId', description: 'stable Harness tool call ID used for safe retries.' }, { name: 'signal', description: 'caller cancellation.' }],
         returns: 'a bounded proposal that still requires review in Uouo Work.',
       },
       {
-        signature: 'async listSupplyChainRecordsForSession( sessionId: SessionId, taskId: string, signal?: AbortSignal, ): Promise<{ readonly total: number; readonly records: readonly UouoSupplyChainRecordSummary[] }>',
+        signature: '@sessionAccount async listSupplyChainRecordsForSession( sessionId: SessionId, taskId: string, signal?: AbortSignal, ): Promise<{ readonly total: number; readonly records: readonly UouoSupplyChainRecordSummary[] }>',
         description: 'List safe supply-chain record summaries attached to an owned Task.',
         parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'Uouo Work Task identifier.' }, { name: 'signal', description: 'optional cancellation for the Platform request.' }],
         returns: 'task-scoped records without workflow or execution event contents.',
       },
       {
-        signature: 'async createSupplyChainRecordForSession( sessionId: SessionId, taskId: string, input: { title?: string sku: string productId: string variantId: string siteCode: string locationId: string idempotencyKey: string }, signal?: AbortSignal, ): Promise<{ readonly created: boolean; readonly record: UouoSupplyChainRecordSummary }>',
+        signature: '@sessionAccount async createSupplyChainRecordForSession( sessionId: SessionId, taskId: string, input: { title?: string sku: string productId: string variantId: string siteCode: string locationId: string idempotencyKey: string }, signal?: AbortSignal, ): Promise<{ readonly created: boolean; readonly record: UouoSupplyChainRecordSummary }>',
         description: 'Create or reuse an owned replenishment record linked to one Uouo Work Task.',
         parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the Task.' }, { name: 'taskId', description: 'Uouo Work Task identifier.' }, { name: 'input', description: 'catalog-backed SKU context and stable idempotency key.' }, { name: 'signal', description: 'optional cancellation for the Platform request.' }],
         returns: 'safe record summary and whether this request created it.',
       },
       {
-        signature: 'async sendTaskMessageForSession( sessionId: SessionId, input: { taskId: string; requestId: string; message: string }, signal?: AbortSignal, ): Promise<UouoAgentTaskSummary>',
+        signature: '@sessionAccount async sendTaskMessageForSession( sessionId: SessionId, input: { taskId: string; requestId: string; message: string }, signal?: AbortSignal, ): Promise<UouoAgentTaskSummary>',
         description: 'Start or continue a source-free Agent Task turn under per-action approval policy.',
         parameters: [{ name: 'sessionId', description: 'Harness Session whose tenant and user own the task.' }, { name: 'input', description: 'Task identifier, stable request ID, and user message.' }, { name: 'signal', description: 'optional cancellation for the Platform request.' }],
         returns: 'the server-owned Task summary after the event stream opens.',
@@ -6593,7 +6705,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Host service backing the generated `ctx.remote.workspace` namespace.',
     methods: [
       {
-        signature: '@Remote(\'create\') create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue>',
+        signature: '@Remote(\'create\') async create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue>',
         description: 'Create or idempotently resolve one Workspace over an existing directory.',
         parameters: [{ name: 'request', description: 'directory path to register.' }],
         returns: 'the Workspace and whether this call created it.',
@@ -6611,7 +6723,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the updated Workspace projection.',
       },
       {
-        signature: '@Remote(\'delete\') delete(request: WorkspaceDeleteRequest): Promise<WorkspaceDeleteValue>',
+        signature: '@Remote(\'delete\') async delete(request: WorkspaceDeleteRequest): Promise<WorkspaceDeleteValue>',
         description: 'Remove one Workspace registration while retaining files and Sessions.',
         parameters: [{ name: 'request', description: 'Workspace identity to remove.' }],
         returns: 'deletion confirmation.',
@@ -6723,9 +6835,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Durable workspace registry. Startup waits for `sessionPersistence`, builds one canonical-cwd header index, and completes the one-time history bootstrap before the service becomes active. The persistence dependency is mandatory so an unavailable peer can never be mistaken for an empty history and commit the initialized marker.',
     methods: [
       {
-        signature: 'async create(path: string, title?: string): Promise<Workspace>',
-        description: 'Create or reuse a workspace for an existing directory. The fully qualified path is canonicalized through `fs.realpath`; a relative, nonexistent, or non-directory path rejects. Repeated calls for the same canonical path return the existing entity without changing its title. A newly created workspace is prepended to the durable registry order. Different canonical paths may share a display title.',
-        parameters: [{ name: 'path', description: 'Existing directory to own, in a fully qualified path spelling.' }, { name: 'title', description: 'Display title used only when a new record is created.' }],
+        signature: 'async create(path: string, title?: string, owner?: WorkspaceOwner): Promise<Workspace>',
+        description: 'Create or reuse a workspace for an existing directory. The fully qualified path is canonicalized through `fs.realpath`; a relative, nonexistent, or non-directory path rejects. Repeated calls for the same canonical path and account/tenant owner return the existing entity without changing its title; a path registered to another owner rejects. A newly created workspace is prepended to the durable registry order. Different canonical paths may share a display title.',
+        parameters: [{ name: 'path', description: 'Existing directory to own, in a fully qualified path spelling.' }, { name: 'title', description: 'Display title used only when a new record is created.' }, { name: 'owner', description: 'Verified account, origin, and active tenant for a user-owned Workspace; omit for Host ownership.' }],
         returns: 'the existing or newly durable workspace.',
       },
       {
@@ -6789,9 +6901,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'resolution after durability.',
       },
       {
-        signature: 'async resolveByPath(path: string): Promise<Workspace | undefined>',
-        description: 'Resolve by canonical directory path without creating or mutating a workspace. A missing path rejects during `realpath`; an existing unowned directory returns `undefined`.',
-        parameters: [{ name: 'path', description: 'Existing directory path in a fully qualified spelling.' }],
+        signature: 'async resolveByPath(path: string, owner?: WorkspaceOwner): Promise<Workspace | undefined>',
+        description: 'Resolve by canonical directory path and account/tenant owner without creating or mutating a workspace. A missing path rejects during `realpath`; a path without a matching owner returns `undefined`.',
+        parameters: [{ name: 'path', description: 'Existing directory path in a fully qualified spelling.' }, { name: 'owner', description: 'Expected account, origin, and tenant identity; omit to resolve a Host-owned Workspace.' }],
         returns: 'the workspace owning the canonical path, when one exists.',
       },
     ],
@@ -6960,6 +7072,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'One Agent failed outside a durable turn position.',
     description: 'One Agent failed outside a durable turn position.',
     parameters: [{ name: 'sessionId', description: 'Agent and Session identity.' }, { name: 'message', description: 'user-safe failure chain.' }],
+  },
+  {
+    name: 'api-session/list-visible',
+    mode: 'waterfall',
+    signature: '\'api-session/list-visible\'(sessionId: SessionId, next: () => boolean): boolean',
+    summary: 'Whether one Session may appear in the Host catalog, live additions, or content search under the deployment\'s current visibility state.',
+    description: 'Whether one Session may appear in the Host catalog, live additions, or content search under the deployment\'s current visibility state. A deployment can reject a Session by returning `false`; the innermost value allows every Session.',
+    parameters: [{ name: 'sessionId', description: 'Session being checked.' }, { name: 'next', description: 'delegate to remaining visibility policies.' }],
   },
   {
     name: 'api-session/removed',
@@ -7690,6 +7810,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'request', description: 'owner, requested path (null validates the current directory), the access\'s cancellation, and the execution host the access would select.' }, { name: 'next', description: 'perform validation and commit.' }],
   },
   {
+    name: 'workspace/access-scope-changed',
+    mode: 'emit',
+    signature: '\'workspace/access-scope-changed\'(): void',
+    summary: 'A caller\'s Workspace authorization scope changed; active follow streams must replace their filtered baseline.',
+    description: 'A caller\'s Workspace authorization scope changed; active follow streams must replace their filtered baseline. @mode emit',
+    parameters: [],
+  },
+  {
     name: 'workspace/session-activity',
     mode: 'waterfall',
     signature: '\'workspace/session-activity\'( request: SessionActivityRequest, next: () => Promise<readonly SessionActivity[]>, ): Promise<readonly SessionActivity[]>',
@@ -8195,7 +8323,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'BrowserLoginCompletion',
-    declaration: 'export interface BrowserLoginCompletion {\n    readonly request: {\n        readonly headers: {\n            readonly host?: string | undefined;\n        };\n    };\n    readonly response: {\n        readonly headersSent: boolean;\n        setHeader(name: string, value: string): unknown;\n    };\n}',
+    declaration: 'export interface BrowserLoginCompletion {\n    readonly request: {\n        readonly headers: {\n            readonly host?: string | undefined;\n        };\n    };\n    readonly response: {\n        readonly headersSent: boolean;\n        setHeader(name: string, value: string): unknown;\n    };\n    readonly principal: RemoteBrowserPrincipal;\n}',
   },
   {
     name: 'BrowserLoginProvider',
@@ -8519,7 +8647,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ConnectionFetchRoute',
-    declaration: 'export interface ConnectionFetchRoute {\n    readonly path: string;\n    readonly methods: readonly ConnectionFetchMethod[];\n    readonly requestBody: ConnectionRequestBodyMode;\n    readonly fetch: (request: Request) => Promise<Response>;\n}',
+    declaration: 'export interface ConnectionFetchRoute {\n    readonly path: string;\n    readonly methods: readonly ConnectionFetchMethod[];\n    readonly requestBody: ConnectionRequestBodyMode;\n    readonly authorize?: (request: Request, peer: PeerScope) => boolean | Promise<boolean>;\n    readonly fetch: (request: Request, peer?: PeerScope) => Promise<Response>;\n}',
   },
   {
     name: 'ConnectionRequestBodyMode',
@@ -11863,7 +11991,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'RemoteAccessPolicy',
-    declaration: 'export interface RemoteAccessPolicy<P extends Principal> {\n    bindings(principal: P): readonly RemoteAccessBinding[];\n    explain?(request: RemoteAccessRequest<P>): string | undefined;\n}',
+    declaration: 'export interface RemoteAccessPolicy<P extends Principal> {\n    bindings(principal: P): readonly RemoteAccessBinding[];\n    requiredResources?(principal: P): readonly RemoteAccessResource[];\n    explain?(request: RemoteAccessRequest<P>): string | undefined;\n}',
   },
   {
     name: 'RemoteAccessRequest',
@@ -11884,6 +12012,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'RemoteAccessRole',
     declaration: 'export interface RemoteAccessRole<K extends RemoteAccessResourceKind> {\n    readonly name: string;\n    readonly resource: K;\n    readonly actions: readonly RemoteAccessAction[];\n}',
+  },
+  {
+    name: 'RemoteBrowserPrincipal',
+    declaration: 'export interface RemoteBrowserPrincipal {\n    readonly kind: string;\n    readonly subject: string;\n}',
   },
   {
     name: 'RemoteConfigSnapshot',
@@ -14306,6 +14438,22 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface UouoExternalProductRecord {\n    readonly id: number;\n    readonly name: string;\n    readonly defaultCode: string;\n    readonly barcode: string;\n    readonly unitId: number | null;\n    readonly unitName: string;\n    readonly active: boolean;\n    readonly saleOk: boolean;\n    readonly purchaseOk: boolean;\n    readonly listPrice: number | null;\n    readonly updatedAt: string;\n}',
   },
   {
+    name: 'UouoHostConnection',
+    declaration: 'export interface UouoHostConnection {\n    readonly id: UouoHostConnectionId;\n    readonly name: string;\n    readonly endpoint: string;\n    readonly kind: \'cloud\' | \'desktop\';\n    readonly updatedAt: string;\n}',
+  },
+  {
+    name: 'UouoHostConnectionId',
+    declaration: 'export type UouoHostConnectionId = Branded<\'UouoHostConnectionId\'>;',
+  },
+  {
+    name: 'UouoHostDirectory',
+    declaration: 'export interface UouoHostDirectory {\n    readonly hosts: readonly UouoHostConnection[];\n    readonly activeHostId: UouoHostConnectionId | null;\n}',
+  },
+  {
+    name: 'UouoHostLinkChallenge',
+    declaration: 'export interface UouoHostLinkChallenge {\n    readonly token: string;\n    readonly expiresAt: string;\n}',
+  },
+  {
     name: 'UouoJsonObject',
     declaration: 'export interface UouoJsonObject {\n    [key: string]: UouoJsonValue;\n}',
   },
@@ -14647,7 +14795,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Workspace',
-    declaration: 'export interface Workspace {\n    readonly id: WorkspaceId;\n    readonly path: string;\n    readonly title: string;\n    readonly createdAt: string;\n    readonly updatedAt: string;\n    readonly sessionIds: readonly SessionId[];\n    getSessionHeaders(): readonly SessionHeader[];\n    setTitle(title: string): Promise<void>;\n    attachSession(sessionId: SessionId): Promise<void>;\n    insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void>;\n    detachSession(sessionId: SessionId): Promise<void>;\n    status(): Promise<\'ok\' | \'missing-dir\'>;\n}',
+    declaration: 'export interface Workspace {\n    readonly id: WorkspaceId;\n    readonly ownerUserId?: WorkspaceOwnerId | undefined;\n    readonly ownerTenantId?: WorkspaceOwnerTenantId | undefined;\n    readonly ownerOrigin?: string | undefined;\n    readonly path: string;\n    readonly title: string;\n    readonly createdAt: string;\n    readonly updatedAt: string;\n    readonly sessionIds: readonly SessionId[];\n    getSessionHeaders(): readonly SessionHeader[];\n    setTitle(title: string): Promise<void>;\n    attachSession(sessionId: SessionId): Promise<void>;\n    insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void>;\n    detachSession(sessionId: SessionId): Promise<void>;\n    status(): Promise<\'ok\' | \'missing-dir\'>;\n}',
   },
   {
     name: 'WorkspaceArchiveAllSessionsRequest',
@@ -14776,6 +14924,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'WorkspaceOrderValue',
     declaration: 'export interface WorkspaceOrderValue {\n    readonly workspaceIds: readonly WorkspaceId[];\n}',
+  },
+  {
+    name: 'WorkspaceOwner',
+    declaration: 'export interface WorkspaceOwner {\n    readonly userId: WorkspaceOwnerId;\n    readonly tenantId: WorkspaceOwnerTenantId;\n    readonly origin: string;\n}',
+  },
+  {
+    name: 'WorkspaceOwnerId',
+    declaration: 'export type WorkspaceOwnerId = Branded<\'WorkspaceOwnerId\'>;',
+  },
+  {
+    name: 'WorkspaceOwnerTenantId',
+    declaration: 'export type WorkspaceOwnerTenantId = Branded<\'WorkspaceOwnerTenantId\'>;',
   },
   {
     name: 'WorkspacePinSessionRequest',

@@ -121,13 +121,14 @@ it.each([['desktop', 'macos'], ['web', 'windows']] as const)('keeps Dead key pro
 })
 
 it('detects the client OS and separates Web from the preload marker', () => {
-  expect(detectEnvironment(document, { platform: 'MacIntel' } as Navigator)).toEqual({ runtime: 'web', platform: 'macos' })
-  expect(detectEnvironment(document, { platform: 'Win32' } as Navigator)).toEqual({ runtime: 'web', platform: 'windows' })
+  expect(detectEnvironment(document, { platform: 'MacIntel' } as Navigator, false)).toEqual({ runtime: 'web', platform: 'macos' })
+  expect(detectEnvironment(document, { platform: 'Win32' } as Navigator, false)).toEqual({ runtime: 'web', platform: 'windows' })
   const html = document.documentElement
   const previous = html.dataset.platform
   try {
     html.dataset.platform = 'linux'
-    expect(detectEnvironment(document, navigator)).toEqual({ runtime: 'desktop', platform: 'linux' })
+    expect(detectEnvironment(document, navigator, false)).toEqual({ runtime: 'web', platform: 'linux' })
+    expect(detectEnvironment(document, navigator, true)).toEqual({ runtime: 'desktop', platform: 'linux' })
   } finally {
     if (previous === undefined) delete html.dataset.platform
     else html.dataset.platform = previous

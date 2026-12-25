@@ -68,6 +68,9 @@
     },
     {
       "path": "../product-analytics/tsconfig.client.json"
+    },
+    {
+      "path": "../ui-uouowork-account"
     }
   ],
   "include": [

@@ -124,10 +124,12 @@ export interface ISessions {
   refreshProjections(sessionId: SessionId): Promise<void>
 
   /**
-   * Refresh the Host-authoritative Session list.
+   * Refresh the Host-authoritative Session list. A replacement discards the old catalog and resets its arrival phase before
+   * reading the current scope.
+   * @param options - optional replacement of the current catalog, used when its visibility scope changes.
    * @returns completion of the current or newly started Session-list refresh.
    */
-  refresh(): Promise<void>
+  refresh(options?: { replaceCatalog?: boolean }): Promise<void>
   /**
    * Search the Host's visible message-content index. Results stay
    * request-local; the list snapshot remains the metadata authority.

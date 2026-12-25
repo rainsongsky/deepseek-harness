@@ -102,9 +102,9 @@ export interface ISession {
     requestId?: SessionRequestId,
   ): Promise<RemoteResult<{ accepted: true }>>
   /**
-   * Resolve one stored image using this Session's gateway permission scope.
+   * Resolve an image referenced by this Session's durable message history.
    * @param attachment - complete image reference from the folded session log.
-   * @returns the supplied reference after storage verification, and decoded bytes.
+   * @returns the supplied reference after Session-membership and storage verification, and decoded bytes.
    */
   readAttachment(
     attachment: ImageAttachmentRef,

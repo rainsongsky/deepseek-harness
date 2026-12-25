@@ -9,7 +9,7 @@ import { z } from 'zod'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
-import type { WorkspaceId } from './types.ts'
+import type { WorkspaceId, WorkspaceOwnerId, WorkspaceOwnerTenantId } from './types.ts'
 
 /** Workspace id schema at the durable boundary; branding has no runtime representation. */
 const workspaceId = z.string().transform(value => value as WorkspaceId)
@@ -24,9 +24,22 @@ const sessionId = z.string().transform(value => brandString<SessionId>(value))
 export const workspaceRecord = z.object({
   path: z.string(),
   title: z.string(),
+  /** Verified Uouo Work user who created this Workspace, absent for Host-owned and legacy records. */
+  ownerUserId: z.string().min(1).transform(value => brandString<WorkspaceOwnerId>(value)).optional(),
+  /** Active tenant that owns this Workspace; absent on Host-owned and tenantless legacy records. */
+  ownerTenantId: z.string().min(1).transform(value => brandString<WorkspaceOwnerTenantId>(value)).optional(),
+  /** Uouo Work origin that issued the account identity; absent on Host-owned and tenantless legacy records. */
+  ownerOrigin: z.url().optional(),
   sessionIds: z.array(sessionId),
   createdAt: z.string(),
   updatedAt: z.string(),
+}).superRefine((record, context) => {
+  if ((record.ownerTenantId === undefined) !== (record.ownerOrigin === undefined)) {
+    context.addIssue({ code: 'custom', message: 'Workspace tenant and origin ownership must be stored together' })
+  }
+  if (record.ownerTenantId !== undefined && record.ownerUserId === undefined) {
+    context.addIssue({ code: 'custom', message: 'Workspace tenant ownership requires a user owner' })
+  }
 })
 
 /** One stored workspace record, inferred from {@link workspaceRecord}. */
@@ -75,7 +88,8 @@ export type WorkspaceDomainState = z.infer<typeof workspaceDomainState>
  */
 export const workspaceDomainSpec = defineDomain({
   name: 'workspace',
-  version: 2,
+  version: 3,
+  compatibleVersions: [2],
   global: {
     schema: workspaceDomainState,
     initial: { initialized: false, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] },

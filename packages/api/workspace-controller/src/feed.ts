@@ -18,6 +18,7 @@ import type {
 
 /** The frames the feed produces: every follow frame except `replace`, which only access filtering sends. */
 type WorkspaceFeedFrame = Exclude<WorkspaceFollowFrame, { readonly type: 'replace' }>
+  | { readonly type: 'access-scope-changed' }
 
 /**
  * Project one authoritative Workspace entity into its Remote value.
@@ -63,6 +64,7 @@ export class WorkspaceFeed {
     this.archived = ctx.workspaceRegistry.archivedSessionIds.map(String)
     this.pinned = ctx.workspaceRegistry.pinnedSessionIds.map(String)
     ctx.on('domain/changed', (change: DomainChanged) => { this.changed(change) })
+    ctx.on('workspace/access-scope-changed', () => this.publish({ type: 'access-scope-changed' }))
     ctx.effect(() => () => {
       for (const follower of this.followers) follower.close()
       this.followers.clear()

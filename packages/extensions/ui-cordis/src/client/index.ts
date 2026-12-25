@@ -8,6 +8,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type {} from '@deepseek-ai/dsh-api-remote-access/client'
+import type {} from '@deepseek-ai/dsh-cordis-client-runner/client'
 import type {} from './events.ts'
 import { CordisActionRow } from './CordisActionRow.tsx'
 import { CordisDefineRow } from './CordisDefineRow.tsx'
@@ -33,15 +35,21 @@ export type {
 } from './events.ts'
 export type { CordisKey } from './locales.ts'
 
-/** Required services for historical cards, the panel, and Remote lifecycle actions. */
-export const inject = [
-  'slots', 'locale', 'remote', 'remote.dynamicCordisRunner', 'dynamicCordisRunner',
-]
+/** Services needed to mount localized historical cards and authorized Cordis controls. */
+export const inject = ['slots', 'locale', 'remote', 'remoteAccess']
 
-/** Mount every Cordis browser surface over the shared Host inventory. */
+/** Register localized Cordis surfaces and gate live cards and controls by inventory access. */
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-cordis: dictionaries')
 
+  ctx.remoteAccess.whenAccess('dynamicCordisRunner/inventory', () => {
+    const mounted = ctx.inject(['remote.dynamicCordisRunner', 'dynamicCordisRunner'], mountAuthorizedCordisUi)
+    return () => { void mounted.dispose() }
+  })
+}
+
+/** Mount Cordis cards and controls while this Peer can read the Host inventory. */
+function mountAuthorizedCordisUi(ctx: ClientContext): void {
   const port: CordisDynamicPort = {
     stop: async (sessionId, pluginId) => {
       const answered = await ctx.remote.dynamicCordisRunner.stopFromPanel(sessionId, pluginId)

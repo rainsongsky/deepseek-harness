@@ -32,14 +32,16 @@ import { resolveDesktopPaths } from './paths.ts'
 import { DesktopProjectManager } from './project-manager.ts'
 import { createDesktopSharedTextures } from './shared-texture/main.ts'
 import { DesktopHostFatalError, DesktopHostProcess, DesktopHostUncleanExitError } from './host-process.ts'
+import { DESKTOP_HOST_PORT, DESKTOP_UOUO_CALLBACK_PORT, resolveDesktopHostBindAddress } from './host-bind-address.ts'
 import {
-  DesktopUouoWorkWindows, parseUouoModeLink, UouoAuthorizationPageLoadError, type UouoModeAction,
+  createUouoLoginUrl, DesktopUouoWorkWindows, parseUouoModeLink, validateHostLinkAuthenticationUrl,
+  type UouoModeAction,
 } from './uouowork-window.ts'
 import { installDesktopFileDrag } from './file-drag.ts'
 import { installDesktopDirectoryPicker } from './directory-picker.ts'
 import { installMicrophonePermissions } from './microphone-permissions.ts'
 import { DesktopBackendController } from './backend-controller.ts'
-import { DESKTOP_IPC, SCHEME, assertDesktopSender, type DesktopUpdateState } from './ipc.ts'
+import { DESKTOP_IPC, SCHEME, assertDesktopSender, type DesktopUpdateState, type DesktopUouoOfficeAction } from './ipc.ts'
 import { readDeviceInfo } from './device-info.ts'
 import { desktopUpdateReadyConfirmation, formatDesktopMessage, resolveDesktopLocale, resolveDesktopStartupLocale } from './locale.ts'
 import type { DesktopMessages } from './locale.ts'
@@ -53,7 +55,7 @@ import { pruneCrashReports, RendererConsoleTail, writeCrashReport, type CrashRep
 import { OperationJournal } from './operation-journal.ts'
 import { runOperationReportJob, type OperationReportJobResult } from './operation-report-job.ts'
 import { openWelcomeWindow } from './welcome-window.ts'
-import { WELCOME_IPC, needsWelcome, type WelcomeNotice } from './welcome-api.ts'
+import { WELCOME_IPC, type WelcomeNotice } from './welcome-api.ts'
 import { connectDesktopWelcome, type DesktopWelcomeBackend } from './welcome-backend.ts'
 import { DesktopUpdateJournal } from './update-journal.ts'
 import { DesktopUpdatePreparationError } from './update-error.ts'
@@ -63,8 +65,16 @@ import { desktopErrorState } from './startup-error.ts'
 import { readDesktopLoginShellEnvironment, resolveDesktopLoginShellConfig } from './login-shell-environment.ts'
 import { DesktopMandatoryUpdatePolicy, resolveDesktopPolicyConfig, type DesktopPolicyState } from './mandatory-update-policy.ts'
 import { desktopClientMetadata, desktopClientVersion } from './client-metadata.ts'
+
+const linkedHostOrigins = new Set<string>()
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { UouoLoginAttemptId, UouoTenantId, UouoWorkPage } from '@deepseek-ai/dsh-uouowork-account/types'
+import type {
+  UouoHostConnectionId,
+  UouoLoginAttemptId,
+  UouoOfficeSessionHandoff,
+  UouoTenantId,
+  UouoWorkPage,
+} from '@deepseek-ai/dsh-uouowork-account/types'
 import { DesktopMandatoryUpdateWindow } from './mandatory-update-window.ts'
 import { DesktopPolicyTestAuth } from './policy-test-auth.ts'
 import { readDesktopSettings } from './settings.ts'
@@ -78,10 +88,17 @@ import { DesktopQuitConfirmation } from './quit-confirmation.ts'
 import { hasLinuxTrayHost, hasLinuxTrayItem } from './linux-tray.ts'
 import { DesktopTray } from './tray.ts'
 import { DesktopBackgroundNotice } from './background-notice.ts'
+import { resolveCloudAgentHost, resolveDesktopAgentTarget } from './agent-target.ts'
 
 /** Accept only account menu destinations understood by the Desktop Office window. */
 function isUouoWorkPage(value: unknown): value is UouoWorkPage {
   return value === 'messages' || value === 'settings' || value === 'profile' || value === 'admin'
+}
+
+/** Accept only supported topbar actions before adding one to an Office URL. */
+function isUouoOfficeAction(value: unknown): value is DesktopUouoOfficeAction | undefined {
+  return value === undefined || value === 'search' || value === 'create-room' || value === 'join-group'
+    || value === 'add-friend' || value === 'invite-member'
 }
 
 let appImageWork = Promise.resolve()
@@ -402,13 +419,16 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
     const destination = new URL(url)
     const current = new URL(window.webContents.getURL())
     if (destination.protocol !== `${SCHEME}:`
-      && !(destination.protocol === 'http:' && destination.origin === current.origin)) {
+      && !(destination.protocol === 'http:' && destination.origin === current.origin)
+      && !linkedHostOrigins.has(destination.origin)) {
       event.preventDefault()
       if (['http:', 'https:'].includes(destination.protocol)) void shell.openExternal(url)
     }
   })
   return window
 }
+
+type PendingAgentTarget = 'local' | 'cloud' | 'selected' | { readonly hostId: UouoHostConnectionId }
 
 async function main(): Promise<void> {
   const desktopSettings = await readDesktopSettings(app.getPath('userData'))
@@ -527,6 +547,25 @@ async function main(): Promise<void> {
   const applicationUrl = `${SCHEME}://app/`
   let hostUrl: string | undefined
   let hostCookie: string | undefined
+  let localAgentMode = false
+  let localAgentHostBaseline: UouoHostConnectionId | null = null
+  const installHostWebSocketCredentialFilter = (ownedHostUrl: string, ownedCookie: string): void => {
+    const target = new URL(ownedHostUrl)
+    const socketOrigin = `${target.protocol === 'https:' ? 'wss:' : 'ws:'}//${target.host}`
+    session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [`${socketOrigin}/*`] }, (details, callback) => {
+      if (hostUrl !== ownedHostUrl || hostCookie !== ownedCookie || details.webContentsId !== mainWindow?.webContents.id) {
+        callback({})
+        return
+      }
+      let requested: URL
+      try { requested = new URL(details.url) }
+      catch (_invalidRequestUrl) { callback({}); return }
+      if (`${requested.protocol}//${requested.host}` !== socketOrigin) { callback({}); return }
+      const headers = Object.fromEntries(Object.entries(details.requestHeaders).map(([name, value]) => [name.toLowerCase(), value]))
+      if (headers.origin !== 'dsh-app://app') { callback({ cancel: true }); return }
+      callback({ requestHeaders: { ...headers, origin: target.origin, cookie: ownedCookie, 'sec-fetch-site': 'same-origin' } })
+    })
+  }
   const browserGuests = new DesktopBrowserGuests(() => hostUrl)
   let injections: readonly unknown[] = []
   let welcomeBackend: DesktopWelcomeBackend | undefined
@@ -546,6 +585,13 @@ async function main(): Promise<void> {
   let returnedAttempt: UouoLoginAttemptId | undefined
   let pendingWelcomeNotice: WelcomeNotice | undefined
   let previousAccountStatus: string | undefined
+  let lastKnownUouoOrigin: string | undefined
+  let lastKnownUouoEmail: string | undefined
+  let returnToAgentAfterUouoLogin = false
+  let pendingAgentTargetAfterUouoLogin: PendingAgentTarget | undefined
+  let agentLoginAttemptAfterUouoLogin: UouoLoginAttemptId | undefined
+  let linkedHostAccountScope: string | undefined
+  let resumeAgentAfterUouoLogin: () => Promise<void> = async () => {}
   let toggleUouoOffice = async (): Promise<void> => {}
   const assertProductSender = (event: IpcMainInvokeEvent): BrowserWindow => {
     assertDesktopSender(event, ['app'])
@@ -554,6 +600,24 @@ async function main(): Promise<void> {
       throw new Error('dsh desktop: rejected IPC from an unowned renderer')
     }
     return mainWindow
+  }
+  const assertLinkedHostSender = async (event: IpcMainInvokeEvent): Promise<BrowserWindow> => {
+    const owner = mainWindow
+    const sourceFrame = event.senderFrame
+    if (owner === undefined || owner.isDestroyed() || event.sender !== owner.webContents || sourceFrame === null
+      || sourceFrame !== owner.webContents.mainFrame) throw new Error('Rejected linked Host request')
+    let source: URL
+    try { source = new URL(sourceFrame.url) }
+    catch { throw new Error('Rejected linked Host request') }
+    if (!['http:', 'https:'].includes(source.protocol) || welcomeBackend === undefined) {
+      throw new Error('Rejected linked Host request')
+    }
+    const directory = await welcomeBackend.account.getHostDirectory()
+    const allowedOrigins = new Set(directory.hosts.map(host => new URL(host.endpoint).origin))
+    linkedHostOrigins.clear()
+    for (const origin of allowedOrigins) linkedHostOrigins.add(origin)
+    if (!allowedOrigins.has(source.origin)) throw new Error('Rejected linked Host request')
+    return owner
   }
   const textures = createDesktopSharedTextures(app.getAppPath(), () => mainWindow)
   app.on('child-process-gone', (_event, details) => {
@@ -577,13 +641,20 @@ async function main(): Promise<void> {
     navigation = next
     return next.promise
   }
+  let showWelcome: () => Promise<void> = async () => {}
   let handleUouoModeAction: (action: UouoModeAction) => Promise<void> = async () => {}
   const uouoWindows = new DesktopUouoWorkWindows((action) => {
     void handleUouoModeAction(action).catch((error: unknown) => { console.error('desktop Uouo mode action failed', error) })
-  })
+  }, owner => isMandatory() || updateOverlays.input(owner).blocked)
   const backend = new DesktopBackendController((onFailure) => {
+    const hostTlsCert = process.env.DSH_DESKTOP_HOST_TLS_CERT || undefined
+    const hostTlsKey = process.env.DSH_DESKTOP_HOST_TLS_KEY || undefined
     const host = new DesktopHostProcess(resources.node, resources.dsh, activeProject, {
       inspectPort: developmentHostInspectPort(development),
+      bindAddress: resolveDesktopHostBindAddress(process.env),
+      port: DESKTOP_HOST_PORT,
+      callbackPort: DESKTOP_UOUO_CALLBACK_PORT,
+      ...(hostTlsCert === undefined || hostTlsKey === undefined ? {} : { tlsCert: hostTlsCert, tlsKey: hostTlsKey }),
       environment: { ...hostEnvironment, DSH_CLIENT_VERSION: desktopClientVersion() },
       primaryRuntime,
       packageManager: resources,
@@ -606,23 +677,56 @@ async function main(): Promise<void> {
         const cookie = ready.authenticationCookie
         hostCookie = cookie
         hostUrl = ready.url
+        installHostWebSocketCredentialFilter(ready.url, cookie)
         void removeLegacyHostCookies(session.defaultSession.cookies, ready.url)
           .catch((error: unknown) => { console.error('desktop: legacy Host cookie cleanup failed', error) })
         if (ready.injections === undefined) throw new Error('Desktop Host did not provide boot injections')
         injections = ready.injections
-        welcomeBackend = connectDesktopWelcome(ready.url, cookie)
+        welcomeBackend = connectDesktopWelcome(ready.url, cookie, fetch,
+          `http://127.0.0.1:${String(DESKTOP_UOUO_CALLBACK_PORT)}`)
         if (!reportedLaunch) { reportedLaunch = true; void track('desktop_app_launch', {}) }
         stopAccount?.()
+        linkedHostOrigins.clear()
+        linkedHostAccountScope = undefined
         const accountBackend = welcomeBackend.account
         stopAccount = accountBackend.watch((state) => {
           if (quitting) return
+          const accountScope = state.status === 'signed-in' && state.user !== null && state.activeTenantId !== null
+            ? JSON.stringify([state.user.id, state.activeTenantId]) : undefined
+          if (accountScope !== linkedHostAccountScope) {
+            linkedHostOrigins.clear()
+            linkedHostAccountScope = accountScope
+            if (accountScope !== undefined) {
+              void accountBackend.listHostEndpoints().then((origins) => {
+                if (linkedHostAccountScope !== accountScope) return
+                for (const origin of origins) linkedHostOrigins.add(origin)
+              }).catch((error: unknown) => {
+                console.error('Desktop linked Host permissions could not be refreshed',
+                  error instanceof Error ? error.name : 'non-error rejection')
+              })
+            }
+          }
           if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) welcomeWindow.webContents.send(WELCOME_IPC.state, state)
           if (state.status === 'signed-in') {
-            uouoWindows.closeAuthorization()
-            if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) void enterWorkspace({ activate: false }).catch(() => undefined)
+            lastKnownUouoEmail = state.user?.email
+            void accountBackend.getServiceOrigin().then((origin) => { lastKnownUouoOrigin = origin })
+              .catch((error: unknown) => {
+                console.error('desktop Uouo service origin could not be cached',
+                  error instanceof Error ? error.name : 'non-error rejection')
+              })
+            if (state.attempt === null) uouoWindows.closeAuthorization()
           }
           const attempt = state.attempt
+          if (returnToAgentAfterUouoLogin && state.status === 'signed-out' && attempt === null
+            && agentLoginAttemptAfterUouoLogin !== undefined) {
+            returnToAgentAfterUouoLogin = false
+            pendingAgentTargetAfterUouoLogin = undefined
+            agentLoginAttemptAfterUouoLogin = undefined
+          }
           if (attempt?.phase === 'failed' && returnedAttempt !== attempt.id) {
+            returnToAgentAfterUouoLogin = false
+            pendingAgentTargetAfterUouoLogin = undefined
+            agentLoginAttemptAfterUouoLogin = undefined
             returnedAttempt = attempt.id
             uouoWindows.closeAuthorization()
             focusPrimaryWindow()
@@ -652,8 +756,13 @@ async function main(): Promise<void> {
       resolveDragResource: (address: string, signal?: AbortSignal) => host.resolveDragResource(address, signal),
     }
   }, (state) => {
+    if (state.phase !== 'ready') {
+      backendReady = false
+      hostUrl = undefined
+      hostCookie = undefined
+    }
     if (state.phase === 'error') reportFatal(state.failure, 'host')
-    else if (!shuttingDown) backendReady = state.phase === 'ready'
+    else if (state.phase === 'ready' && !shuttingDown) backendReady = true
   })
 
   const updateErrors = new WeakMap<DesktopUpdateState, Promise<void>>()
@@ -899,19 +1008,6 @@ async function main(): Promise<void> {
     return browserGuests.release(event.sender, lease)
   })
 
-  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['ws://127.0.0.1/*', 'wss://127.0.0.1/*'] }, (details, callback) => {
-    if (hostUrl === undefined || hostCookie === undefined || details.webContentsId !== mainWindow?.webContents.id) {
-      callback({})
-      return
-    }
-    const target = new URL(hostUrl)
-    const requested = new URL(details.url)
-    if (requested.host !== target.host || requested.protocol !== (target.protocol === 'https:' ? 'wss:' : 'ws:')) { callback({}); return }
-    const headers = Object.fromEntries(Object.entries(details.requestHeaders).map(([name, value]) => [name.toLowerCase(), value]))
-    if (headers.origin !== 'dsh-app://app') { callback({ cancel: true }); return }
-    callback({ requestHeaders: { ...headers, origin: target.origin, cookie: hostCookie, 'sec-fetch-site': 'same-origin' } })
-  })
-
   const assertMainApplication = (event: IpcMainInvokeEvent): BrowserWindow => {
     const owner = mainWindow
     if (owner === undefined || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame
@@ -919,9 +1015,14 @@ async function main(): Promise<void> {
     return owner
   }
   installFileActions(assertMainApplication, () => hostUrl)
-  ipcMain.handle(DESKTOP_IPC.uouoworkOfficeOpen, (event) => {
+  ipcMain.handle(DESKTOP_IPC.uouoworkOfficeOpen, (event, action: unknown) => {
     assertProductSender(event)
-    return openOfficeMode()
+    if (!isUouoOfficeAction(action)) throw new Error('desktop Uouo action: invalid destination')
+    return openOfficeMode('messages', action)
+  })
+  ipcMain.handle(DESKTOP_IPC.localAgentTargetGet, (event) => {
+    assertProductSender(event)
+    return { enabled: localAgentMode, activeHostId: localAgentHostBaseline }
   })
   ipcMain.handle(DESKTOP_IPC.uouoworkOfficePageOpen, (event, page: unknown) => {
     assertProductSender(event)
@@ -933,29 +1034,74 @@ async function main(): Promise<void> {
     if (typeof authorizeUrl !== 'string' || typeof redirectUri !== 'string' || welcomeBackend === undefined) {
       throw new Error('desktop Uouo login: invalid authorization request')
     }
+    if (hostUrl === undefined) throw new Error('desktop Uouo login: Host is unavailable')
     const origin = await welcomeBackend.account.getServiceOrigin()
-    try { await uouoWindows.openAuthorization(authorizeUrl, redirectUri, origin) }
-    catch (error) {
-      if (!(error instanceof UouoAuthorizationPageLoadError)) throw error
-      console.error('desktop Uouo authorization page failed to load', error.code)
-      uouoWindows.closeAuthorization()
-      try { await shell.openExternal(authorizeUrl) }
-      catch (fallbackError) {
-        console.error('desktop Uouo system browser fallback failed',
-          fallbackError instanceof Error ? fallbackError.name : 'non-error rejection')
-        throw fallbackError
-      }
-    }
+    await uouoWindows.openAuthorizationInSystemBrowser(authorizeUrl, redirectUri, origin,
+      `http://127.0.0.1:${String(DESKTOP_UOUO_CALLBACK_PORT)}`)
   })
   ipcMain.handle(DESKTOP_IPC.uouoworkAuthorizationClose, (event) => {
     assertProductSender(event)
     uouoWindows.closeAuthorization()
   })
-  ipcMain.handle(DESKTOP_IPC.uouoworkLogout, async (event) => {
-    assertProductSender(event)
+  ipcMain.handle(DESKTOP_IPC.hostAuthentication, async (event, candidateUrl: unknown) => {
+    const owner = mainWindow
+    const sourceFrame = event.senderFrame
+    if (owner === undefined || owner.isDestroyed() || event.sender !== owner.webContents || sourceFrame === null
+      || sourceFrame !== owner.webContents.mainFrame) throw new Error('Rejected Host authentication request')
+    const source = new URL(sourceFrame.url)
+    const sourceIsApplication = source.protocol === `${SCHEME}:` && source.hostname === 'app'
+    if (!sourceIsApplication) await assertLinkedHostSender(event)
+    if (typeof candidateUrl !== 'string' || welcomeBackend === undefined) {
+      throw new Error('Invalid Host authentication request')
+    }
+    const account = await welcomeBackend.account.getSnapshot()
+    if (account.status !== 'signed-in' || account.activeTenantId === null) {
+      throw new Error('Host authentication requires an active Uouo Work account')
+    }
+    const target = validateHostLinkAuthenticationUrl(candidateUrl, account.activeTenantId)
+    await shell.openExternal(target)
+  })
+  ipcMain.handle(DESKTOP_IPC.hostNavigation, async (event, endpoint: unknown) => {
+    const owner = mainWindow
+    const sourceFrame = event.senderFrame
+    if (owner === undefined || owner.isDestroyed() || event.sender !== owner.webContents || sourceFrame === null
+      || sourceFrame !== owner.webContents.mainFrame) throw new Error('Rejected Host navigation request')
+    const source = new URL(sourceFrame.url)
+    const sourceIsApplication = source.protocol === `${SCHEME}:` && source.hostname === 'app'
+    if (!sourceIsApplication) await assertLinkedHostSender(event)
+    if (typeof endpoint !== 'string') throw new Error('Invalid Host navigation URL')
+    const target = new URL(endpoint)
+    const tenantIds = target.searchParams.getAll('tenant_id')
+    const validLaunch = target.protocol !== 'dsh-app:' && target.pathname === '/' && target.hash === ''
+      && target.searchParams.get('dsh_client') === '1' && target.searchParams.get('dsh_surface') === 'web'
+      && target.searchParams.getAll('dsh_client').length === 1 && target.searchParams.getAll('dsh_surface').length === 1
+      && [...target.searchParams.keys()].every(key => ['dsh_client', 'dsh_surface', 'tenant_id'].includes(key))
+      && (tenantIds.length === 0 || (tenantIds.length === 1 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(tenantIds[0] ?? '')))
+      && target.username === '' && target.password === ''
+    if (!validLaunch) throw new Error('Invalid Host navigation URL')
     if (welcomeBackend === undefined) throw new Error('desktop Uouo account is unavailable')
-    await welcomeBackend.account.logout()
-    await completeUnifiedSignOut()
+    const account = await welcomeBackend.account.getSnapshot()
+    if (account.status !== 'signed-in' || account.activeTenantId === null
+      || tenantIds[0] !== account.activeTenantId) throw new Error('Host navigation tenant is not active')
+    const allowedOrigins = new Set(await welcomeBackend.account.listHostEndpoints())
+    const localHostOrigin = hostUrl === undefined ? null : new URL(hostUrl).origin
+    const isLocalHost = target.origin === localHostOrigin
+    if (!allowedOrigins.has(target.origin) && !isLocalHost) throw new Error('Host navigation target is not in the account registry')
+    if (['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) && target.origin !== localHostOrigin) {
+      throw new Error('A loopback Host can only be opened on its own Desktop')
+    }
+    localAgentMode = isLocalHost
+    localAgentHostBaseline = null
+    if (isLocalHost) {
+      const directory = await welcomeBackend.account.getHostDirectory()
+      localAgentHostBaseline = directory.activeHostId
+    }
+    linkedHostOrigins.clear()
+    for (const origin of allowedOrigins) linkedHostOrigins.add(origin)
+    const destination = target.origin === localHostOrigin ? applicationUrl : target.href
+    void navigateMain(destination).catch((error: unknown) => {
+      console.error('Desktop linked Host navigation failed', error instanceof Error ? error.name : 'non-error rejection')
+    })
   })
   // Only the main window may synchronize its palette with the native material.
   ipcMain.on(DESKTOP_IPC.nativeThemeSet, (event, source: unknown) => {
@@ -1342,6 +1488,8 @@ async function main(): Promise<void> {
       enteredWorkspace && !isMandatory(), () => { focusPrimaryWindow() }),
     { label: currentDesktopLocale().messages.switchModeMenu,
       click: () => { void toggleUouoOffice().catch((error: unknown) => { console.error(error) }) } },
+    { label: currentDesktopLocale().messages.agentTargetMenu, enabled: enteredWorkspace && !isMandatory(),
+      click: () => { void showWelcome().catch((error: unknown) => { console.error('desktop Agent target selector could not be opened', error) }) } },
     { type: 'separator' },
     { label: currentDesktopLocale().messages.checkUpdatesMenu, click: () => { void openUpdatePrompt(true) } },
     ...process.platform === 'darwin' || process.platform === 'win32'
@@ -1610,8 +1758,171 @@ async function main(): Promise<void> {
       window.webContents.openDevTools({ mode: 'detach' })
     }
   }
+  const enterLocalAgent = async (activeHostId: UouoHostConnectionId | null): Promise<void> => {
+    localAgentMode = true
+    localAgentHostBaseline = activeHostId
+    uouoWindows.closeOffice(false)
+    await enterWorkspace()
+  }
+  const navigateRegisteredAgentHost = async (hostId: UouoHostConnectionId): Promise<void> => {
+    let stage = 'account snapshot'
+    try {
+      const accountBackend = welcomeBackend?.account
+      if (accountBackend === undefined) throw new Error('desktop welcome: account backend unavailable')
+      const account = await accountBackend.getSnapshot()
+      if (account.status !== 'signed-in' || account.activeTenantId === null) {
+        throw new Error('desktop welcome: an active Uouo Work tenant is required')
+      }
+      stage = 'Host directory read'
+      let directory = await accountBackend.getHostDirectory()
+      if (!directory.hosts.some(host => host.id === hostId)) {
+        throw new Error('desktop welcome: selected Host is not registered for this tenant')
+      }
+      if (directory.activeHostId !== hostId) {
+        stage = 'Host selection'
+        await accountBackend.selectHostConnection(hostId)
+        stage = 'Host directory refresh'
+        directory = await accountBackend.getHostDirectory()
+        if (directory.activeHostId !== hostId) {
+          throw new Error('desktop welcome: selected Host was not confirmed by the account')
+        }
+      }
+      stage = 'Host endpoint validation'
+      const selectedHost = directory.hosts.find(host => host.id === hostId)
+      if (selectedHost === undefined) throw new Error('desktop welcome: selected Host is unavailable')
+      const target = new URL(selectedHost.endpoint)
+      const localHostOrigin = hostUrl === undefined ? null : new URL(hostUrl).origin
+      const localTarget = target.origin === localHostOrigin
+      if (['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) && !localTarget) {
+        throw new Error('desktop welcome: a loopback Host can only be opened on its own Desktop')
+      }
+      if (localTarget) {
+        await enterLocalAgent(directory.activeHostId)
+        return
+      }
+      const allowedOrigins = new Set(directory.hosts.map(host => new URL(host.endpoint).origin))
+      if (!allowedOrigins.has(target.origin)) throw new Error('desktop welcome: selected Host is not in the account registry')
+      target.pathname = '/'
+      target.search = ''
+      target.hash = ''
+      target.searchParams.set('dsh_client', '1')
+      target.searchParams.set('dsh_surface', 'web')
+      target.searchParams.set('tenant_id', account.activeTenantId)
+      localAgentMode = false
+      localAgentHostBaseline = null
+      linkedHostOrigins.clear()
+      for (const origin of allowedOrigins) linkedHostOrigins.add(origin)
+      stage = 'account browser session sync'
+      try {
+        await uouoWindows.syncAccountSession(await accountBackend.getServiceOrigin())
+      } catch (error) {
+        console.warn('desktop: Uouo Work browser session could not be shared with the linked Host',
+          error instanceof Error ? error.name : 'non-error rejection')
+      }
+      uouoWindows.closeOffice(false)
+      const owner = mainWindow ?? createMainWindow()
+      stage = 'remote Host navigation'
+      await navigateMain(target.href)
+      if (quitting || recovery.active || owner.isDestroyed()) return
+      enteredWorkspace = true
+      refreshApplicationMenu()
+      if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) welcomeWindow.close()
+      welcomeWindow = undefined
+      owner.show()
+      owner.focus()
+    } catch (error) {
+      console.error('desktop: registered Agent Host could not be opened', {
+        stage,
+        errorName: error instanceof Error ? error.name : 'non-error rejection',
+        errorCode: error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined,
+      })
+      throw error
+    }
+  }
+  const applyAgentTarget = async (target: Exclude<PendingAgentTarget, 'selected'>): Promise<void> => {
+    const accountBackend = welcomeBackend?.account
+    if (accountBackend === undefined) throw new Error('desktop welcome: account backend unavailable')
+    if (target === 'local') {
+      await enterLocalAgent(localAgentHostBaseline)
+      return
+    }
+    if (target === 'cloud') {
+      const account = await accountBackend.getSnapshot()
+      if (account.status !== 'signed-in' || account.activeTenantId === null) {
+        throw new Error('desktop welcome: an active Uouo Work tenant is required for the cloud Agent')
+      }
+      const cloud = resolveCloudAgentHost(await accountBackend.getHostDirectory())
+      if (cloud === undefined) throw new Error('desktop welcome: no cloud Agent Host is registered for the active tenant')
+      await navigateRegisteredAgentHost(cloud.id)
+      return
+    }
+    await navigateRegisteredAgentHost(target.hostId)
+  }
+  const startAgentTargetLogin = async (target: PendingAgentTarget): Promise<void> => {
+    const accountBackend = welcomeBackend?.account
+    if (accountBackend === undefined) throw new Error('desktop welcome: account backend unavailable')
+    if (target === 'local') localAgentMode = true
+    else if (target !== 'selected') {
+      localAgentMode = false
+      localAgentHostBaseline = null
+    }
+    const account = await accountBackend.getSnapshot()
+    returnToAgentAfterUouoLogin = true
+    pendingAgentTargetAfterUouoLogin = target
+    try {
+      if (account.attempt?.phase === 'waiting') {
+        if (uouoWindows.focusAuthorization()) return
+        agentLoginAttemptAfterUouoLogin = undefined
+        await accountBackend.cancelLogin(account.attempt.id)
+        uouoLoginUrls.delete(account.attempt.id)
+      }
+      await startUouoSignIn(undefined, true)
+    } catch (error) {
+      returnToAgentAfterUouoLogin = false
+      pendingAgentTargetAfterUouoLogin = undefined
+      agentLoginAttemptAfterUouoLogin = undefined
+      throw error
+    }
+  }
+  const openLocalAgent = async (): Promise<void> => {
+    await startAgentTargetLogin('local')
+  }
+  const openCloudAgent = async (): Promise<void> => {
+    await startAgentTargetLogin('cloud')
+  }
+  const openRegisteredAgentHost = async (hostId: UouoHostConnectionId): Promise<void> => {
+    await startAgentTargetLogin({ hostId })
+  }
+  const openSelectedAgentTarget = async (): Promise<void> => {
+    const accountBackend = welcomeBackend?.account
+    if (accountBackend === undefined) { await openLocalAgent(); return }
+    const account = await accountBackend.getSnapshot()
+    if (account.status !== 'signed-in' || account.activeTenantId === null) { await openLocalAgent(); return }
+    if (localAgentMode) {
+      await enterLocalAgent(localAgentHostBaseline)
+      return
+    }
+    const directory = await accountBackend.getHostDirectory()
+    const target = resolveDesktopAgentTarget(directory, {
+      enabled: localAgentMode,
+    })
+    if (target.kind === 'local') await enterLocalAgent(directory.activeHostId)
+    else await navigateRegisteredAgentHost(target.host.id)
+  }
+  resumeAgentAfterUouoLogin = async () => {
+    if (!returnToAgentAfterUouoLogin || welcomeBackend === undefined) return
+    const account = await welcomeBackend.account.getSnapshot()
+    if (account.status !== 'signed-in' || account.attempt !== null) return
+    const pendingTarget = pendingAgentTargetAfterUouoLogin ?? 'selected'
+    uouoWindows.closeOffice(false)
+    if (pendingTarget === 'selected') await openSelectedAgentTarget()
+    else await applyAgentTarget(pendingTarget)
+    returnToAgentAfterUouoLogin = false
+    pendingAgentTargetAfterUouoLogin = undefined
+    agentLoginAttemptAfterUouoLogin = undefined
+  }
   let openingWelcome: Promise<void> | undefined
-  const showWelcome = (): Promise<void> => {
+  showWelcome = (): Promise<void> => {
     if (quitting) return Promise.resolve()
     if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) {
       if (!welcomeWindow.isVisible()) void track('auth_page_view', {})
@@ -1620,6 +1931,7 @@ async function main(): Promise<void> {
       return Promise.resolve()
     }
     openingWelcome ??= (async () => {
+      const workspaceWasEnteredBeforeOpen = enteredWorkspace
       welcomeWindow = await openWelcomeWindow(locale, {
         analytics: track,
         analyticsEnabled: readAnalyticsPolicy,
@@ -1629,35 +1941,29 @@ async function main(): Promise<void> {
           return Promise.resolve(notice)
         },
         startSignIn: async () => {
-          if (welcomeBackend === undefined) throw new Error('desktop welcome: backend unavailable')
-          const account = welcomeBackend.account
-          const request = await account.startLogin()
-          uouoLoginUrls.set(request.attemptId, request.authorizeUrl)
-          try {
-            const origin = new URL(request.authorizeUrl).origin
-            await uouoWindows.openAuthorization(request.authorizeUrl, request.redirectUri, origin)
-          } catch (error) {
-            if (error instanceof UouoAuthorizationPageLoadError) {
-              console.error('desktop Uouo authorization page failed to load', error.code)
-              uouoWindows.closeAuthorization()
-              try { await shell.openExternal(request.authorizeUrl) }
-              catch (fallbackError) {
-                console.error('desktop Uouo system browser fallback failed',
-                  fallbackError instanceof Error ? fallbackError.name : 'non-error rejection')
-                focusPrimaryWindow()
-              }
-              return account.getSnapshot()
-            }
-            await account.cancelLogin(request.attemptId).catch(() => undefined)
-            uouoLoginUrls.delete(request.attemptId)
-            throw error
-          }
-          return account.getSnapshot()
+          return startUouoSignIn()
         },
+        getAccountState: async () => {
+          if (welcomeBackend === undefined) throw new Error('desktop welcome: backend unavailable')
+          return welcomeBackend.account.getSnapshot()
+        },
+        getHostDirectory: async () => {
+          if (welcomeBackend === undefined) throw new Error('desktop welcome: backend unavailable')
+          return welcomeBackend.account.getHostDirectory()
+        },
+        getLocalAgentTarget: async () => ({ enabled: localAgentMode, activeHostId: localAgentHostBaseline }),
+        openLocalAgent,
+        openCloudAgent,
+        openAgentHost: openRegisteredAgentHost,
         cancelSignIn: async (id) => {
           if (welcomeBackend === undefined) throw new Error('desktop welcome: backend unavailable')
           const state = await welcomeBackend.account.cancelLogin(id)
           uouoLoginUrls.delete(id)
+          if (agentLoginAttemptAfterUouoLogin === id) {
+            returnToAgentAfterUouoLogin = false
+            pendingAgentTargetAfterUouoLogin = undefined
+            agentLoginAttemptAfterUouoLogin = undefined
+          }
           uouoWindows.closeAuthorization()
           return state
         },
@@ -1676,16 +1982,18 @@ async function main(): Promise<void> {
           const saved = await welcomeBackend.save(apiKey)
           return saved
         },
-        skip: async () => {
-          if (welcomeBackend === undefined || (await welcomeBackend.account.getSnapshot()).status !== 'signed-in') return
-          await enterWorkspace()
-        },
+        skip: () => Promise.resolve(),
       })
       const window = welcomeWindow
       if (process.platform === 'linux') bindLinuxClose(window, () => enteredWorkspace)
       window.once('closed', () => {
         void welcomeBackend?.account.getSnapshot().then((state) => {
           if (state.attempt !== null && !enteredWorkspace) {
+            if (agentLoginAttemptAfterUouoLogin === state.attempt.id) {
+              returnToAgentAfterUouoLogin = false
+              pendingAgentTargetAfterUouoLogin = undefined
+              agentLoginAttemptAfterUouoLogin = undefined
+            }
             uouoWindows.closeAuthorization()
             uouoLoginUrls.delete(state.attempt.id)
             return welcomeBackend?.account.cancelLogin(state.attempt.id)
@@ -1695,34 +2003,151 @@ async function main(): Promise<void> {
       })
       window.once('closed', () => {
         if (welcomeWindow === window) welcomeWindow = undefined
-        if (enteredWorkspace || recovery.active || (process.platform === 'linux' && (quitting || shellInstallerOwnsQuit || sessionEnding))) return
+        if (recovery.active || (process.platform === 'linux' && (quitting || shellInstallerOwnsQuit || sessionEnding))) return
+        if (enteredWorkspace) {
+          if (!quitting && !shellInstallerOwnsQuit && !sessionEnding && mainWindow !== undefined && !mainWindow.isDestroyed()) {
+            mainWindow.show()
+            mainWindow.focus()
+          }
+          return
+        }
         // Nothing runs before the workspace opens. macOS keeps the Dock convention and drops the
         // unused main window so the next activation rebuilds the welcome; elsewhere the close quits.
         if (process.platform === 'darwin') mainWindow?.destroy()
         else app.quit()
       })
-      if (isQuitting() || recovery.active || enteredWorkspace) window.close()
+      if (isQuitting() || recovery.active || (!workspaceWasEnteredBeforeOpen && enteredWorkspace)) window.close()
       else mainWindow?.hide()
     })().finally(() => { openingWelcome = undefined })
     return openingWelcome
   }
   let signOutCleanup: Promise<void> | undefined
-  const completeUnifiedSignOut = (): Promise<void> => {
+  let pendingSignOutOrigin: string | undefined
+  let pendingSignOutEmail: string | undefined
+  const completeUnifiedSignOut = (origin?: string, email?: string): Promise<void> => {
+    if (origin !== undefined) pendingSignOutOrigin = origin
+    if (email !== undefined) pendingSignOutEmail = email
     signOutCleanup ??= (async () => {
       enteredWorkspace = false
+      localAgentMode = false
+      localAgentHostBaseline = null
+      returnToAgentAfterUouoLogin = false
+      pendingAgentTargetAfterUouoLogin = undefined
+      agentLoginAttemptAfterUouoLogin = undefined
+      const linkedOrigins = [...linkedHostOrigins]
+      linkedHostOrigins.clear()
+      if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) welcomeWindow.hide()
+      if (mainWindow !== undefined && !mainWindow.isDestroyed()) mainWindow.hide()
       uouoWindows.closeAuthorization()
       uouoWindows.closeOffice(false)
-      if (welcomeBackend !== undefined) {
-        const origin = await welcomeBackend.account.getServiceOrigin()
-        await uouoWindows.clearAccountStorage(origin)
+      const loginOrigin = pendingSignOutOrigin ?? lastKnownUouoOrigin
+      const loginEmail = pendingSignOutEmail ?? lastKnownUouoEmail
+      if (loginOrigin !== undefined || linkedOrigins.length > 0) {
+        try {
+          if (loginOrigin !== undefined) await uouoWindows.clearAccountStorage(loginOrigin)
+          await uouoWindows.clearDefaultSessionOrigins(linkedOrigins)
+        } catch (error) {
+          console.error('desktop Uouo sign-out browser storage cleanup failed',
+            error instanceof Error ? error.name : 'non-error rejection')
+          if (quitting) return
+          const owner = mainWindow === undefined || mainWindow.isDestroyed() ? createMainWindow() : mainWindow
+          try {
+            await navigateMain(applicationUrl)
+            owner.show()
+            owner.focus()
+            await ordinaryMessageBox({ type: 'error', title: locale.messages.uouoworkSignOutCleanupFailedTitle,
+              message: locale.messages.uouoworkSignOutCleanupFailed }, owner)
+          } catch (noticeError) {
+            if (!owner.isDestroyed()) { owner.show(); owner.focus() }
+            console.error('desktop Uouo sign-out cleanup notice failed',
+              noticeError instanceof Error ? noticeError.name : 'non-error rejection')
+          }
+          return
+        }
       }
       uouoLoginUrls.clear()
       refreshApplicationMenu()
-      if (!quitting) await showWelcome()
-    })().finally(() => { signOutCleanup = undefined })
+      if (quitting) return
+      if (loginOrigin === undefined) {
+        await showWelcome()
+        return
+      }
+      const owner = mainWindow === undefined || mainWindow.isDestroyed() ? createMainWindow() : mainWindow
+      try {
+        await navigateMain(applicationUrl)
+        await uouoWindows.openLoginPage(owner, loginOrigin, loginEmail)
+      }
+      catch (error) {
+        owner.show()
+        owner.focus()
+        console.error('desktop Uouo login view failed to load', error instanceof Error ? error.name : 'non-error rejection')
+        try {
+          await ordinaryMessageBox({ type: 'error', title: locale.messages.uouoworkLoginPageFailedTitle,
+            message: locale.messages.uouoworkLoginPageFailed }, owner)
+        } catch (noticeError) {
+          console.error('desktop Uouo login failure notice could not be shown',
+            noticeError instanceof Error ? noticeError.name : 'non-error rejection')
+        }
+      }
+    })().finally(() => {
+      signOutCleanup = undefined
+      pendingSignOutOrigin = undefined
+      pendingSignOutEmail = undefined
+      lastKnownUouoOrigin = undefined
+      lastKnownUouoEmail = undefined
+    })
     return signOutCleanup
   }
-  const openOfficeMode = async (page: UouoWorkPage = 'messages'): Promise<void> => {
+  const logoutUouowork = async (): Promise<void> => {
+    if (welcomeBackend === undefined) throw new Error('desktop Uouo account is unavailable')
+    const account = welcomeBackend.account
+    const snapshot = await account.getSnapshot()
+    const origin = await account.getServiceOrigin()
+    const email = snapshot.status === 'signed-in' ? snapshot.user?.email : undefined
+    pendingSignOutOrigin = origin
+    pendingSignOutEmail = email
+    uouoWindows.closeOffice(false)
+    mainWindow?.hide()
+    await uouoWindows.logoutBrowserSession(origin)
+    await account.logout()
+    await completeUnifiedSignOut(origin, email)
+  }
+  ipcMain.handle(DESKTOP_IPC.uouoworkLogout, async (event) => {
+    assertProductSender(event)
+    await logoutUouowork()
+  })
+  ipcMain.handle(DESKTOP_IPC.hostUouoworkLogout, async (event) => {
+    await assertLinkedHostSender(event)
+    await logoutUouowork()
+  })
+  ipcMain.handle(DESKTOP_IPC.hostUouoworkOfficeOpen, async (event, action: unknown) => {
+    await assertLinkedHostSender(event)
+    if (!isUouoOfficeAction(action)) throw new Error('desktop Uouo action: invalid destination')
+    await openOfficeMode('messages', action)
+  })
+  const startUouoSignIn = async (tenantId?: UouoTenantId, returnToAgentOnClose = false) => {
+    if (welcomeBackend === undefined) throw new Error('desktop welcome: backend unavailable')
+    const account = welcomeBackend.account
+    const snapshot = await account.getSnapshot()
+    const request = snapshot.status === 'signed-in' && snapshot.activeTenantId !== null
+      ? await account.startHostLinkReauthentication(tenantId ?? snapshot.activeTenantId)
+      : await account.startLogin(tenantId)
+    if (returnToAgentOnClose) agentLoginAttemptAfterUouoLogin = request.attemptId
+    const origin = new URL(request.authorizeUrl).origin
+    try {
+      const loginUrl = createUouoLoginUrl(request.authorizeUrl, origin)
+      uouoLoginUrls.set(request.attemptId, loginUrl)
+      if (hostUrl === undefined) throw new Error('desktop welcome: Host is unavailable')
+      await uouoWindows.openAuthorizationInSystemBrowser(request.authorizeUrl, request.redirectUri, origin,
+        `http://127.0.0.1:${String(DESKTOP_UOUO_CALLBACK_PORT)}`)
+    } catch (error) {
+      await account.cancelLogin(request.attemptId).catch(() => undefined)
+      uouoLoginUrls.delete(request.attemptId)
+      throw error
+    }
+    return account.getSnapshot()
+  }
+  const openOfficeMode = async (page: UouoWorkPage = 'messages', action?: DesktopUouoOfficeAction): Promise<void> => {
     if (welcomeBackend === undefined) {
       await showWelcome()
       return
@@ -1730,28 +2155,84 @@ async function main(): Promise<void> {
     const account = await welcomeBackend.account.getSnapshot()
     if (account.status !== 'signed-in') { await showWelcome(); return }
     const owner = mainWindow ?? createMainWindow()
-    await uouoWindows.openOffice(owner, await welcomeBackend.account.getServiceOrigin(), account.activeTenantId, page)
+    let handoff: UouoOfficeSessionHandoff
+    try {
+      handoff = await welcomeBackend.account.createOfficeSessionHandoff()
+    } catch (error) {
+      console.error('desktop Office: Uouo Work sign-in handoff failed', error instanceof Error ? error.name : 'non-error rejection')
+      const isChinese = locale.id === 'zh-CN'
+      await dialog.showMessageBox(owner, {
+        type: 'warning',
+        title: isChinese ? '无法打开办公模式' : 'Could not open Office mode',
+        message: isChinese
+          ? '无法同步 Uouo Work 登录状态。请返回 Agent 模式重新登录后重试。'
+          : 'Could not sync your Uouo Work sign-in. Return to Agent mode, sign in again, and retry.',
+        buttons: [isChinese ? '确定' : 'OK'],
+      })
+      return
+    }
+    await uouoWindows.openOffice(owner, await welcomeBackend.account.getServiceOrigin(), account.activeTenantId, handoff, page, action)
   }
   toggleUouoOffice = async () => {
     if (uouoWindows.isOfficeOpen()) uouoWindows.closeOffice(true)
     else await openOfficeMode()
   }
+  const keepLocalAgentSelectionAfterTenantSwitch = async (): Promise<void> => {
+    if (!localAgentMode || welcomeBackend === undefined) return
+    const account = await welcomeBackend.account.getSnapshot()
+    if (account.status !== 'signed-in' || account.activeTenantId === null) return
+    const directory = await welcomeBackend.account.getHostDirectory()
+    if (localAgentMode) localAgentHostBaseline = directory.activeHostId
+  }
   handleUouoModeAction = async (action) => {
     if (action.mode === 'agent') {
-      if (welcomeBackend === undefined || (await welcomeBackend.account.getSnapshot()).status !== 'signed-in') {
+      if (welcomeBackend === undefined) {
+        uouoWindows.closeOffice(true)
         await showWelcome()
         return
       }
+      const snapshot = await welcomeBackend.account.getSnapshot()
+      if (snapshot.status !== 'signed-in') {
+        try {
+          if (snapshot.attempt?.phase === 'waiting') {
+            returnToAgentAfterUouoLogin = true
+            pendingAgentTargetAfterUouoLogin = localAgentMode ? 'local' : 'selected'
+            if (uouoWindows.focusAuthorization()) return
+            agentLoginAttemptAfterUouoLogin = undefined
+            await welcomeBackend.account.cancelLogin(snapshot.attempt.id)
+            uouoLoginUrls.delete(snapshot.attempt.id)
+          }
+          returnToAgentAfterUouoLogin = true
+          pendingAgentTargetAfterUouoLogin = localAgentMode ? 'local' : 'selected'
+          await startUouoSignIn(action.tenantId === undefined ? undefined : brandString<UouoTenantId>(action.tenantId), true)
+        } catch (error) {
+          returnToAgentAfterUouoLogin = false
+          pendingAgentTargetAfterUouoLogin = undefined
+          agentLoginAttemptAfterUouoLogin = undefined
+          console.error('desktop Uouo Agent sign-in failed', error instanceof Error ? error.name : 'non-error rejection')
+          const owner = mainWindow
+          if (owner !== undefined && !owner.isDestroyed()) {
+            await ordinaryMessageBox({ type: 'error', title: locale.messages.uouoworkLoginPageFailedTitle,
+              message: locale.messages.uouoworkLoginPageFailed }, owner)
+          }
+        }
+        return
+      }
       uouoWindows.closeOffice(true)
+      if (action.tenantId !== undefined) {
+        await welcomeBackend.account.switchTenant(brandString<UouoTenantId>(action.tenantId))
+        await keepLocalAgentSelectionAfterTenantSwitch()
+      }
+      await openSelectedAgentTarget()
       return
     }
-    if (welcomeBackend === undefined) throw new Error('desktop Uouo account is unavailable')
     if (action.mode === 'tenant') {
+      if (welcomeBackend === undefined) throw new Error('desktop Uouo account is unavailable')
       await welcomeBackend.account.switchTenant(brandString<UouoTenantId>(action.tenantId))
+      await keepLocalAgentSelectionAfterTenantSwitch()
       return
     }
-    await welcomeBackend.account.logout()
-    await completeUnifiedSignOut()
+    await logoutUouowork()
   }
   const openInitialWindow = async (): Promise<void> => {
     if (quitting || recovery.active) return
@@ -1762,13 +2243,10 @@ async function main(): Promise<void> {
     writeDesktopLocaleCache(app.getPath('userData'), locale.id)
     windowsLanguage = locale.id
     refreshApplicationMenu()
-    if (!enteredWorkspace && needsWelcome({ loggedIn: state.loggedIn, hasApiKey: state.hasApiKey })) {
-      // A later login must retain its own activation policy instead of replaying startup focus.
-      raiseAfterUpdate = false
-      await showWelcome()
-    } else {
-      await enterWorkspace()
-    }
+    if (enteredWorkspace) return
+    // Desktop Agent placement is selected after Uouo Work state is available.
+    raiseAfterUpdate = false
+    await showWelcome()
   }
   if (process.platform === 'linux' && app.isPackaged && process.env.APPIMAGE) {
     appImageWork = appImageWork.then(async () => {
@@ -1813,7 +2291,20 @@ async function main(): Promise<void> {
       void handleUouoModeAction(action).catch((error: unknown) => { console.error('desktop Uouo mode action failed', error) })
       return
     }
-    if (value === 'dsh://open' || value === 'dsh://open/') focusPrimaryWindow()
+    if (value === 'dsh://open' || value === 'dsh://open/') {
+      focusPrimaryWindow()
+      if (returnToAgentAfterUouoLogin) {
+        void resumeAgentAfterUouoLogin().catch(async (error: unknown) => {
+          console.error('desktop Uouo Agent sign-in could not open the selected Host',
+            error instanceof Error ? error.name : 'non-error rejection')
+          const owner = mainWindow
+          if (owner !== undefined && !owner.isDestroyed()) {
+            await ordinaryMessageBox({ type: 'error', title: locale.messages.welcomeAgentTargetOpenFailedTitle,
+              message: locale.messages.welcomeAgentTargetsFailed }, owner)
+          }
+        })
+      }
+    }
   }
   routeDesktopDeepLink = dispatchDeepLink
 

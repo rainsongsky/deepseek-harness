@@ -16,6 +16,9 @@ const CLIENT_BUILD_ENV_PREFIX = 'DSH_CLIENT_'
 /** Non-public selector used by build orchestration to request a named client profile. */
 export const CLIENT_BUILD_PROFILE_SELECTOR = 'DSH_BUILD_CLIENT_PROFILE'
 
+/** Client title used by local Web and Desktop builds when the caller supplies no title. */
+export const DEFAULT_LOCAL_CLIENT_TITLE = 'Agent - Uouo.work'
+
 /** Public client environment required by official DSH artifacts. */
 const OFFICIAL_CLIENT_BUILD_ENVIRONMENT = {
   DSH_CLIENT_BUILD_PROFILE: 'official',
@@ -111,7 +114,8 @@ export function repositoryGitDirty(root: string): boolean | undefined {
 
 /**
  * Resolve the public environment for a complete default build from one checkout.
- * Repository-owned metadata replaces inherited values; other public values pass through.
+ * Repository-owned metadata replaces inherited values; other public values pass through, with the local
+ * client title supplied when the caller omits it.
  * @param root - repository root supplying version and Git metadata.
  * @param environment - caller environment supplying optional commit and public extensions.
  * @returns complete public client environment for the default build.
@@ -127,6 +131,7 @@ export function repositoryClientBuildEnvironment(
   const dirty = repositoryGitDirty(root)
   return {
     ...inherited,
+    DSH_CLIENT_TITLE: inherited.DSH_CLIENT_TITLE ?? DEFAULT_LOCAL_CLIENT_TITLE,
     DSH_CLIENT_COMMIT_HASH: repositoryCommitHash(root, environment),
     ...(dirty === true ? { DSH_CLIENT_GIT_DIRTY: 'true' } : {}),
     DSH_CLIENT_VERSION: repositoryVersion(root),
@@ -181,8 +186,8 @@ function clientBuildEnvironment(environment: NodeJS.ProcessEnv): ClientBuildEnvi
 
 /**
  * Resolve the exact public environment selected for a complete client build.
- * Named profiles discard inherited public overrides. Local builds retain the supplied
- * commit, version, and true dirty marker; repositoryClientBuildEnvironment supplies that metadata.
+ * Named profiles discard inherited public overrides. The local profile uses the default local client title and keeps
+ * repository commit, version, and true dirty metadata; repositoryClientBuildEnvironment supplies those values.
  * @param environment - parent process environment.
  * @param profile - explicit profile, or the non-public selector when omitted.
  * @returns the inherited public values when no profile is selected, otherwise the named profile.
@@ -206,6 +211,7 @@ export function resolveClientBuildEnvironment(
       DSH_CLIENT_VERSION: version,
       ...(profile === 'official' ? OFFICIAL_CLIENT_BUILD_ENVIRONMENT : {
         DSH_CLIENT_BUILD_PROFILE: 'local',
+        DSH_CLIENT_TITLE: DEFAULT_LOCAL_CLIENT_TITLE,
         ...(environment.DSH_CLIENT_GIT_DIRTY === 'true' ? { DSH_CLIENT_GIT_DIRTY: 'true' } : {}),
       }),
     }

@@ -32,12 +32,12 @@ function sessionSeqCursor(value: number): SessionSeqCursor {
 }
 
 /**
- * List arrival lifecycle, orthogonal to the pull-activity `state` axis:
- * `pending` (no successful pull yet — an empty items array means "nothing
- * arrived", not "nothing exists") → `ready` (at least one pull landed).
- * Monotone: `ready` never steps back — later pull failures and reconnect
- * re-pulls ride the `state`/`error` axis, which is where failure is modeled
- * (no `error` phase here; that would duplicate `state`).
+ * List arrival lifecycle for the current catalog scope, orthogonal to the
+ * pull-activity `state` axis: `pending` (no successful pull for this scope —
+ * an empty items array means "nothing arrived", not "nothing exists") →
+ * `ready` (at least one pull landed). A catalog replacement starts a new
+ * scope and resets the phase; later failures and reconnect pulls stay on the
+ * `state`/`error` axis.
  */
 export type SessionListPhase = 'pending' | 'ready'
 
@@ -106,7 +106,7 @@ export class SessionManager {
   private readonly projectionStores = new Map<SessionId, ProjectionValueStore>()
   private summaries: SessionSummary[] = []
   private listState: 'idle' | 'loading' | 'error' = 'idle'
-  /** Arrival phase; the pending → ready edge fires on the first successful pull (see SessionListPhase). */
+  /** Current-scope arrival phase; a catalog replacement resets it to pending (see SessionListPhase). */
   private listPhase: SessionListPhase = 'pending'
   private listError: RemoteFailure | null = null
   private listInflight: Promise<void> | null = null
@@ -391,8 +391,22 @@ export class SessionManager {
 
   // ---- List API ----
 
-  /** Full refresh via session.list (single-flight within one Host generation). */
-  refreshList(): Promise<void> {
+  /**
+   * Full refresh via session.list (single-flight within one Host generation).
+   * @param options - replace the previous Host catalog before loading.
+   * @returns completion of the single-flight list request.
+   */
+  refreshList(options: { replaceCatalog?: boolean } = {}): Promise<void> {
+    const replaceCatalog = options.replaceCatalog === true
+    if (replaceCatalog) {
+      this.listMutations = null
+      this.listInflight = null
+      this.summaries = []
+      this.engagedSessions.clear()
+      this.entryCache.clear()
+      this.itemsCache = []
+      this.listPhase = 'pending'
+    }
     if (this.listInflight !== null) return this.listInflight
     this.listState = 'loading'
     this.listError = null
@@ -405,7 +419,7 @@ export class SessionManager {
         const result = await this.remote.session.list({})
         if (this.listMutations !== mutations) return
         if (result.ok) {
-          const baseline: SessionSummary[] = this.listPhase === 'pending'
+          const baseline: SessionSummary[] = replaceCatalog || this.listPhase === 'pending'
             ? [...result.value.items]
             : mergeOrderedBaseline(established, result.value.items, summary => summary.sessionId)
           // A removal supersedes running observed in the pull, including after re-addition.

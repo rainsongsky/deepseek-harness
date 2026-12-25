@@ -29,7 +29,7 @@ Mount this plugin when the model should interpret unqualified dates and times in
 
 ### What the model gets
 
-Each injected reading is a `<system-reminder>` block, which marks it as injected context rather than user input. The block has three lines: an ISO-shaped timestamp with numeric offset and IANA zone, the browser-zone policy for the request, and the elapsed duration in compact whole-second units. Step 1 measures from the latest preceding model-visible message; later steps measure from the preceding time-context event in the same turn. A missing baseline reports `unavailable`, and backward wall-clock movement clamps elapsed time to zero.
+Each injected reading is a `<system-reminder>` block, which marks it as injected context rather than user input. The block has three lines: an ISO-shaped timestamp with numeric offset, IANA zone, and explicit local weekday, the browser-zone policy for the request, and the elapsed duration in compact whole-second units. Step 1 measures from the latest preceding model-visible message; later steps measure from the preceding time-context event in the same turn. A missing baseline reports `unavailable`, and backward wall-clock movement clamps elapsed time to zero.
 
 ### Configuration
 
@@ -102,7 +102,7 @@ Read these pages when the package-level contract is not enough. They move from t
 
 #### What the model sees
 
-Each injected message wraps three lines in a `<system-reminder>` block. `<timestamp>` is an ISO-shaped timestamp with numeric offset and IANA zone; durations use compact whole-second units.
+Each injected message wraps three lines in a `<system-reminder>` block. `<timestamp>` is an ISO-shaped timestamp with numeric offset, IANA zone, and the explicit local weekday in English and Chinese so the model does not have to derive it from the date; durations use compact whole-second units.
 
 ##### First step
 

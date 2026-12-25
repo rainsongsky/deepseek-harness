@@ -4,7 +4,9 @@
  */
 
 import { Context } from '@deepseek-ai/cordis'
-import { z } from 'zod'
+import { mkdir, realpath } from 'node:fs/promises'
+import { isAbsolute, relative, sep, win32 } from 'node:path'
+import z from '@deepseek-ai/schemastery'
 import { errorMessage } from '@deepseek-ai/dsh-error'
 import { DirectoryPickerError } from '@deepseek-ai/dsh-host-directory-picker'
 import type {
@@ -15,10 +17,24 @@ import type {
 import type { DirectoryListing } from '@deepseek-ai/dsh-host-directory-picker/types'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { RemoteErrorCode } from '@deepseek-ai/dsh-typert-protocol'
+import { z as zod } from 'zod'
+import { userWorkspacePaths } from './user-workspace-paths.ts'
+import { workspaceCallerScope } from './caller-scope.ts'
 
-const createDirectoryRequestSchema = z.object({
-  path: z.string(),
-  name: z.string(),
+/** Directory policy shared with Workspace first-use initialization. */
+interface Config {
+  /** Override the system Documents directory with a fully qualified path. */
+  documentsDirectory?: string
+  /** Maximum duration of the operating system's Documents lookup. */
+  documentsLookupTimeoutMs?: number
+}
+
+/** Directory policy after schema defaults have been applied. */
+type ResolvedConfig = Config & { documentsLookupTimeoutMs: number }
+
+const createDirectoryRequestSchema = zod.object({
+  path: zod.string(),
+  name: zod.string(),
 }).refine(
   request => request.name.trim() !== '' && request.name !== '.' && request.name !== '..'
     && !/[/\\]/.test(request.name),
@@ -42,9 +58,20 @@ declare module '@deepseek-ai/cordis' {
 export class DirectoryPickerController extends TypertRemoteService {
   static inject = ['directoryPicker']
 
-  /** @param ctx - Host context carrying the composed directory-picking backend. */
-  constructor(ctx: Context) {
+  static Config: z<Config, ResolvedConfig> = z.object({
+    documentsDirectory: z.string(),
+    documentsLookupTimeoutMs: z.natural().min(1).default(10_000),
+  })
+
+  private readonly config: ResolvedConfig
+
+  /**
+   * @param ctx - Host context carrying the composed directory-picking backend.
+   * @param config - Workspace directory policy.
+   */
+  constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'directoryPickerController', { namespace: 'directoryPicker' })
+    this.config = DirectoryPickerController.Config(config)
   }
 
   /**
@@ -64,26 +91,35 @@ export class DirectoryPickerController extends TypertRemoteService {
 
   /**
    * List one directory level for a Remote caller's in-app browser.
-   * @param path - absolute directory to list; absent lists the home directory.
+   * @param path - absolute directory to list; absent selects the Host home for the owner or the active tenant root
+   *   for a verified Uouo Work user.
    * @param signal - caller lifetime; abort stops the backend's scan instead of
    *   letting it outlive a disconnected caller.
-   * @returns the level's listing with its ancestry.
+   * @returns the level's listing; a verified Uouo Work user's ancestry starts at that account's active tenant root.
    */
   @Remote('list')
   async list(path: string | undefined, signal: AbortSignal): Promise<DirectoryListing> {
     const capability = this.requireCapability('browse', 'list')
     try {
-      return await capability.list(path, signal)
+      const scope = workspaceCallerScope(this.ctx)
+      if (scope.kind !== 'uouowork-user') return await capability.list(path, signal)
+      const root = await this.userRoot(scope.userId, scope.tenantId, scope.origin, AbortSignal.any([
+        signal, AbortSignal.timeout(this.config.documentsLookupTimeoutMs),
+      ]))
+      const target = await this.userDirectory(path ?? root, root, 'list')
+      const listing = await capability.list(target, signal)
+      return this.confineListing(listing, root)
     } catch (error: unknown) {
+      if (error instanceof RemoteError) throw error
       throw cancellableFailure(error, signal, 'directory listing was aborted')
     }
   }
 
   /**
    * Create one child directory for a Remote caller's in-app browser.
-   * @param path - absolute existing parent directory.
+   * @param path - absolute existing parent directory; a verified Uouo Work user must name a directory below their active tenant root.
    * @param name - single non-blank path segment.
-   * @returns the created directory's absolute path.
+   * @returns the created directory's absolute path, below the active tenant root for a verified Uouo Work user.
    */
   @Remote('createDirectory')
   async createDirectory(path: string, name: string): Promise<string> {
@@ -97,10 +133,54 @@ export class DirectoryPickerController extends TypertRemoteService {
     }
     const capability = this.requireCapability('browse', 'createDirectory')
     try {
-      return await capability.createDirectory(request.data.path, request.data.name)
+      const scope = workspaceCallerScope(this.ctx)
+      if (scope.kind !== 'uouowork-user') {
+        return await capability.createDirectory(request.data.path, request.data.name)
+      }
+      const root = await this.userRoot(
+        scope.userId, scope.tenantId, scope.origin, AbortSignal.timeout(this.config.documentsLookupTimeoutMs),
+      )
+      const parent = await this.userDirectory(request.data.path, root, 'createDirectory')
+      const created = await capability.createDirectory(parent, request.data.name)
+      return await this.userDirectory(created, root, 'createDirectory')
     } catch (error: unknown) {
+      if (error instanceof RemoteError) throw error
       throw browseFailure(error)
     }
+  }
+
+  /** Create the user's active tenant root and return its canonical path. */
+  private async userRoot(userId: string, tenantId: string, origin: string, signal: AbortSignal): Promise<string> {
+    const { root } = await userWorkspacePaths(this.config.documentsDirectory, userId, tenantId, origin, signal)
+    await mkdir(root, { recursive: true })
+    return await realpath(root)
+  }
+
+  /** Resolve an existing path and reject every path outside the caller's tenant root. */
+  private async userDirectory(path: string, root: string, operation: 'list' | 'createDirectory'): Promise<string> {
+    const fullyQualified = process.platform === 'win32'
+      ? win32.isAbsolute(path) && /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/.test(path)
+      : isAbsolute(path)
+    if (!fullyQualified) throw scopedDirectoryFailure(path, operation)
+    let target: string
+    try {
+      target = await realpath(path)
+    } catch (error: unknown) {
+      if (error instanceof RemoteError) throw error
+      throw scopedDirectoryFailure(path, operation, error)
+    }
+    const distance = relative(root, target)
+    if (distance === '..' || distance.startsWith(`..${sep}`) || isAbsolute(distance)) {
+      throw scopedDirectoryFailure(path, operation)
+    }
+    return target
+  }
+
+  /** Hide host ancestors from the user's breadcrumb list and root Home there. */
+  private confineListing(listing: DirectoryListing, root: string): DirectoryListing {
+    const rootIndex = listing.crumbs.findIndex(crumb => crumb.path === root)
+    if (rootIndex === -1) throw scopedDirectoryFailure(listing.path, 'list')
+    return { ...listing, home: root, crumbs: listing.crumbs.slice(rootIndex) }
   }
 
   /** Resolve the capability one wire verb needs, or refuse with the kind this backend serves. */
@@ -118,6 +198,19 @@ export class DirectoryPickerController extends TypertRemoteService {
     }
     return capability as DirectoryPickerCapabilities[Kind]
   }
+}
+
+/** Expected refusal when a user path is outside their Workspace account folder. */
+function scopedDirectoryFailure(
+  path: string,
+  operation: 'list' | 'createDirectory',
+  cause?: unknown,
+): RemoteError {
+  const code = operation === 'list' ? 'directory-picker/unreadable' : 'directory-picker/create-failed'
+  const message = cause === undefined
+    ? 'directory is outside or unavailable in this account workspace folder'
+    : `directory is outside or unavailable in this account workspace folder: ${errorMessage(cause)}`
+  return new RemoteError(code, message, { path }, cause === undefined ? undefined : { cause })
 }
 
 /**

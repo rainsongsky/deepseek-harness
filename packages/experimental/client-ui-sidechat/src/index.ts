@@ -70,7 +70,7 @@ export default class SidechatController extends TypertRemoteService {
    * @param request - source Session and optional localized title prefix.
    * @returns the new Session identity.
    */
-  @Remote('fork')
+  @Remote({ name: 'fork', resources: { session: request => request.sessionId } })
   fork(request: SidechatForkRequest): Promise<SidechatForkValue> {
     if (!this.active()) {
       return Promise.reject(new RemoteError('gateway/cancelled', 'sidechat service is unloading', {}))
@@ -96,7 +96,7 @@ export default class SidechatController extends TypertRemoteService {
    * @param request - side conversation Session identity.
    * @returns whether the side conversation was archived.
    */
-  @Remote('archiveUnused')
+  @Remote({ name: 'archiveUnused', resources: { session: request => request.sessionId } })
   archiveUnused(request: SidechatArchiveUnusedRequest): Promise<SidechatArchiveUnusedValue> {
     if (!this.active()) {
       return Promise.reject(new RemoteError('gateway/cancelled', 'sidechat service is unloading', {}))

@@ -43,6 +43,8 @@ Provider 通过 `SpeechPreparationState` 发布就绪状态；带 `sign-in-requi
 
 `defaultProvider` 与 `language` 是 volatile Config 字段：`configure()` 通过 `settings` 服务把传入的字段写入本插件的 profile 条目，运行中的实例无需重挂载即可读到更新值；保存覆盖值之前使用组合配置默认值。Settings 使用条目配置中的 id（`entry.options.id`）定位条目，不包含 Loader 的 Include 路径。没有 `settings` 或 profile 条目时 `configure()` 失败，并在保存前拒绝没有任何已注册 Provider 列出的语言。Provider 通过 `languages` 公布支持的语言提示；`resolve()` 在转写前校验所选提示。观察者通过完整 `SpeechSnapshot` 接收 Provider 拥有的准备状态；关闭观察者不会取消准备。
 
+带认证的 Web Remote 会将偏好读写到由已验证 Uouo origin、用户和当前租户共同确定的 Settings 范围。Provider 注册与准备就绪状态仍由 Host 共享；只有启动准备任务的账号和租户可以取消该任务，Host owner 可以取消任意任务。
+
 `./wave` 辅助函数为 Remote 消费者与原生识别进程校验规范的 16 kHz 单声道 PCM16 WAV。两者均在解码采样前拒绝不一致的头部和长度。
 
 </details>

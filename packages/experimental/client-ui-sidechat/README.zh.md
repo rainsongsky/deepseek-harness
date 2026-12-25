@@ -11,6 +11,8 @@ kind: "package-bundle"
 
 新增 **/side** 命令、右侧栏开始页的**侧边对话**入口卡片、消息选区悬浮胶囊的**侧边对话**操作，以及 `sidechat.new` 快捷键（macOS 为 `⌥ ⌘ S`，Windows 为 `Ctrl + Alt + S`）。各入口都通过 `sidechat.fork` 在最新事件处创建分支，并在当前屏幕上对话的右侧栏中以 tab 打开子对话，包含 Chat 视图、输入框和消息操作。子对话记录 `origin: 'side'` 及其来源 Session，因此左侧栏不列出它，而来源的会话面板会列出它。默认 profile 不安装此插件。
 
+Remote 会为 `fork` 声明来源 Session，为 `archiveUnused` 声明子 Session。已签名的 Uouo Work 用户只能对当前租户授权策略允许的 Session 使用这些操作。
+
 ## 目录
 
 - [使用此包](#use-this-package)

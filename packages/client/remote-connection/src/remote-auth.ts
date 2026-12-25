@@ -9,11 +9,12 @@ import { z } from 'zod'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import type { ConnectionTrustRequest } from '@deepseek-ai/dsh-client-connection'
 import { decodeBase64Url as decode, encodeBase64Url as encode } from './base64.ts'
+import type { RemoteBrowserPrincipal } from './types.ts'
 
 /** Registry key identifying credentials owned by Remote login. */
 export const REMOTE_LOGIN_ISSUER = 'client-remote-connection'
 const RECORD_KEY = credentialKey(REMOTE_LOGIN_ISSUER, 'browser-session')
-const RECORD_VERSION = 1
+const RECORD_VERSION = 2
 const SECRET_BYTES = 32
 const DAY_MILLISECONDS = 86_400_000
 const MAX_DATE_MILLISECONDS = 8_640_000_000_000_000
@@ -42,6 +43,8 @@ export interface RemoteSession {
   readonly renewed: boolean
   readonly issuedAt: number
   readonly expiresAt: number
+  /** Present only when a Host login provider signed a user identity into the cookie. */
+  readonly principal?: RemoteBrowserPrincipal
 }
 
 const dates = {
@@ -54,6 +57,10 @@ const deviceFields = {
   deviceKind: z.enum(['phone', 'desktop', 'browser', 'unknown']),
   platform: z.string().min(1).optional(),
 }
+const principalSchema = z.strictObject({
+  kind: z.string().min(1).max(128),
+  subject: z.string().min(1).max(512),
+})
 const signedPayload = z.discriminatedUnion('version', [
   z.strictObject({ version: z.literal(1), ...dates }),
   z.strictObject({ version: z.literal(2), ...dates, ...deviceFields }),
@@ -61,6 +68,13 @@ const signedPayload = z.discriminatedUnion('version', [
     version: z.literal(3), ...dates, ...deviceFields,
     loginKey: z.hash('sha256', { enc: 'base64url' }),
     loginAt: z.int().nonnegative(),
+  }),
+  z.strictObject({
+    version: z.literal(4), ...dates, ...deviceFields,
+    loginKey: z.hash('sha256', { enc: 'base64url' }),
+    loginAt: z.int().nonnegative(),
+    renewed: z.boolean(),
+    principal: principalSchema.optional(),
   }),
 ])
 type CookiePayload = z.infer<typeof signedPayload>
@@ -95,6 +109,12 @@ async function initializeSecret(credentials: CredentialProvider): Promise<Buffer
   try {
     stored = await credentials.modifyRecord(RECORD_KEY, (current) => {
       if (current !== undefined) {
+        if (current.kind === 'grant' && record(current.payload) && current.payload.version === 1
+          && Object.keys(current.payload).length === 2 && typeof current.payload.secret === 'string') {
+          const previousSecret = decode(current.payload.secret)
+          if (previousSecret?.byteLength !== SECRET_BYTES) readSecret(current)
+          return Promise.resolve({ kind: 'grant', payload })
+        }
         readSecret(current)
         return Promise.resolve(undefined)
       }
@@ -188,10 +208,10 @@ export class RemoteBrowserAuth {
   }
 
   /**
-   * Load or atomically create Remote's signing key without changing an existing key.
+   * Load Remote's current signing key or rotate the legacy v1 record to a fresh v2 key.
    * @param credentials - persistent provider storing Remote's browser-session grant.
    * @param cookieMaxAgeDays - positive whole days for each credential's absolute lifetime.
-   * @returns issuer and verifier whose credentials remain valid across plugin and process restarts until expiry.
+   * @returns issuer and verifier whose current-key credentials remain valid across plugin and process restarts until expiry.
    * @throws when the stored record is invalid, the provider fails, or the lifetime exceeds supported timestamps.
    */
   static async create(credentials: CredentialProvider, cookieMaxAgeDays: number): Promise<RemoteBrowserAuth> {
@@ -211,33 +231,41 @@ export class RemoteBrowserAuth {
    * @param request - request whose Host selects the signed audience; source policy is checked by the caller's route.
    * @param secure - whether the receiving listener serves HTTPS; selects the audience and Secure attribute.
    * @param device - provisional identity from pairing approval; QR redemption allocates a fresh login identity when omitted.
+   * @param principal - identity already verified by a Host login provider; never accepted from request data.
    * @returns Set-Cookie, or undefined when Host cannot identify an audience. This method does not authenticate the caller.
    */
-  createSessionCookie(request: ConnectionTrustRequest, secure: boolean, device?: RemoteBrowserIdentity): string | undefined {
+  createSessionCookie(
+    request: ConnectionTrustRequest, secure: boolean, device?: RemoteBrowserIdentity,
+    principal?: RemoteBrowserPrincipal,
+  ): string | undefined {
     const authority = audience(request, secure)
     if (authority === undefined) return undefined
     const issuedAt = Date.now()
     const expiresAt = issuedAt + this.lifetimeMs
     const identity = device ?? newBrowserIdentity(request, secure)
     return this.signCookie({
-      version: 2, authority, issuedAt, expiresAt, deviceId: identity.id, deviceKind: identity.kind,
+      version: 4, authority, issuedAt, expiresAt, loginKey: fingerprint(randomBytes(SECRET_BYTES).toString('base64url')),
+      loginAt: issuedAt, renewed: false, deviceId: identity.id, deviceKind: identity.kind,
       ...identity.platform === undefined ? {} : { platform: identity.platform },
+      ...(principal === undefined ? {} : { principal: principalSchema.parse(principal) }),
     }, secure)
   }
 
   /**
    * Renew a verified credential after the caller validates a fresh invitation or approval.
    * @param previous - verified credential for the same listener and authority.
-   * @returns Set-Cookie and its new expiry, which must be recorded before sending the Cookie.
+   * @returns Set-Cookie with the same device identity and principal claim, plus its new expiry.
+   * Record the expiry before sending the Cookie.
    */
   renewSessionCookie(previous: RemoteSession): { cookie: string; expiresAt: number } {
     const { authority, device, fingerprint } = previous
     const issuedAt = Date.now()
     const expiresAt = issuedAt + this.lifetimeMs
     const cookie = this.signCookie({
-      version: 3, authority, issuedAt, expiresAt, loginKey: fingerprint, loginAt: device.loginAt,
+      version: 4, authority, issuedAt, expiresAt, loginKey: fingerprint, loginAt: device.loginAt, renewed: true,
       deviceId: device.id, deviceKind: device.kind,
       ...device.platform === undefined ? {} : { platform: device.platform },
+      ...(previous.principal === undefined ? {} : { principal: previous.principal }),
     }, device.secure)
     return { cookie, expiresAt }
   }
@@ -265,7 +293,7 @@ export class RemoteBrowserAuth {
     if (value === undefined) return undefined
     const parts = value.split('.')
     const [version, body, signature] = parts
-    if (parts.length !== 3 || (version !== 'v1' && version !== 'v2' && version !== 'v3')
+    if (parts.length !== 3 || (version !== 'v1' && version !== 'v2' && version !== 'v3' && version !== 'v4')
       || body === undefined || signature === undefined) return undefined
     const supplied = decode(signature)
     const expected = createHmac('sha256', this.secret).update(`${version}.${body}`).digest()
@@ -277,7 +305,7 @@ export class RemoteBrowserAuth {
     const now = Date.now()
     if (payload.issuedAt > now || payload.expiresAt <= now || payload.expiresAt <= payload.issuedAt
       || payload.expiresAt - payload.issuedAt > this.lifetimeMs) return undefined
-    const renewed = payload.version === 3
+    const renewed = payload.version === 3 || (payload.version === 4 && payload.renewed)
     const loginAt = renewed ? payload.loginAt : payload.issuedAt
     if (loginAt > payload.issuedAt) return undefined
     const identity = payload.version === 1
@@ -290,6 +318,7 @@ export class RemoteBrowserAuth {
     return {
       authority, device, fingerprint: renewed ? payload.loginKey : fingerprint(value),
       renewed, issuedAt: payload.issuedAt, expiresAt: payload.expiresAt,
+      ...(payload.version === 4 && payload.principal !== undefined ? { principal: payload.principal } : {}),
     }
   }
 }

@@ -1,12 +1,12 @@
 /** Tenant selection and Office/Agent mode switching in the application topbar. */
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
-  IconBriefcaseOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular,
-  IconPlusOutlineRegular, IconSparkleRegular, IconUsersOutlineRegular, Menu, Tooltip,
+  IconBriefcaseOutlineRegular, IconPlusOutlineRegular, IconSparkleRegular, IconUsersOutlineRegular, Menu, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { AccountMenuInjected } from './AccountMenu.tsx'
+import type { AccountMenuInjected, UouoOfficeAction } from './AccountMenu.tsx'
 import css from './WorkspaceHeaderControls.module.css'
 
 /** Account operations used by the topbar tenant and mode controls. */
@@ -26,7 +26,8 @@ const tenantAvatarColors = [css.tenantAvatarBlue, css.tenantAvatarGreen, css.ten
  * @returns the tenant picker and Office-first mode switch; Web mode navigation stays in the current tab.
  */
 export function WorkspaceHeaderControls({
-  useAccount, isDesktop, switchTenant, openOffice, openPlatformPage, retryTenants, t,
+  useAccount, isDesktop, switchTenant, openOffice, openPlatformPage, retryTenants,
+  t,
 }: WorkspaceHeaderControlsProps) {
   const account = useAccount(value => value)
   const signedIn = account.snapshot?.status === 'signed-in'
@@ -34,6 +35,8 @@ export function WorkspaceHeaderControls({
   const activeTenant = tenants.find(tenant => tenant.tenantId === account.snapshot?.activeTenantId)
   const [tenantMenuOpen, setTenantMenuOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [spotlightUrl, setSpotlightUrl] = useState<string | null>(null)
+  const spotlightOriginRef = useRef<string | null>(null)
 
   const run = (action: () => Promise<void>): void => {
     setTenantMenuOpen(false)
@@ -92,90 +95,142 @@ export function WorkspaceHeaderControls({
   }, [run, retryTenants, switchToOffice])
   const closeTenantMenu = useCallback(() => { setTenantMenuOpen(false) }, [])
 
-  return <div className={css.root}>
-    {signedIn && <Menu
-      open={tenantMenuOpen}
-      side="bottom"
-      align="start"
-      portal
-      autoFocus
-      className={css.tenantAnchor}
-      listClassName={css.tenantMenu}
-      items={tenantItems}
-      footer={[
-        { id: 'create-enterprise', label: t('createEnterprise'), icon: <IconPlusOutlineRegular size={16} /> },
-        { id: 'join-enterprise', label: t('joinEnterprise'), icon: <IconUsersOutlineRegular size={16} /> },
-      ]}
-      onSelect={handleTenantSelect}
-      onClose={closeTenantMenu}
-      anchor={<Tooltip label={`${t('switchTenant')}${activeTenant === undefined ? '' : `: ${activeTenant.name}`}`} side="bottom" portal>
-        <button
-          type="button"
-          className={css.tenantButton}
-          disabled={busy}
-          aria-label={`${t('switchTenant')}${activeTenant === undefined ? '' : `: ${activeTenant.name}`}`}
-          aria-haspopup="menu"
-          aria-expanded={tenantMenuOpen}
-          onClick={() => { setTenantMenuOpen(value => !value) }}
-        >
-          <span className={`${css.tenantAvatar} ${activeAvatarColor}`} aria-hidden="true">{initials}</span>
-          <span className={css.tenantDetails}>
-            <span className={css.tenantName}>{activeTenant?.name ?? t('loadingTenants')}</span>
-            <span className={css.brandName}>{t('brandName')}</span>
-          </span>
-          {tenantMenuOpen
-            ? <IconChevronUpOutlineRegular size={12} />
-            : <IconChevronDownOutlineRegular size={12} />}
-        </button>
-      </Tooltip>}
-    >
-      {tenants.length > 0 && <div className={css.tenantRows}>
-        {tenants.map((tenant, index) => {
-          const selected = tenant.tenantId === activeTenant?.tenantId
-          const role = tenant.role === 'owner' ? t('tenantRoleOwner')
-            : tenant.role === 'admin' ? t('tenantRoleAdmin') : t('tenantRoleMember')
-          return <div key={tenant.tenantId} className={`${css.tenantRow} ${selected ? css.tenantRowActive : ''}`}>
-            <button
-              type="button"
-              role="menuitem"
-              aria-current={selected ? 'true' : undefined}
-              className={css.tenantChoice}
-              onClick={() => {
-                if (selected) setTenantMenuOpen(false)
-                else run(() => switchTenant(tenant.tenantId))
-              }}
-            >
-              <span className={`${css.tenantAvatar} ${tenantAvatarColors[index % tenantAvatarColors.length]}`} aria-hidden="true">
-                {Array.from(tenant.name.trim())[0] ?? t('tenantInitial')}
-              </span>
-              <span className={css.tenantDetails}>
-                <span className={css.tenantName}>{tenant.name}</span>
-                <span className={css.tenantMeta}>{tenant.tenantSlug || t('brandName')} · {role}</span>
-              </span>
-            </button>
-            {tenant.role === 'owner' && openPlatformPage !== undefined && <button
-              type="button"
-              role="menuitem"
-              className={css.adminPortal}
-              aria-label={`${t('adminPortal')}: ${tenant.name}`}
-              onClick={() => { openTenantAdmin(tenant.tenantId) }}
-            >{t('adminPortal')}</button>}
-          </div>
-        })}
-      </div>}
-    </Menu>}
-    {signedIn && <span className={css.groupDivider} aria-hidden="true" />}
-    <div className={css.modeSwitch} role="group" aria-label={`${t('currentMode')}: ${t('agentMode')}`}>
-      <Tooltip label={t('switchToOffice')} side="bottom" portal>
-        <button type="button" className={css.officeButton} aria-label={t('switchToOffice')} disabled={busy} onClick={switchToOffice}>
-          <IconBriefcaseOutlineRegular size={16} />
-          <span className={css.modeLabel}>{t('officeMode')}</span>
-        </button>
-      </Tooltip>
-      <span className={css.activeMode} aria-current="page">
-        <IconSparkleRegular size={16} />
-        <span className={css.modeLabel}>{t('agentMode')}</span>
-      </span>
+  useEffect(() => {
+    const handleOfficeAction = (event: Event): void => {
+      const action = (event as CustomEvent<UouoOfficeAction>).detail
+      event.preventDefault()
+      if (action === 'search') {
+        setTenantMenuOpen(false)
+        setBusy(true)
+        void openOffice(isDesktop ? 'search' : 'spotlight-embed').then((url) => {
+          if (url === undefined) return
+          spotlightOriginRef.current = new URL(url).origin
+          setSpotlightUrl(url)
+        }).catch((_error: unknown) => {
+          // The shared account state exposes the localized operation failure.
+        }).finally(() => { setBusy(false) })
+        return
+      }
+      run(async () => {
+        const url = await openOffice(action)
+        if (url !== undefined) window.location.assign(url)
+      })
+    }
+    window.addEventListener('dsh:uouowork-topbar-action', handleOfficeAction)
+    return () => { window.removeEventListener('dsh:uouowork-topbar-action', handleOfficeAction) }
+  }, [isDesktop, openOffice, run])
+
+  useEffect(() => {
+    const handleSpotlightMessage = (event: MessageEvent): void => {
+      if (spotlightOriginRef.current !== null && event.origin !== spotlightOriginRef.current) return
+      const data = event.data as { source?: string; type?: string; url?: string } | null
+      if (data?.source !== 'uouo-spotlight') return
+      if (data.type === 'close') {
+        setSpotlightUrl(null)
+        spotlightOriginRef.current = null
+        return
+      }
+      if (data.type === 'navigate' && typeof data.url === 'string') {
+        setSpotlightUrl(null)
+        spotlightOriginRef.current = null
+        window.location.assign(data.url)
+      }
+    }
+    window.addEventListener('message', handleSpotlightMessage)
+    return () => { window.removeEventListener('message', handleSpotlightMessage) }
+  }, [])
+
+  return <>
+    <div className={css.root}>
+      {signedIn && <Menu
+        open={tenantMenuOpen}
+        side="bottom"
+        align="start"
+        portal
+        autoFocus
+        className={css.tenantAnchor}
+        listClassName={css.tenantMenu}
+        items={tenantItems}
+        footer={[
+          { id: 'create-enterprise', label: t('createEnterprise'), icon: <IconPlusOutlineRegular size={16} /> },
+          { id: 'join-enterprise', label: t('joinEnterprise'), icon: <IconUsersOutlineRegular size={16} /> },
+        ]}
+        onSelect={handleTenantSelect}
+        onClose={closeTenantMenu}
+        anchor={<Tooltip label={`${t('switchTenant')}${activeTenant === undefined ? '' : `: ${activeTenant.name}`}`} side="bottom" portal>
+          <button
+            type="button"
+            className={css.tenantButton}
+            disabled={busy}
+            aria-label={`${t('switchTenant')}${activeTenant === undefined ? '' : `: ${activeTenant.name}`}`}
+            aria-haspopup="menu"
+            aria-expanded={tenantMenuOpen}
+            onClick={() => { setTenantMenuOpen(value => !value) }}
+          >
+            <span className={`${css.tenantAvatar} ${activeAvatarColor}`} aria-hidden="true">{initials}</span>
+            <span className={css.tenantDetails}>
+              <span className={css.tenantName}>{activeTenant?.name ?? t('loadingTenants')}</span>
+              <span className={css.brandName}>{t('brandName')}</span>
+            </span>
+            <svg className={`${css.tenantChevron} ${tenantMenuOpen ? css.tenantChevronOpen : ''}`} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </button>
+        </Tooltip>}
+      >
+        {tenants.length > 0 && <div className={css.tenantRows}>
+          {tenants.map((tenant, index) => {
+            const selected = tenant.tenantId === activeTenant?.tenantId
+            const role = tenant.role === 'owner' ? t('tenantRoleOwner')
+              : tenant.role === 'admin' ? t('tenantRoleAdmin') : t('tenantRoleMember')
+            return <div key={tenant.tenantId} className={`${css.tenantRow} ${selected ? css.tenantRowActive : ''}`}>
+              <button
+                type="button"
+                role="menuitem"
+                aria-current={selected ? 'true' : undefined}
+                className={css.tenantChoice}
+                onClick={() => {
+                  if (selected) setTenantMenuOpen(false)
+                  else run(() => switchTenant(tenant.tenantId))
+                }}
+              >
+                <span className={`${css.tenantAvatar} ${tenantAvatarColors[index % tenantAvatarColors.length]}`} aria-hidden="true">
+                  {Array.from(tenant.name.trim())[0] ?? t('tenantInitial')}
+                </span>
+                <span className={css.tenantDetails}>
+                  <span className={css.tenantName}>{tenant.name}</span>
+                  <span className={css.tenantMeta}>{tenant.tenantSlug || t('brandName')} · {role}</span>
+                </span>
+              </button>
+              {tenant.role === 'owner' && openPlatformPage !== undefined && <button
+                type="button"
+                role="menuitem"
+                className={css.adminPortal}
+                aria-label={`${t('adminPortal')}: ${tenant.name}`}
+                onClick={() => { openTenantAdmin(tenant.tenantId) }}
+              >{t('adminPortal')}</button>}
+            </div>
+          })}
+        </div>}
+      </Menu>}
+      <div className={css.modeSwitch} role="group" aria-label={`${t('currentMode')}: ${t('agentMode')}`}>
+        <Tooltip label={t('switchToOffice')} side="bottom" portal>
+          <button type="button" className={css.officeButton} aria-label={t('switchToOffice')} disabled={busy} onClick={switchToOffice}>
+            <IconBriefcaseOutlineRegular size={16} />
+            <span className={css.modeLabel}>{t('officeMode')}</span>
+          </button>
+        </Tooltip>
+        <span className={css.activeMode} aria-current="page">
+          <IconSparkleRegular size={16} />
+          <span className={css.modeLabel}>{t('agentMode')}</span>
+        </span>
+      </div>
     </div>
-  </div>
+    {spotlightUrl !== null && typeof document !== 'undefined' && createPortal(
+      <div className={css.spotlightOverlay}>
+        <iframe className={css.spotlightFrame} src={spotlightUrl} title={t('spotlightSearch')} />
+      </div>,
+      document.body,
+    )}
+  </>
 }

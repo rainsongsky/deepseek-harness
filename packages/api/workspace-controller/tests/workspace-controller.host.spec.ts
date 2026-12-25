@@ -16,6 +16,7 @@ import RemoteAccessService, { type RemoteAccessCondition, type RemoteAccessRole 
 import WorkspaceController from '../src/index.ts'
 import { DEFAULT_WORKSPACE_DIRECTORY } from '../src/default-workspace.ts'
 import { WorkspaceFeed } from '../src/feed.ts'
+import { userWorkspacePaths } from '../src/user-workspace-paths.ts'
 import type { WorkspaceFollowFrame } from '../src/types.ts'
 import { MemoryStorageBackend } from '../../../storage/storage-domain/tests/helpers/memory-backend.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -56,10 +57,17 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve }
 }
 
-async function harness(options: { systemDocuments?: boolean } = {}) {
+async function harness(options: {
+  systemDocuments?: boolean
+  principal?: Principal
+  activeTenantForUser?: (userId: string) => { readonly tenantId: string; readonly origin: string } | undefined
+  ownerAccountScope?: () => { readonly userId: string; readonly tenantId: string | null; readonly origin: string } | undefined
+  ownerLegacyWorkspaceIds?: (tenantId: string) => readonly string[]
+} = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-workspace-controller-')))
   tempDirs.push(root)
-  const ctx = new Context()
+  const base = new Context()
+  const ctx = options.principal === undefined ? base : userContext(base, options.principal)
   roots.push(ctx)
   await ctx.plugin(SessionStore)
   await ctx.plugin(MemorySessionDataService)
@@ -69,6 +77,13 @@ async function harness(options: { systemDocuments?: boolean } = {}) {
   ctx.storage.mount('domain', storageDomain)
   ctx.provide('storageDomain', storageDomain)
   ctx.provide('sessionPersistence', { list: () => Promise.resolve([]) } as never)
+  if (options.activeTenantForUser !== undefined || options.ownerAccountScope !== undefined) {
+    ctx.provide('uouoAccount', {
+      ...(options.activeTenantForUser === undefined ? {} : { activeTenantForUser: options.activeTenantForUser }),
+      ...(options.ownerAccountScope === undefined ? {} : { activeOwnerScope: options.ownerAccountScope }),
+      ...(options.ownerLegacyWorkspaceIds === undefined ? {} : { ownerLegacyWorkspaceIds: options.ownerLegacyWorkspaceIds }),
+    } as never)
+  }
   await ctx.plugin(WorkspaceRegistry)
   const dispose = (): void => {}
   ctx.provide('typert', {
@@ -85,6 +100,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface PrincipalMap {
     /** Test-only non-owner caller shared by the access specs. */
     'test-guest': { readonly kind: 'test-guest'; readonly guest: string }
+    /** Test-only signed account used to exercise tenant-scoped Workspace access. */
+    'test-uouowork-user': { readonly kind: 'uouowork-user'; readonly userId: string }
   }
 }
 
@@ -107,21 +124,208 @@ function followerContext(ctx: Context, principal: Principal): Context {
   return ctx.extend({ invocation })
 }
 
+/** Bind a direct Host invocation to a test-only signed account principal. */
+function userContext(ctx: Context, principal: Principal): Context {
+  const signal = new AbortController().signal
+  const invocation: RemoteInvocation = {
+    request: { namespace: 'workspace', method: 'initializeDefault', args: {} },
+    service: 'workspaceController',
+    peer: {
+      id: 'workspace-user-peer' as PeerId, ctx, principal, interactions: 'answer', signal, dispose: async () => {},
+    },
+    signal,
+    uplink: <In>(): AsyncIterable<In> => ({ [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }),
+  }
+  return ctx.extend({ invocation })
+}
+
 function stageDir(root: string, name: string): string {
   const path = join(root, name)
   mkdirSync(path, { recursive: true })
   return path
 }
 
-async function nextFrame(
-  iterator: AsyncIterator<WorkspaceFollowFrame>,
-): Promise<WorkspaceFollowFrame> {
+async function nextFrame<T>(iterator: AsyncIterator<T>): Promise<T> {
   const next = await iterator.next()
   if (next.done === true) throw new Error('Workspace stream ended before the expected frame')
   return next.value
 }
 
 describe('WorkspaceController commands', () => {
+  it('reports a foreign tenant path as an ownership conflict without adopting it', async () => {
+    const { controller, ctx, root } = await harness({
+      principal: { kind: 'uouowork-user', userId: 'u2' },
+      activeTenantForUser: () => ({ tenantId: 'tenant-a', origin: 'https://work.example' }),
+    })
+    const { root: accountTenantRoot } = await userWorkspacePaths(
+      root, 'u2', 'tenant-a', 'https://work.example', new AbortController().signal,
+    )
+    const path = stageDir(accountTenantRoot, 'foreign')
+    const registered = await ctx.workspaceRegistry.create(path)
+
+    await expect(controller.create({ path })).rejects.toMatchObject({
+      code: 'workspace/path-owned',
+      message: 'This directory is already assigned to another account or tenant. Choose a different folder.',
+      details: { path },
+    })
+    expect(ctx.workspaceRegistry.list()).toEqual([registered])
+    expect(registered.ownerUserId).toBeUndefined()
+  })
+
+  it('scopes a signed-in Host owner account to its active Uouo user and tenant', async () => {
+    let legacyIds: string[] = []
+    const { controller, ctx, root } = await harness({
+      ownerAccountScope: () => ({ userId: 'u1', tenantId: 'tenant-a', origin: 'https://work.example' }),
+      ownerLegacyWorkspaceIds: () => legacyIds,
+    })
+    const foreign = await ctx.workspaceRegistry.create(stageDir(root, 'foreign'), undefined, {
+      userId: brandString<import('@deepseek-ai/dsh-workspace/types').WorkspaceOwnerId>('u2'),
+      tenantId: brandString<import('@deepseek-ai/dsh-workspace/types').WorkspaceOwnerTenantId>('tenant-b'),
+      origin: 'https://work.example',
+    })
+    const own = await ctx.workspaceRegistry.create(stageDir(root, 'own'), undefined, {
+      userId: brandString<import('@deepseek-ai/dsh-workspace/types').WorkspaceOwnerId>('u1'),
+      tenantId: brandString<import('@deepseek-ai/dsh-workspace/types').WorkspaceOwnerTenantId>('tenant-a'),
+      origin: 'https://work.example',
+    })
+
+    const iterator = controller.follow(new AbortController().signal)[Symbol.asyncIterator]()
+    const baseline = await nextFrame(iterator)
+    expect(baseline).toMatchObject({
+      type: 'baseline',
+      value: { items: [{ workspaceId: own.id }] },
+    })
+    expect(JSON.stringify(baseline)).not.toContain(foreign.id)
+
+    const legacy = await ctx.workspaceRegistry.create(stageDir(root, 'legacy'))
+    expect(legacy.ownerUserId).toBeUndefined()
+    const hiddenIterator = controller.follow(new AbortController().signal)[Symbol.asyncIterator]()
+    expect(JSON.stringify(await nextFrame(hiddenIterator))).not.toContain(legacy.id)
+    legacyIds = [legacy.id]
+    const legacyIterator = controller.follow(new AbortController().signal)[Symbol.asyncIterator]()
+    const legacyBaseline = await nextFrame(legacyIterator)
+    expect(legacyBaseline).toMatchObject({ type: 'baseline' })
+    expect(JSON.stringify(legacyBaseline)).toContain(legacy.id)
+    expect(JSON.stringify(legacyBaseline)).not.toContain(foreign.id)
+    await expect(controller.rename({ workspaceId: foreign.id, title: 'hijacked' }))
+      .rejects.toMatchObject({ code: 'workspace/not-found' })
+    await expect(controller.rename({ workspaceId: own.id, title: 'mine' }))
+      .resolves.toMatchObject({ workspace: { title: 'mine' } })
+  })
+
+  it('shows Host owner legacy Workspaces to the matching signed user in that tenant only', async () => {
+    let tenantId = 'tenant-a'
+    const legacyRef: { id?: WorkspaceId } = {}
+    const { ctx, root } = await harness({
+      activeTenantForUser: () => ({ tenantId, origin: 'https://work.example' }),
+      ownerAccountScope: () => ({ userId: 'u1', tenantId: 'tenant-a', origin: 'https://work.example' }),
+      ownerLegacyWorkspaceIds: tenant => tenant === 'tenant-a' && legacyRef.id !== undefined ? [legacyRef.id] : [],
+    })
+    const legacyId = (await ctx.workspaceRegistry.create(stageDir(root, 'legacy'))).id
+    legacyRef.id = legacyId
+    ctx.remoteAccess.registerPolicy('uouowork-user', {
+      bindings: () => legacyId === undefined ? [] : [
+        { role: FOLLOWER, resource: { kind: 'global' } },
+        { role: WORKSPACE_VIEWER, resource: { kind: 'workspace' as const, id: legacyId } },
+      ],
+    })
+    const baseline = await nextFrame(
+      followerContext(ctx, { kind: 'uouowork-user', userId: 'u1' }).workspaceController.follow(new AbortController().signal)[Symbol.asyncIterator](),
+    )
+    expect(JSON.stringify(baseline)).toContain(legacyId)
+    tenantId = 'tenant-b'
+    const otherTenant = await nextFrame(
+      followerContext(ctx, { kind: 'uouowork-user', userId: 'u1' }).workspaceController.follow(new AbortController().signal)[Symbol.asyncIterator](),
+    )
+    expect(JSON.stringify(otherTenant)).not.toContain(legacyId)
+    tenantId = 'tenant-a'
+    const otherUser = await nextFrame(
+      followerContext(ctx, { kind: 'uouowork-user', userId: 'u2' }).workspaceController.follow(new AbortController().signal)[Symbol.asyncIterator](),
+    )
+    expect(JSON.stringify(otherUser)).not.toContain(legacyId)
+  })
+
+  it('scopes mutations from a call-bound controller context instead of the construction context', async () => {
+    const { ctx, root } = await harness({
+      activeTenantForUser: () => ({ tenantId: 'tenant-a', origin: 'https://work.example' }),
+    })
+    const { defaultPath } = await userWorkspacePaths(
+      root, 'u2', 'tenant-a', 'https://work.example', new AbortController().signal,
+    )
+    mkdirSync(defaultPath, { recursive: true })
+    const scoped = userContext(ctx, { kind: 'uouowork-user', userId: 'u2' })
+
+    const created = await scoped.workspaceController.create({ path: defaultPath })
+    expect(created.created).toBe(true)
+    expect(ctx.workspaceRegistry.get(created.workspace.workspaceId)).toMatchObject({
+      ownerUserId: 'u2',
+      ownerTenantId: 'tenant-a',
+      ownerOrigin: 'https://work.example',
+    })
+    await expect(scoped.workspaceController.create({ path: defaultPath })).resolves.toMatchObject({
+      created: false,
+      workspace: { workspaceId: created.workspace.workspaceId },
+    })
+
+    const foreign = await ctx.workspaceRegistry.create(stageDir(root, 'foreign'), undefined, {
+      userId: brandString<import('@deepseek-ai/dsh-workspace/types').WorkspaceOwnerId>('u3'),
+      tenantId: brandString<import('@deepseek-ai/dsh-workspace/types').WorkspaceOwnerTenantId>('tenant-b'),
+      origin: 'https://work.example',
+    })
+    await expect(scoped.workspaceController.rename({ workspaceId: foreign.id, title: 'hijacked' }))
+      .rejects.toMatchObject({ code: 'workspace/not-found' })
+    expect(foreign.title).not.toBe('hijacked')
+  })
+
+  it('separates one account into independent active-tenant default Workspaces', async () => {
+    let tenantId = 'tenant-a'
+    const { controller: scoped, ctx } = await harness({
+      principal: { kind: 'uouowork-user', userId: 'u2' },
+      activeTenantForUser: () => ({ tenantId, origin: 'https://work.example' }),
+    })
+
+    const first = await scoped.initializeDefault(new AbortController().signal)
+    tenantId = 'tenant-b'
+    const second = await scoped.initializeDefault(new AbortController().signal)
+
+    expect(first?.workspace.path).not.toBe(second?.workspace.path)
+    expect(first?.workspace.path).toContain('tenants')
+    expect(second?.workspace.path).toContain('tenants')
+    expect(ctx.workspaceRegistry.list()).toHaveLength(2)
+    expect(ctx.workspaceRegistry.list().map(workspace => [workspace.ownerUserId, workspace.ownerTenantId, workspace.ownerOrigin]))
+      .toContainEqual(['u2', 'tenant-a', 'https://work.example'])
+    expect(ctx.workspaceRegistry.list().map(workspace => [workspace.ownerUserId, workspace.ownerTenantId, workspace.ownerOrigin]))
+      .toContainEqual(['u2', 'tenant-b', 'https://work.example'])
+    tenantId = 'tenant-a'
+    await expect(scoped.create({ path: second?.workspace.path ?? '' })).rejects.toMatchObject({
+      code: 'workspace/invalid-path',
+    })
+
+    const principal: Principal = { kind: 'uouowork-user', userId: 'u2' }
+    const workspaceIds = ctx.workspaceRegistry.list().map(workspace => workspace.id)
+    ctx.remoteAccess.registerPolicy('uouowork-user', {
+      bindings: () => [
+        { role: FOLLOWER, resource: { kind: 'global' } },
+        ...workspaceIds.map(id => ({ role: WORKSPACE_VIEWER, resource: { kind: 'workspace' as const, id } })),
+      ],
+    })
+    const abort = new AbortController()
+    const iterator = followerContext(ctx, principal).workspaceController.follow(abort.signal)[Symbol.asyncIterator]()
+    const opening = await nextFrame(iterator)
+    expect(opening.type).toBe('baseline')
+    if (opening.type !== 'baseline') throw new Error('tenant feed did not start with a baseline')
+    expect(opening.value.items.map(item => item.path)).toEqual([first?.workspace.path])
+
+    tenantId = 'tenant-b'
+    ctx.emit('workspace/access-scope-changed')
+    const switched = await nextFrame(iterator)
+    expect(switched.type).toBe('replace')
+    if (switched.type !== 'replace') throw new Error('tenant change did not replace Workspace visibility')
+    expect(switched.value.items.map(item => item.path)).toEqual([second?.workspace.path])
+    abort.abort()
+    await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined })
+  })
+
   it('serializes concurrent path adoption and preserves an existing title', async () => {
     const { controller, root } = await harness()
     const path = stageDir(root, 'alpha')

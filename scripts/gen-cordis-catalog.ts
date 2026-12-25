@@ -331,6 +331,7 @@ export const EVENT_SCOPE_PAGE: Record<string, string> = {
  * exemption cannot mask another declaration in that scope.
  */
 export const EVENT_WALK_EXEMPTIONS: Record<string, string> = {
+  'uouo-account/client-scope-changed': 'client-side account scope signal — packages/client/ui-uouowork-account/README.md owns the API',
   'account-ui/change': 'client-side account lifecycle signal — packages/client/ui-settings-account/README.md owns the API',
   'account-ui/refresh': 'client-side account refresh signal — packages/client/ui-settings-account/README.md owns the API',
   'workspace/archive-notice': 'client-face archive follow-up copy — packages/client/ui-workspace/README.md owns the API',
@@ -1248,6 +1249,9 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   WorkspaceDeleteValue: 'workspace.md',
   WorkspaceFollowFrame: 'workspace.md',
   WorkspaceId: 'workspace.md',
+  WorkspaceOwner: 'workspace.md',
+  WorkspaceOwnerId: 'workspace.md',
+  WorkspaceOwnerTenantId: 'workspace.md',
   WorkspaceInsertBeforeRequest: 'workspace.md',
   WorkspaceInsertSessionBeforeRequest: 'workspace.md',
   WorkspaceOrderValue: 'workspace.md',
@@ -1290,6 +1294,10 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   UouoCompletionRequest: 'account.md',
   UouoExternalContactRecord: 'account.md',
   UouoExternalProductRecord: 'account.md',
+  UouoHostConnection: '../../packages/account/uouowork-account/README.md#host-connection-types',
+  UouoHostConnectionId: '../../packages/account/uouowork-account/README.md#host-connection-types',
+  UouoHostDirectory: '../../packages/account/uouowork-account/README.md#host-connection-types',
+  UouoHostLinkChallenge: '../../packages/account/uouowork-account/README.md#host-connection-types',
   UouoJsonObject: 'account.md',
   UouoJsonValue: 'account.md',
   UouoLoginAttempt: 'account.md',

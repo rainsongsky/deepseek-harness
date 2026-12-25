@@ -11,10 +11,8 @@ import type {
   IWorkspaces, WorkspaceId, WorkspaceSnapshot, WorkspaceView,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { ClientRemote, DirectoryListing } from '@deepseek-ai/dsh-api-remotes/client'
-import { RemoteError, SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import type { RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { LayoutController } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { DraftInitializationOptions, SessionInputResolver } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -290,13 +288,13 @@ function bench(options: BenchOptions = {}) {
   ctx.provide('locale', locale)
   const requestDraftInitialization = vi.fn<SessionInputResolver['requestDraftInitialization']>(() => 'applied')
   if (options.conversation !== false) ctx.provide('conversation', { input: { requestDraftInitialization } })
-  const layout = new LayoutController({
-    selectPanel: vi.fn(), retainMainPanels: vi.fn(),
-    setSidebar: vi.fn(), toggleSidebar: vi.fn(), setViewportWidth: vi.fn(),
-    setRightbar: vi.fn(), openRightbar: vi.fn(), closeRightbar: vi.fn(),
-  }, () => true, createSnapshotStore({ activePanelId: null }))
-  const selectPanel = vi.spyOn(layout, 'selectPanel')
-  ctx.provide('layout', layout)
+  const layout = {
+    beginNavigation: () => new AbortController().signal,
+    selectPanel: vi.fn(),
+    dispose: vi.fn(),
+  }
+  const selectPanel = layout.selectPanel
+  ctx.provide('layout', layout as never)
   ctx.effect(() => () => { layout.dispose() })
   const directoryPicker = new FakeDirectoryPicker()
   const workspaces = new FakeWorkspaces(options.workspaces ?? workspaceState([], [], 'pending'))
@@ -344,6 +342,42 @@ describe('UiWorkspaceService', () => {
     })
     expect(b.workspaces.initializeDefault).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal))
     expect(b.sessions.create).toHaveBeenCalledWith({ workspaceId: wid('default') })
+    expect(b.notify).not.toHaveBeenCalled()
+  })
+
+  it('initializes the active account default Workspace when requested after startup', async () => {
+    const item = workspace('tenant-default')
+    const b = bench({
+      workspaces: workspaceState([workspace('previous-tenant')]),
+      sessions: sessionState([summary('previous-tenant-session')]),
+      configureWorkspaces: (workspaces) => {
+        workspaces.initializeDefault.mockResolvedValueOnce(item)
+      },
+    })
+    b.uiWorkspace.openSession(sid('previous-tenant-session'))
+    const sessionCreationsBefore = b.sessions.create.mock.calls.length
+
+    await expect(b.uiWorkspace.initializeDefaultWorkspace()).resolves.toEqual(item)
+
+    expect(b.workspaces.initializeDefault).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal))
+    expect(b.sessions.create).toHaveBeenCalledTimes(sessionCreationsBefore)
+    expect(b.notify).not.toHaveBeenCalled()
+  })
+
+  it('cancels an account-triggered default Workspace lookup when disposed', async () => {
+    const pending = Promise.withResolvers<WorkspaceView>()
+    const b = bench({ configureWorkspaces: (workspaces) => {
+      workspaces.initializeDefault.mockReturnValueOnce(pending.promise)
+    } })
+
+    const initializing = b.uiWorkspace.initializeDefaultWorkspace()
+    const signal = b.workspaces.initializeDefault.mock.calls[0]?.[0]
+    expect(signal).toBeInstanceOf(AbortSignal)
+    await b.ctx.fiber.dispose()
+    pending.reject(new Error('late workspace failure'))
+
+    await expect(initializing).resolves.toBeUndefined()
+    expect(signal?.aborted).toBe(true)
     expect(b.notify).not.toHaveBeenCalled()
   })
 
@@ -475,6 +509,7 @@ describe('UiWorkspaceService', () => {
   })
 
   it('returns to a recent view through the same generation without reopening its history', async () => {
+    const { SlotTestRuntime } = await import('@deepseek-ai/dsh-client-test-runtime')
     const storage = new Map<string, string>()
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => storage.get(key) ?? null,
@@ -943,6 +978,7 @@ describe('UiWorkspaceService', () => {
   })
 
   it('reports a refused explicit Session creation through the Workspace notice', async () => {
+    const { RemoteError } = await import('@deepseek-ai/dsh-client-test-runtime')
     const b = bench({ workspaces: workspaceState([workspace('a')]), sessions: sessionState() })
     // Startup restoration creates its own Session first and stays quiet on failure (pinned above).
     await vi.waitFor(() => { expect(b.sessions.retain).toHaveBeenCalledOnce() })
@@ -1417,6 +1453,7 @@ describe('UiWorkspaceService', () => {
   it.each(['agent-preset/not-found', 'agent-preset/invalid'] as const)(
     'restores a saved blank under the default when its recorded preset fails with %s',
     async (code) => {
+      const { RemoteError } = await import('@deepseek-ai/dsh-client-test-runtime')
       persistSelection({ sessionId: sid('saved') })
       const b = bench({
         sessions: sessionState([summary('saved', { blank: true, cwd: '/w/a', projectionValues: { agentPreset: 'liangshen' } })]),
@@ -1440,6 +1477,7 @@ describe('UiWorkspaceService', () => {
   )
 
   it('does not retry a saved blank restoration refused for another reason', async () => {
+    const { RemoteError } = await import('@deepseek-ai/dsh-client-test-runtime')
     persistSelection({ sessionId: sid('saved') })
     const refused = new SessionCreateError(new RemoteError('gateway/internal', 'read failed', {}), sid('saved'))
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -1451,6 +1489,32 @@ describe('UiWorkspaceService', () => {
     await vi.waitFor(() => { expect(warn).toHaveBeenCalledWith('initial Session restoration failed:', refused) })
     expect(b.sessions.create).toHaveBeenCalledOnce()
     expect(b.sessions.retain).not.toHaveBeenCalled()
+  })
+
+  it('starts a fresh Session when a saved blank belongs to another Uouo account', async () => {
+    persistSelection({ sessionId: sid('saved') })
+    const refusal = Object.assign(new Error('This Session belongs to another account.'), {
+      name: 'SessionCreateError',
+      rpcError: { code: 'session/account-unbound', message: 'This Session belongs to another account.' },
+    })
+    const b = bench({
+      sessions: sessionState([summary('saved', { blank: true, cwd: '/w/a' })]),
+      workspaces: workspaceState([workspace('a', [sid('saved')])]),
+      configureSessions: (sessions) => {
+        sessions.create.mockRejectedValueOnce(refusal).mockResolvedValueOnce(sid('new-account-session'))
+      },
+    })
+
+    await vi.waitFor(() => {
+      expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('new-account-session'), {
+        source: 'mainView', facets: { conversation: true },
+      })
+    })
+    expect(b.sessions.create.mock.calls).toEqual([
+      [{ workspaceId: wid('a'), sessionId: sid('saved') }],
+      [{ workspaceId: wid('a') }],
+    ])
+    expect(b.notify).not.toHaveBeenCalled()
   })
 
   it('requests the New Session preset from the Host with the reusable blank', async () => {
@@ -1539,20 +1603,22 @@ describe('UiWorkspaceService', () => {
     await expect(Promise.all([first, second])).resolves.toEqual([sid('blank'), sid('blank')])
   })
 
-  it.each([
-    new Error('filesystem denied'),
-    'failed transport',
-    new SessionCreateError(new RemoteError('gateway/internal', 'read failed', {}), sid('blank')),
-  ])('does not replace a blank after a non-contention failure: %s', async (error) => {
-    const b = bench({
-      sessions: sessionState([summary('blank', { blank: true, cwd: '/w/a' })], 'pending'),
-      workspaces: workspaceState([workspace('a', [sid('blank')])]),
-      configureSessions: (sessions) => { sessions.create.mockRejectedValue(error) },
-    })
-    await expect(b.uiWorkspace.connectWorkspace(wid('a'))).rejects.toBe(error)
-    expect(b.sessions.create).toHaveBeenCalledOnce()
-    expect(b.sessions.retain).not.toHaveBeenCalled()
-  })
+  it.each(['filesystem denied', 'failed transport', 'remote failure'] as const)(
+    'does not replace a blank after a non-contention failure: %s', async (kind) => {
+      const { RemoteError } = await import('@deepseek-ai/dsh-client-test-runtime')
+      const error = kind === 'filesystem denied' ? new Error(kind)
+        : kind === 'failed transport' ? kind
+          : new SessionCreateError(new RemoteError('gateway/internal', 'read failed', {}), sid('blank'))
+      const b = bench({
+        sessions: sessionState([summary('blank', { blank: true, cwd: '/w/a' })], 'pending'),
+        workspaces: workspaceState([workspace('a', [sid('blank')])]),
+        configureSessions: (sessions) => { sessions.create.mockRejectedValue(error) },
+      })
+      await expect(b.uiWorkspace.connectWorkspace(wid('a'))).rejects.toBe(error)
+      expect(b.sessions.create).toHaveBeenCalledOnce()
+      expect(b.sessions.retain).not.toHaveBeenCalled()
+    },
+  )
 
   it('waits for a new catalog before retrying failed startup blank acquisition', async () => {
     persistSelection({ sessionId: sid('blank') })
@@ -1635,6 +1701,30 @@ describe('UiWorkspaceService', () => {
     await b.uiWorkspace.connectWorkspace(wid('a'))
 
     expect(b.sessions.retain.mock.calls.map(([target]) => target)).toEqual([sid('chosen')])
+  })
+
+  it('keeps an explicit Workspace pick when startup restoration begins after the pick', async () => {
+    const created = Promise.withResolvers<SessionId>()
+    const b = bench({
+      workspaces: workspaceState([
+        workspace('default'),
+        { ...workspace('recent'), createdAt: '2026-02-01T00:00:00.000Z' },
+      ]),
+      sessions: sessionState([], 'pending'),
+      configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
+    })
+    const adopt = vi.fn<(sessionId: SessionId) => void>()
+
+    const opening = b.uiWorkspace.openWorkspace(wid('default'), adopt)
+    b.sessions.list.set(sessionState())
+    created.resolve(sid('selected-default'))
+    await opening
+
+    expect(b.sessions.create).toHaveBeenCalledExactlyOnceWith({ workspaceId: wid('default') })
+    expect(adopt).toHaveBeenCalledExactlyOnceWith(sid('selected-default'))
+    expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(
+      sid('selected-default'), { source: 'mainView', facets: { conversation: true } },
+    )
   })
 
   it('keeps a chosen panel and pending navigation when initial connection finishes', async () => {
@@ -1785,6 +1875,7 @@ describe('UiWorkspaceService', () => {
   })
 
   it('passes directory operations to the Host and preserves structured browse failures', async () => {
+    const { RemoteError } = await import('@deepseek-ai/dsh-client-test-runtime')
     const b = bench()
     b.directoryPicker.onPick = () => Promise.resolve({ ok: true, value: '/w/alpha' })
     await expect(b.uiWorkspace.pickDirectory()).resolves.toBe('/w/alpha')

@@ -426,13 +426,13 @@ export function SidebarRoot({
         <Toast key={copiedToast} tone="success" text={t('version.copied')} onDone={clearCopiedToast} />
       )}
 
-      {/* Footer actions stack above Settings in both sidebar widths. */}
+      {/* Wide sidebars place footer actions beside Settings; the rail stacks them to preserve touch targets. */}
       <div className={css.footArea}>
-        <div className={css.footerActions}>
-          {renderSlot('sidebar.footer.action', { wide })}
-        </div>
         <div className={css.settingsArea}>
           {renderSlot('sidebar.settings', { wide })}
+        </div>
+        <div className={css.footerActions}>
+          {renderSlot('sidebar.footer.action', { wide })}
         </div>
       </div>
     </div>

@@ -37,7 +37,7 @@ web GUI 让操作者通过 OS 选择器或应用内浏览器选择工作区目�
 
 ### 行携带什么
 
-`DirectoryEntry` 行暴露绝对 `path` 与宿主判定的 `hidden` 标志（POSIX 上为点前缀约定），展示策略留在客户端；客户端绝不自行拼接路径段。`DirectoryListing.crumbs` 是从文件系统根到被列举目录的祖先链——每个 crumb 都是跳转目标，根 crumb 以完整路径标注。
+`DirectoryEntry` 行暴露绝对 `path` 与宿主判定的 `hidden` 标志（POSIX 上为点前缀约定），展示策略留在客户端；客户端绝不自行拼接路径段。浏览后端返回的 `DirectoryListing.crumbs` 从文件系统根目录开始；Remote 消费方可以在返回给调用者前将祖先链裁剪到获准根目录。
 
 -----
 
@@ -98,7 +98,7 @@ web GUI 让操作者通过 OS 选择器或应用内浏览器选择工作区目�
 
 这些限制说明 seam 约定何时把决定留给未来的消费方。它们是当前包约束，不是任务积压。
 
-- **不支持多根目录**——浏览约定每次列举只公开一条祖先链；按部署限定浏览根（以及在盘符根的上一级枚举 Windows 各盘符根目录）等到出现需要它的消费方再做，见 DirectoryPicker Agent Note。
+- **不支持多根目录**——浏览约定每次列举只公开一条祖先链，且自身不实施根目录策略。Remote 消费方负责按调用者限制路径；Workspace Controller 将经验证的 Uouo Work 用户限制在各自账号根目录内。Windows 盘符根上级的盘符枚举仍不支持。
 
 <a id="dev-note"></a>
 ### 开发备注

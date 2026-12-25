@@ -10,6 +10,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import { mkdir, stat } from 'node:fs/promises'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import pLimit, { type LimitFunction } from 'p-limit'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
@@ -21,10 +22,13 @@ export { WorkspaceMoveInvalidError } from './entity.ts'
 import { defaultWorkspaceTitle, fullyQualifiedWorkspacePath, realpathNormalize } from './paths.ts'
 import { workspaceDomainSpec } from './spec.ts'
 import type { WorkspaceDomainState, WorkspaceRecord } from './spec.ts'
-import type { SessionActivity, Workspace, WorkspaceId as WorkspaceIdBrand } from './types.ts'
+import type {
+  SessionActivity, Workspace, WorkspaceId as WorkspaceIdBrand, WorkspaceOwner,
+} from './types.ts'
 
 export type {
-  SessionActivity, SessionActivityItem, SessionActivityKind, SessionActivityKindMap, Workspace,
+  SessionActivity, SessionActivityItem, SessionActivityKind, SessionActivityKindMap, Workspace, WorkspaceOwner,
+  WorkspaceOwnerId, WorkspaceOwnerTenantId,
 } from './types.ts'
 export { workspaceDomainState, workspaceRecord, workspaceDomainSpec } from './spec.ts'
 export type { WorkspaceDomainState, WorkspaceRecord } from './spec.ts'
@@ -32,6 +36,23 @@ export { realpathNormalize } from './paths.ts'
 
 /** Identifies one workspace record (see `src/types.ts` for the brand rationale). */
 export type WorkspaceId = WorkspaceIdBrand
+
+function workspaceOwnerMatches(workspace: Workspace, owner?: WorkspaceOwner): boolean {
+  return workspace.ownerUserId === owner?.userId
+    && workspace.ownerTenantId === owner?.tenantId
+    && workspace.ownerOrigin === owner?.origin
+}
+
+/** A canonical directory already belongs to a different account or tenant. */
+export class WorkspacePathOwnerConflictError extends HarnessError {
+  override readonly code = 'WORKSPACE_PATH_OWNER_CONFLICT'
+
+  /** @param path - canonical directory whose existing registration must remain untouched. */
+  constructor(readonly path: string) {
+    super(`workspace path '${path}' is already registered to another account or tenant`, 'WORKSPACE_PATH_OWNER_CONFLICT')
+    this.name = 'WorkspacePathOwnerConflictError'
+  }
+}
 
 /**
  * Brand a string as a {@link WorkspaceId}.
@@ -143,6 +164,8 @@ declare module '@deepseek-ai/cordis' {
   }
 
   interface Events {
+    /** A caller's Workspace authorization scope changed; active follow streams must replace their filtered baseline. @mode emit */
+    'workspace/access-scope-changed'(): void
     /**
      * Ask the composed providers what still runs for a session before it is
      * archived. A listener prepends its own {@link SessionActivity} entries to
@@ -326,11 +349,13 @@ export class WorkspaceRegistry extends Service {
    * Create or reuse a workspace for an existing directory. The fully qualified
    * path is canonicalized through `fs.realpath`; a relative, nonexistent, or
    * non-directory path rejects. Repeated calls for the same canonical path
-   * return the existing entity without changing its title.
+   * and account/tenant owner return the existing entity without changing its
+   * title; a path registered to another owner rejects.
    * A newly created workspace is prepended to the durable registry order.
    * Different canonical paths may share a display title.
    * @param path - Existing directory to own, in a fully qualified path spelling.
    * @param title - Display title used only when a new record is created.
+   * @param owner - Verified account, origin, and active tenant for a user-owned Workspace; omit for Host ownership.
    * @returns the existing or newly durable workspace.
    */
   // TODO: `title` lost its last production caller when the gateway's
@@ -338,12 +363,12 @@ export class WorkspaceRegistry extends Service {
   // (.agents/notes/archived/simplification/2026-07-31-one-route-to-add-a-workspace.md);
   // drop the parameter with its @param clause and the `create(path, title?)`
   // lines in this package's README pair.
-  async create(path: string, title?: string): Promise<Workspace> {
+  async create(path: string, title?: string, owner?: WorkspaceOwner): Promise<Workspace> {
     const canonical = await realpathNormalize(path)
     if (!(await stat(canonical)).isDirectory()) {
       throw new Error(`cannot create a workspace at '${canonical}': path is not a directory`)
     }
-    return await this.enqueueOperation(() => this.createCanonical(canonical, title))
+    return await this.enqueueOperation(() => this.createCanonical(canonical, title, false, owner))
   }
 
   /**
@@ -647,23 +672,31 @@ export class WorkspaceRegistry extends Service {
   }
 
   /**
-   * Resolve by canonical directory path without creating or mutating a
-   * workspace. A missing path rejects during `realpath`; an existing unowned
-   * directory returns `undefined`.
+   * Resolve by canonical directory path and account/tenant owner without creating or mutating
+   * a workspace. A missing path rejects during `realpath`; a path without a
+   * matching owner returns `undefined`.
    * @param path - Existing directory path in a fully qualified spelling.
+   * @param owner - Expected account, origin, and tenant identity; omit to resolve a Host-owned Workspace.
    * @returns the workspace owning the canonical path, when one exists.
    */
-  async resolveByPath(path: string): Promise<Workspace | undefined> {
+  async resolveByPath(path: string, owner?: WorkspaceOwner): Promise<Workspace | undefined> {
     const canonical = await realpathNormalize(path)
     for (const entity of this.entities.values()) {
-      if (entity.path === canonical) return entity
+      if (entity.path === canonical && workspaceOwnerMatches(entity, owner)) return entity
     }
     return undefined
   }
 
-  private async createCanonical(canonical: string, title?: string, firstUse = false): Promise<WorkspaceEntity> {
+  private async createCanonical(
+    canonical: string,
+    title?: string,
+    firstUse = false,
+    owner?: WorkspaceOwner,
+  ): Promise<WorkspaceEntity> {
     for (const entity of this.entities.values()) {
-      if (entity.path === canonical) return entity
+      if (entity.path !== canonical) continue
+      if (workspaceOwnerMatches(entity, owner)) return entity
+      throw new WorkspacePathOwnerConflictError(canonical)
     }
 
     const workspaceName = title ?? defaultWorkspaceTitle(canonical)
@@ -674,6 +707,11 @@ export class WorkspaceRegistry extends Service {
     const record: WorkspaceRecord = {
       path: canonical,
       title: workspaceName,
+      ...(owner === undefined ? {} : {
+        ownerUserId: owner.userId,
+        ownerTenantId: owner.tenantId,
+        ownerOrigin: owner.origin,
+      }),
       sessionIds: [],
       createdAt: now,
       updatedAt: now,
@@ -694,6 +732,14 @@ export class WorkspaceRegistry extends Service {
       await table.put(id, record)
     } catch (error) {
       this.entities.delete(id)
+      try {
+        await table.delete(id)
+      } catch (recordRollbackError) {
+        throw new AggregateError(
+          [error, recordRollbackError],
+          `workspace '${id}' record write and record rollback both failed`,
+        )
+      }
       try {
         await this.setState(state)
       } catch (rollbackError) {

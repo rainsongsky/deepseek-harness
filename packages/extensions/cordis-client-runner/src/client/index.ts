@@ -5,6 +5,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-api-remote-access/client'
 import { TimerService } from '@deepseek-ai/cordis-plugin-timer'
 import type {
   ApprovalRequestId, CordisDynamicPluginId, DynamicCordisInvokeResult,
@@ -167,18 +168,25 @@ function wireFailure(id: CordisDynamicPluginId, method: string, error: unknown):
 export const name = 'cordis-client-runner'
 
 /**
- * Required services: the loader/module chain for entries, the slot registry for
- * contributions, and the `dynamicCordisRunner` Remote namespace. Declaring the
- * namespace parks this plugin until the host side exists, so a page never loads
- * a browser half whose host half it could not reach.
+ * Wait for owner access before installing the dynamic runner. Its Host methods
+ * inspect and execute process-wide plugin definitions, so a user Peer must not
+ * mount the browser half or send owner-only calls.
  */
-export const inject = ['loader', 'modules', 'slots', 'remote', 'remote.dynamicCordisRunner']
+export const inject = ['remoteAccess']
 
 /**
  * Client plugin body: build the runner and subscribe the dispatch family.
  * @param ctx - client root context.
  */
 export function apply(ctx: Context): void {
+  ctx.remoteAccess.whenAccess('dynamicCordisRunner/syncInspectManifest', () => {
+    const runner = ctx.inject(['loader', 'modules', 'slots', 'remote', 'remote.dynamicCordisRunner'], installRunner)
+    return () => { void runner.dispose() }
+  })
+}
+
+/** Install one owner-authorized browser runner instance. */
+function installRunner(ctx: Context): void {
   new TimerService(ctx)
   const inspect = new ClientCordisInspectRegistry({
     sync: async (providers) => {

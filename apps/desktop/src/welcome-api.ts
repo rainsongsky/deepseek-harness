@@ -1,6 +1,11 @@
 /** Operations available to the isolated native welcome renderer. */
 
-import type { UouoAccountSnapshot, UouoLoginAttemptId } from '@deepseek-ai/dsh-uouowork-account/types'
+import type {
+  UouoAccountSnapshot,
+  UouoHostConnectionId,
+  UouoHostDirectory,
+  UouoLoginAttemptId,
+} from '@deepseek-ai/dsh-uouowork-account/types'
 import type { ProductEventMap } from '@deepseek-ai/dsh-client-product-analytics/types'
 import type { DesktopLocale } from './locale.ts'
 
@@ -15,6 +20,12 @@ export const WELCOME_IPC = {
   copyLink: 'dsh-welcome:copy-link',
   state: 'dsh-welcome:state',
   takeNotice: 'dsh-welcome:take-notice',
+  getAccountState: 'dsh-welcome:get-account-state',
+  getHostDirectory: 'dsh-welcome:get-host-directory',
+  getLocalAgentTarget: 'dsh-welcome:get-local-agent-target',
+  openLocalAgent: 'dsh-welcome:open-local-agent',
+  openCloudAgent: 'dsh-welcome:open-cloud-agent',
+  openAgentHost: 'dsh-welcome:open-agent-host',
 } as const
 
 /** Credential writes return a safe outcome without exposing Host diagnostics. */
@@ -22,6 +33,12 @@ export type WelcomeSaveResult = { readonly ok: true } | { readonly ok: false }
 
 /** One-time notification retained by the main process until Welcome receives it. */
 export type WelcomeNotice = 'session-expired'
+
+/** Local Desktop Agent selection and the shared Host selection observed when it was made. */
+export interface WelcomeLocalAgentTarget {
+  readonly enabled: boolean
+  readonly activeHostId: UouoHostConnectionId | null
+}
 
 type WelcomeEventName = 'auth_page_view' | 'auth_page_click' | 'api_key_save_click'
 
@@ -35,6 +52,21 @@ export interface WelcomeOperations {
   takeNotice(): Promise<WelcomeNotice | undefined>
   /** @returns current safe account state after opening the Host-owned authorization window. */
   startSignIn(): Promise<UouoAccountSnapshot>
+  /** @returns current identity and active tenant without account credentials. */
+  getAccountState(): Promise<UouoAccountSnapshot>
+  /** @returns registered cloud and desktop Hosts for the signed-in tenant. */
+  getHostDirectory(): Promise<UouoHostDirectory>
+  /** @returns this Desktop's local Agent selection and the account Host selection it observed. */
+  getLocalAgentTarget(): Promise<WelcomeLocalAgentTarget>
+  /** @returns completion after this Desktop's Agent opens, signing in first when signed out. */
+  openLocalAgent(): Promise<void>
+  /** @returns completion after the tenant's cloud Agent opens, signing in first when signed out. */
+  openCloudAgent(): Promise<void>
+  /**
+   * @param hostId - registered Agent Host to select and open.
+   * @returns completion after this Host opens, signing in first when signed out.
+   */
+  openAgentHost(hostId: UouoHostConnectionId): Promise<void>
   /** @param id - attempt to cancel. @returns the settled Uouo Work state. */
   cancelSignIn(id: UouoLoginAttemptId): Promise<UouoAccountSnapshot>
   /** @param id - current waiting attempt whose authorization URL is copied to the system clipboard. */
@@ -47,8 +79,8 @@ export interface WelcomeOperations {
    */
   saveApiKey(value: string): Promise<WelcomeSaveResult>
   /**
-   * Enter the workspace without writing an onboarding-completion setting.
-   * @returns completion after the workspace opens.
+   * Continue without saving an API key and return to the Agent target selector.
+   * @returns completion after onboarding is dismissed.
    */
   skip(): Promise<void>
 }

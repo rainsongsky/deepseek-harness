@@ -2,11 +2,12 @@
 
 import type { ServerResponse } from 'node:http'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import { isLoopbackHost } from '@deepseek-ai/dsh-host-webserver'
 import { z } from 'zod'
 import { avatarDataUrlSchema } from './avatar-storage.ts'
 import { UouoAccountError } from './error.ts'
-import type { UouoAccountPreferences, UouoCapabilityResult, UouoCompletion, UouoJsonValue } from './types.ts'
+import type { UouoAccountPreferences, UouoCapabilityResult, UouoCompletion, UouoDirectWriteCapabilityId, UouoHostConnection, UouoHostDirectory, UouoHostLinkChallenge, UouoJsonValue } from './types.ts'
 
 const jsonValueSchema: z.ZodType<UouoJsonValue> = z.lazy(() => z.union([
   z.string(), z.number(), z.boolean(), z.null(), z.array(jsonValueSchema), z.record(z.string(), jsonValueSchema),
@@ -59,6 +60,47 @@ export const accountPreferencesEnvelopeSchema = z.object({
 
 /** Validate a nonempty preference patch before sending it to Uouo Work. */
 export const accountPreferencesPatchSchema = accountPreferencesSchema.refine(value => Object.keys(value).length > 0)
+
+const hostConnectionSchema: z.ZodType<UouoHostConnection> = z.object({
+  id: z.uuid().transform(value => brandString<UouoHostConnection['id']>(value)),
+  name: z.string().min(1).max(100), endpoint: z.url(), kind: z.enum(['cloud', 'desktop']),
+  updatedAt: z.iso.datetime({ offset: true }),
+}).strict()
+
+/** Validate the tenant's linked Host directory response. */
+export const hostDirectoryEnvelopeSchema: z.ZodType<{ success: true; data: UouoHostDirectory }> = z.object({
+  success: z.literal(true),
+  data: z.object({
+    hosts: z.array(hostConnectionSchema),
+    activeHostId: z.uuid().transform(value => brandString<NonNullable<UouoHostDirectory['activeHostId']>>(value)).nullable(),
+  }).strict(),
+}).strict()
+
+/** Validate a linked Host response. */
+export const hostConnectionEnvelopeSchema: z.ZodType<{ success: true; data: UouoHostConnection }> = z.object({
+  success: z.literal(true), data: hostConnectionSchema,
+}).strict()
+
+/** Validate a short-lived Host-link challenge returned by Uouo Work. */
+export const hostLinkChallengeEnvelopeSchema: z.ZodType<{ success: true; data: UouoHostLinkChallenge }> = z.object({
+  success: z.literal(true),
+  data: z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/u), expiresAt: z.iso.datetime({ offset: true }) }).strict(),
+}).strict()
+
+/** Validate a single-use Office session grant returned to the Desktop Host. */
+export const officeSessionHandoffEnvelopeSchema = z.object({
+  success: z.literal(true),
+  data: z.object({
+    ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+    verifier: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+    expiresAt: z.iso.datetime({ offset: true }),
+  }).strict(),
+}).strict()
+
+/** Validate an active Host response. */
+export const activeHostEnvelopeSchema = z.object({
+  success: z.literal(true), data: z.object({ activeHostId: z.uuid() }).strict(),
+}).strict()
 
 /** Read a stable Platform error code without exposing its response message.
  * @param payload - untrusted API response body.
@@ -422,35 +464,318 @@ export function completionValue(data: z.infer<typeof completionSchema>['data']):
   }
 }
 
-/** Parse one first-party read-only result into its capability-specific union member.
+/** Canonical `uouowork.<domain>.<action>` ID -> registered internal Uouo Work capability ID.
+ * Mirrors `CAPABILITY_ID_ALIASES` in `server/domain/capabilityNaming.ts` of uouo.work.chat.
+ */
+export const LEGACY_CAPABILITY_ID_BY_CANONICAL: Readonly<Record<string, string>> = Object.freeze({
+  'uouowork.activity.create': 'activity.create',
+  'uouowork.activity.list': 'activity.list',
+  'uouowork.agent.delegate_readonly': 'agent.delegate.readonly',
+  'uouowork.app.draft_inspect': 'app.draft.inspect',
+  'uouowork.app.draft_write': 'app.draft.write',
+  'uouowork.automation.create': 'business.automations.create',
+  'uouowork.automation.delete': 'business.automations.delete',
+  'uouowork.automation.detail': 'business.automations.detail',
+  'uouowork.automation.search': 'business.automations.search',
+  'uouowork.automation.update': 'business.automations.update',
+  'uouowork.browser.interact': 'browser.interact',
+  'uouowork.browser.local_interact': 'browser.local.interact',
+  'uouowork.browser.local_read': 'browser.local.read',
+  'uouowork.browser.qa_run': 'browser.qa.run',
+  'uouowork.browser.qa_session_adaptive': 'browser.qa.session.adaptive',
+  'uouowork.browser.qa_session_run': 'browser.qa.session.run',
+  'uouowork.browser.run': 'browser.run',
+  'uouowork.calendar.conflicts_read': 'calendar.conflicts.read',
+  'uouowork.calendar.meeting_create': 'calendar.meeting.create',
+  'uouowork.crm.activity_create': 'crm.activity.create',
+  'uouowork.crm.activity_list': 'crm.activity.list',
+  'uouowork.crm.lead_read': 'crm.lead.read',
+  'uouowork.crm.lead_search': 'crm.lead.search',
+  'uouowork.department.archive': 'business.departments.archive',
+  'uouowork.department.create': 'business.departments.create',
+  'uouowork.department.detail': 'business.departments.detail',
+  'uouowork.department.search': 'business.departments.search',
+  'uouowork.department.update': 'business.departments.update',
+  'uouowork.erp.draft_sync': 'erp.draft.sync',
+  'uouowork.finance.invoice_draft_prepare': 'finance.invoice.draft.prepare',
+  'uouowork.finance.invoice_draft_read': 'finance.invoice.draft.read',
+  'uouowork.finance.invoice_receipt_read': 'finance.invoice.receipt.read',
+  'uouowork.finance.invoice_submit_approved': 'finance.invoice.submit.approved',
+  'uouowork.finance.payment_draft_prepare': 'finance.payment.draft.prepare',
+  'uouowork.finance.payment_draft_read': 'finance.payment.draft.read',
+  'uouowork.finance.payment_receipt_read': 'finance.payment.receipt.read',
+  'uouowork.finance.payment_submit_approved': 'finance.payment.submit.approved',
+  'uouowork.google.docs_read': 'google.docs.read',
+  'uouowork.google.drive_search': 'google.drive.search',
+  'uouowork.google.mail_read': 'google.mail.read',
+  'uouowork.google.mail_search': 'google.mail.search',
+  'uouowork.group.create': 'group.create',
+  'uouowork.group.dissolve': 'group.dissolve',
+  'uouowork.group.leave': 'group.leave',
+  'uouowork.group.list': 'group.list',
+  'uouowork.group.members_invite': 'group.members.invite',
+  'uouowork.group.members_remove': 'group.members.remove',
+  'uouowork.group.members_status_read': 'group.members.status.read',
+  'uouowork.group.public_join': 'group.public.join',
+  'uouowork.group.public_search': 'group.public.search',
+  'uouowork.group.read': 'group.read',
+  'uouowork.group.request_create': 'group.request.create',
+  'uouowork.group.update': 'group.update',
+  'uouowork.help.docs_search': 'help.docs.search',
+  'uouowork.human.handoff_create': 'human.handoff.create',
+  'uouowork.image.generate': 'image.generate',
+  'uouowork.internal.demand_case_create': 'internal.demand_case.create',
+  'uouowork.internal.quote_draft_create': 'internal.quote_draft.create',
+  'uouowork.inventory.adjustment_draft_prepare': 'inventory.adjustment.draft.prepare',
+  'uouowork.inventory.adjustment_draft_read': 'inventory.adjustment.draft.read',
+  'uouowork.inventory.adjustment_receipt_read': 'inventory.adjustment.receipt.read',
+  'uouowork.inventory.adjustment_submit_approved': 'inventory.adjustment.submit.approved',
+  'uouowork.inventory.delivery_create': 'inventory.delivery.create',
+  'uouowork.inventory.delivery_draft_prepare': 'inventory.delivery.draft.prepare',
+  'uouowork.inventory.delivery_draft_read': 'inventory.delivery.draft.read',
+  'uouowork.inventory.delivery_receipt_read': 'inventory.delivery.receipt.read',
+  'uouowork.inventory.delivery_submit_approved': 'inventory.delivery.submit.approved',
+  'uouowork.inventory.inbound_draft_prepare': 'inventory.inbound.draft.prepare',
+  'uouowork.inventory.inbound_draft_read': 'inventory.inbound.draft.read',
+  'uouowork.inventory.inbound_receipt_read': 'inventory.inbound.receipt.read',
+  'uouowork.inventory.inbound_submit_approved': 'inventory.inbound.submit.approved',
+  'uouowork.inventory.move_search': 'inventory.move.search',
+  'uouowork.inventory.stock_read': 'inventory.stock.read',
+  'uouowork.inventory.stock_search': 'inventory.stock.search',
+  'uouowork.inventory.transfer_draft_create': 'inventory.transfer.draft.create',
+  'uouowork.inventory.transfer_draft_read': 'inventory.transfer.draft.read',
+  'uouowork.inventory.transfer_receipt_read': 'inventory.transfer.receipt.read',
+  'uouowork.inventory.transfer_submit_approved': 'inventory.transfer.submit.approved',
+  'uouowork.knowledge.bases_list': 'knowledge.bases.list',
+  'uouowork.knowledge.document_read': 'knowledge.document.read',
+  'uouowork.knowledge.documents_list': 'knowledge.documents.list',
+  'uouowork.knowledge.search': 'knowledge.search',
+  'uouowork.manufacturing.bom_read': 'manufacturing.bom.read',
+  'uouowork.manufacturing.bom_search': 'manufacturing.bom.search',
+  'uouowork.manufacturing.production_draft_prepare': 'manufacturing.production.draft.prepare',
+  'uouowork.manufacturing.production_draft_read': 'manufacturing.production.draft.read',
+  'uouowork.manufacturing.production_receipt_read': 'manufacturing.production.receipt.read',
+  'uouowork.manufacturing.production_submit_approved': 'manufacturing.production.submit.approved',
+  'uouowork.master.customer_search': 'master.customer.search',
+  'uouowork.master.location_search': 'master.location.search',
+  'uouowork.master.partner_read': 'master.partner.read',
+  'uouowork.master.product_read': 'master.product.read',
+  'uouowork.master.product_search': 'master.product.search',
+  'uouowork.master.supplier_search': 'master.supplier.search',
+  'uouowork.master.uom_list': 'master.uom.list',
+  'uouowork.master.warehouse_search': 'master.warehouse.search',
+  'uouowork.mcp.invoke': 'mcp.invoke',
+  'uouowork.meeting.create': 'video.meeting.create',
+  'uouowork.member.detail': 'business.members.detail',
+  'uouowork.member.invite': 'business.members.invite',
+  'uouowork.member.remove': 'business.members.remove',
+  'uouowork.member.search': 'business.members.search',
+  'uouowork.member.update': 'business.members.update',
+  'uouowork.message.broadcast': 'room.message.broadcast',
+  'uouowork.message.edit': 'room.message.edit',
+  'uouowork.message.redact': 'room.message.redact',
+  'uouowork.message.search': 'room.messages.search',
+  'uouowork.message.selected_context_read': 'platform.selected_context.read',
+  'uouowork.message.send': 'room.message.send',
+  'uouowork.microsoft.drive_read': 'microsoft.drive.read',
+  'uouowork.microsoft.drive_search': 'microsoft.drive.search',
+  'uouowork.microsoft.mail_read': 'microsoft.mail.read',
+  'uouowork.microsoft.mail_search': 'microsoft.mail.search',
+  'uouowork.partner.archive': 'business.partners.archive',
+  'uouowork.partner.candidate_read': 'partner.candidate.read',
+  'uouowork.partner.candidates_search': 'partner.candidates.search',
+  'uouowork.partner.contact_update': 'partner.contact.update',
+  'uouowork.partner.create': 'partner.create',
+  'uouowork.partner.customer_external_search': 'customer.external.search',
+  'uouowork.partner.detail': 'business.partners.detail',
+  'uouowork.partner.product_relation_search': 'partner.product_relation.search',
+  'uouowork.partner.read': 'partner.read',
+  'uouowork.partner.search': 'business.partners.search',
+  'uouowork.partner.supplier_external_search': 'supplier.external.search',
+  'uouowork.partner.update': 'partner.update',
+  'uouowork.procurement.draft_prepare': 'procurement.draft.prepare',
+  'uouowork.procurement.draft_read': 'procurement.draft.read',
+  'uouowork.procurement.order_read': 'procurement.order.read',
+  'uouowork.procurement.order_search': 'procurement.order.search',
+  'uouowork.procurement.receipt_read': 'procurement.receipt.read',
+  'uouowork.procurement.rfq_create': 'procurement.rfq.create',
+  'uouowork.procurement.rfq_quote_ingest': 'procurement.rfq.quote.ingest',
+  'uouowork.procurement.submit_approved': 'procurement.submit.approved',
+  'uouowork.product.archive': 'business.products.archive',
+  'uouowork.product.create': 'product.create',
+  'uouowork.product.detail': 'business.products.detail',
+  'uouowork.product.external_search': 'product.external.search',
+  'uouowork.product.match': 'product.search',
+  'uouowork.product.search': 'business.products.search',
+  'uouowork.product.update': 'business.products.update',
+  'uouowork.quote.odoo_sync': 'quote.odoo.sync',
+  'uouowork.quote.order_confirm': 'quote.order.confirm',
+  'uouowork.reporting.finance_receivable_read': 'reporting.finance.receivable.read',
+  'uouowork.reporting.inventory_summary_read': 'reporting.inventory.summary.read',
+  'uouowork.reporting.procurement_summary_read': 'reporting.procurement.summary.read',
+  'uouowork.reporting.sales_summary_read': 'reporting.sales.summary.read',
+  'uouowork.sales.customer_order_count_aggregate': 'sales.customer_order_count.aggregate',
+  'uouowork.sales.order_read': 'sales.order.read',
+  'uouowork.sales.order_receipt_read': 'sales.order.receipt.read',
+  'uouowork.sales.order_search': 'sales.order.search',
+  'uouowork.sales.order_stats_aggregate': 'sales.order.stats.aggregate',
+  'uouowork.sales.order_submit_approved': 'sales.order.submit.approved',
+  'uouowork.sales.quote_draft_prepare': 'sales.quote.draft.prepare',
+  'uouowork.sales.quote_draft_read': 'sales.quote.draft.read',
+  'uouowork.schedule.archive': 'business.schedules.archive',
+  'uouowork.schedule.cancel': 'business.schedules.cancel',
+  'uouowork.schedule.create': 'platform.schedule.create',
+  'uouowork.schedule.detail': 'business.schedules.detail',
+  'uouowork.schedule.search': 'business.schedules.search',
+  'uouowork.schedule.update': 'platform.schedule.update',
+  'uouowork.supply_chain.records_detail': 'business.supply_chain.records.detail',
+  'uouowork.supply_chain.records_list': 'business.supply_chain.records.list',
+  'uouowork.task.artifact_create': 'task.artifact.create',
+  'uouowork.task.document_read': 'task.document.read',
+  'uouowork.workflow.archive': 'business.workflows.archive',
+  'uouowork.workflow.attach': 'workflow.attach',
+  'uouowork.workflow.detail': 'business.workflows.detail',
+  'uouowork.workflow.draft_create': 'workflow.draft.create',
+  'uouowork.workflow.search': 'business.workflows.search',
+  'uouowork.workflow.start': 'workflow.start',
+  'uouowork.workflow.update': 'business.workflows.update',
+})
+
+/** Resolve a canonical `uouowork.*` ID (or legacy alias) to the registered internal ID. */
+export function normalizeCapabilityId(capabilityId: string): string {
+  return LEGACY_CAPABILITY_ID_BY_CANONICAL[capabilityId] ?? capabilityId
+}
+
+function withCanonicalCapabilityIds(legacyCapabilityIds: readonly string[]): ReadonlySet<string> {
+  const canonicalByLegacy = new Map<string, string[]>()
+  for (const [canonical, legacy] of Object.entries(LEGACY_CAPABILITY_ID_BY_CANONICAL)) {
+    const aliases = canonicalByLegacy.get(legacy) ?? []
+    aliases.push(canonical)
+    canonicalByLegacy.set(legacy, aliases)
+  }
+  return new Set([...legacyCapabilityIds, ...legacyCapabilityIds.flatMap(id => canonicalByLegacy.get(id) ?? [])])
+}
+
+/** Directly executable Uouo Work write capabilities exposed to Harness Sessions.
+ * Matrix-delegated message/group/meeting writes and whitelisted approval/Odoo
+ * capabilities are direct; `group.request.create` stays on the Task flow because
+ * its group reply bridge requires a persisted built-in Agent Task/Run.
+ */
+/** ERP/Odoo write capabilities confirmed, approved, deduplicated and audited
+ * inside the Harness Session rather than through a built-in Agent Task. */
+export const DIRECT_HARNESS_CONFIRMATION_CAPABILITY_IDS: ReadonlySet<string> = withCanonicalCapabilityIds([
+  'crm.activity.create',
+  'inventory.adjustment.draft.prepare', 'inventory.adjustment.submit.approved',
+  'inventory.delivery.draft.prepare', 'inventory.delivery.submit.approved',
+  'inventory.inbound.draft.prepare', 'inventory.inbound.submit.approved',
+  'inventory.transfer.draft.create', 'inventory.transfer.submit.approved',
+  'sales.quote.draft.prepare', 'sales.order.submit.approved',
+  'finance.invoice.draft.prepare', 'finance.invoice.submit.approved',
+  'finance.payment.draft.prepare', 'finance.payment.submit.approved',
+  'manufacturing.production.draft.prepare', 'manufacturing.production.submit.approved',
+  'procurement.draft.prepare', 'procurement.submit.approved',
+])
+
+export const DIRECT_WRITE_CAPABILITY_IDS: ReadonlySet<string> = withCanonicalCapabilityIds([
+  'platform.schedule.create', 'platform.schedule.update', 'business.schedules.archive', 'business.schedules.cancel',
+  'product.create', 'business.products.update', 'business.products.archive',
+  'partner.create', 'partner.update', 'business.partners.archive',
+  'workflow.draft.create', 'business.workflows.update', 'business.workflows.archive',
+  'business.departments.create', 'business.departments.update', 'business.departments.archive',
+  'business.members.update', 'business.members.invite', 'business.members.remove',
+  'business.automations.create', 'business.automations.update', 'business.automations.delete',
+  'activity.create', 'calendar.meeting.create', 'inventory.delivery.create',
+  'group.public.join', 'video.meeting.create', 'group.create', 'group.members.invite',
+  'group.update', 'group.members.remove', 'group.leave', 'group.dissolve',
+  'room.message.send', 'room.message.broadcast', 'room.message.edit', 'room.message.redact',
+  'procurement.rfq.create', 'procurement.rfq.quote.ingest', 'workflow.attach', 'workflow.start',
+  'quote.odoo.sync', 'quote.order.confirm',
+  ...DIRECT_HARNESS_CONFIRMATION_CAPABILITY_IDS,
+])
+
+/** Whitelisted capabilities whose workflow approval or human approval is executed
+ * inside the Uouo Work Skill / Harness Session, so Harness may invoke them directly
+ * without mimicking the built-in Agent Task confirmation step.
+ */
+export const DIRECT_HUMAN_APPROVAL_CAPABILITY_IDS: ReadonlySet<string> = withCanonicalCapabilityIds([
+  'workflow.attach', 'workflow.start', 'quote.odoo.sync', 'quote.order.confirm',
+  'inventory.adjustment.submit.approved', 'inventory.delivery.submit.approved',
+  'inventory.inbound.submit.approved', 'inventory.transfer.submit.approved',
+  'sales.order.submit.approved', 'finance.invoice.submit.approved',
+  'finance.payment.submit.approved', 'manufacturing.production.submit.approved',
+  'procurement.submit.approved',
+])
+
+/** Capabilities whose results can be returned directly from a Harness Session. */
+export const DIRECT_EXECUTABLE_CAPABILITY_IDS: ReadonlySet<string> = withCanonicalCapabilityIds([
+  'product.search', 'product.external.search', 'customer.external.search', 'supplier.external.search',
+  'business.products.search', 'business.products.detail',
+  'business.partners.search', 'business.partners.detail',
+  'business.schedules.search', 'business.schedules.detail',
+  'business.workflows.search', 'business.workflows.detail',
+  'calendar.conflicts.read',
+  'business.supply_chain.records.list', 'business.supply_chain.records.detail',
+  'business.members.search', 'business.members.detail',
+  'business.departments.search', 'business.departments.detail',
+  'business.automations.search', 'business.automations.detail',
+  'partner.product_relation.search',
+  'help.docs.search',
+  'knowledge.bases.list', 'knowledge.documents.list', 'knowledge.document.read', 'knowledge.search',
+  'app.draft.inspect',
+  'google.drive.search', 'google.docs.read', 'google.mail.search', 'google.mail.read',
+  'microsoft.drive.search', 'microsoft.drive.read', 'microsoft.mail.search', 'microsoft.mail.read',
+  'group.public.search', 'group.list', 'group.read', 'group.members.status.read', 'room.messages.search',
+  'partner.read',
+  'master.customer.search', 'master.location.search', 'master.partner.read', 'master.product.read',
+  'master.product.search', 'master.supplier.search', 'master.uom.list', 'master.warehouse.search',
+  'inventory.adjustment.draft.read', 'inventory.adjustment.receipt.read',
+  'inventory.delivery.draft.read', 'inventory.delivery.receipt.read',
+  'inventory.inbound.draft.read', 'inventory.inbound.receipt.read',
+  'inventory.move.search', 'inventory.stock.read', 'inventory.stock.search',
+  'inventory.transfer.draft.read', 'inventory.transfer.receipt.read',
+  'sales.order.read', 'sales.order.receipt.read', 'sales.order.search',
+  'sales.customer_order_count.aggregate', 'sales.order.stats.aggregate', 'sales.quote.draft.read',
+  'finance.invoice.draft.read', 'finance.invoice.receipt.read',
+  'finance.payment.draft.read', 'finance.payment.receipt.read',
+  'reporting.finance.receivable.read', 'reporting.inventory.summary.read',
+  'reporting.procurement.summary.read', 'reporting.sales.summary.read',
+  'crm.activity.list',
+  'manufacturing.bom.read', 'manufacturing.bom.search',
+  'manufacturing.production.draft.read', 'manufacturing.production.receipt.read',
+  'procurement.draft.read', 'procurement.order.read', 'procurement.order.search', 'procurement.receipt.read',
+  ...DIRECT_WRITE_CAPABILITY_IDS,
+])
+
+/** Parse one first-party capability result into its typed or generic union member.
  * @param capabilityId - registered capability whose output is being parsed.
  * @param payload - untrusted capability output from Uouo Work.
  * @returns validated capability output.
  * @throws UouoAccountError when the output type is unsupported or invalid.
  */
 export function parseCapabilityResult(capabilityId: string, payload: unknown): UouoCapabilityResult {
-  switch (capabilityId) {
+  const internalCapabilityId = normalizeCapabilityId(capabilityId)
+  switch (internalCapabilityId) {
     case 'product.search': {
       const parsed = productSearchDataSchema.safeParse(payload)
       if (!parsed.success) break
-      return { capabilityId, kind: 'product-search', ...parsed.data }
+      return { capabilityId: capabilityId as 'product.search' | 'uouowork.product.match', kind: 'product-search', ...parsed.data }
     }
     case 'product.external.search': {
       const parsed = externalProductSearchDataSchema.safeParse(payload)
       if (!parsed.success) break
-      return { capabilityId, kind: 'external-product-search', ...parsed.data }
+      return { capabilityId: capabilityId as 'product.external.search' | 'uouowork.product.external_search', kind: 'external-product-search', ...parsed.data }
     }
     case 'customer.external.search':
     case 'supplier.external.search': {
       const parsed = externalContactSearchDataSchema.safeParse(payload)
       if (!parsed.success) break
-      return { capabilityId, kind: 'external-contact-search', ...parsed.data }
+      return { capabilityId: capabilityId as 'customer.external.search' | 'supplier.external.search' | 'uouowork.partner.customer_external_search' | 'uouowork.partner.supplier_external_search', kind: 'external-contact-search', ...parsed.data }
     }
     case 'business.schedules.search': {
       const parsed = scheduleSearchDataSchema.safeParse(payload)
       if (!parsed.success) break
       return {
-        capabilityId, kind: 'schedule-search',
+        capabilityId: capabilityId as 'business.schedules.search' | 'uouowork.schedule.search', kind: 'schedule-search',
         total: parsed.data.total, limit: parsed.data.limit, offset: parsed.data.offset,
         queryContext: parsed.data.queryContext,
         records: parsed.data.records.map(record => ({
@@ -467,25 +792,31 @@ export function parseCapabilityResult(capabilityId: string, payload: unknown): U
     case 'calendar.conflicts.read': {
       const parsed = calendarConflictDataSchema.safeParse(payload)
       if (!parsed.success) break
-      return { capabilityId, kind: 'calendar-conflicts', conflicts: parsed.data.conflicts }
+      return { capabilityId: capabilityId as 'calendar.conflicts.read' | 'uouowork.calendar.conflicts_read', kind: 'calendar-conflicts', conflicts: parsed.data.conflicts }
     }
     case 'business.partners.search': {
       const parsed = partnerSearchDataSchema.safeParse(payload)
       if (!parsed.success) break
-      return { capabilityId, kind: 'partner-search', ...parsed.data }
+      return { capabilityId: capabilityId as 'business.partners.search' | 'uouowork.partner.search', kind: 'partner-search', ...parsed.data }
     }
     case 'business.workflows.search': {
       const parsed = workflowSearchDataSchema.safeParse(payload)
       if (!parsed.success) break
-      return { capabilityId, kind: 'workflow-search', ...parsed.data }
+      return { capabilityId: capabilityId as 'business.workflows.search' | 'uouowork.workflow.search', kind: 'workflow-search', ...parsed.data }
     }
     case 'business.products.search': {
       const parsed = internalProductSearchDataSchema.safeParse(payload)
       if (!parsed.success) break
-      return { capabilityId, kind: 'internal-product-search', ...parsed.data }
+      return { capabilityId: capabilityId as 'business.products.search' | 'uouowork.product.search', kind: 'internal-product-search', ...parsed.data }
     }
-    default:
-      throw new UouoAccountError('This capability does not have a supported read-only result type.', 'UOUO_CAPABILITY_NOT_IMPLEMENTED')
+    default: {
+      if (!DIRECT_EXECUTABLE_CAPABILITY_IDS.has(capabilityId)) {
+        throw new UouoAccountError('This capability does not have a supported direct result type.', 'UOUO_CAPABILITY_NOT_IMPLEMENTED')
+      }
+      const parsed = jsonValueSchema.safeParse(payload)
+      if (!parsed.success) throw new UouoAccountError('Uouo Work returned an invalid capability result.', 'UOUO_RESPONSE_INVALID')
+      return { capabilityId: capabilityId as UouoDirectWriteCapabilityId, kind: 'capability-result', data: parsed.data }
+    }
   }
   throw new UouoAccountError('Uouo Work returned an invalid capability result.', 'UOUO_RESPONSE_INVALID')
 }
@@ -567,20 +898,145 @@ export function errorName(error: unknown): string {
   return error instanceof Error ? error.name : 'non-error rejection'
 }
 
-/** Complete a local OAuth callback without rendering the code or state.
+/** Navigation targets rendered on an OAuth callback failure page.
+ * All values must be absolute http(s) URLs owned by the Host; they are attribute-escaped before rendering.
+ */
+export interface CallbackErrorPageOptions {
+  /** Host page the user can return to and retry sign-in from. */
+  readonly returnUrl?: string
+  /** Fresh browser sign-in entry point offered as a secondary action. */
+  readonly retryUrl?: string
+}
+
+interface CallbackErrorCopy {
+  readonly heading: string
+  readonly description: string
+}
+
+/** Translate a Host-side callback failure into user-facing Chinese copy without losing the English detail. */
+function callbackErrorCopy(message: string): CallbackErrorCopy {
+  const normalized = message.toLowerCase()
+  if (normalized.includes('no uouo work login is waiting')) {
+    return { heading: '登录请求已失效', description: '这次登录请求已经结束或超时。请返回 Agent 页面重新登录。' }
+  }
+  if (normalized.includes('callback is invalid') || normalized.includes('could not be verified')) {
+    return { heading: '登录回调无效', description: '登录回调信息校验失败，可能链接已过期。请返回 Agent 页面重新登录。' }
+  }
+  if (normalized.includes('did not complete this login')) {
+    return { heading: '登录未完成', description: 'Uouo Work 没有完成这次授权。请返回 Agent 页面重新登录。' }
+  }
+  if (normalized.includes('could not be completed')) {
+    return { heading: '登录未完成', description: '授权信息未能同步到当前应用，可能是网络波动或请求过于频繁。请稍等片刻后返回重试。' }
+  }
+  if (normalized.includes('could not be started')) {
+    return { heading: '无法开始登录', description: '暂时无法启动 Uouo Work 登录。请返回 Agent 页面稍后重试。' }
+  }
+  if (normalized.includes('browser navigation') || normalized.includes('login request is invalid')) {
+    return { heading: '请在应用内完成登录', description: '请返回 Agent 页面，通过页面上的登录入口重新登录。' }
+  }
+  return { heading: '登录未完成', description: '登录未能完成。请返回 Agent 页面后重试。' }
+}
+
+/** Complete a local OAuth callback failure with a readable page and explicit return actions.
  * @param response - local HTTP callback response.
  * @param status - HTTP status to send.
- * @param message - plain-text callback message.
- * @returns nothing; ends the callback response.
+ * @param message - Host-side English failure detail, shown in a muted support line.
+ * @param options - Host-owned navigation targets for returning to the app or restarting sign-in.
+ * @returns nothing; ends the callback response with a no-store HTML page.
  */
-export function writeCallback(response: ServerResponse, status: number, message: string): void {
+export function writeCallback(
+  response: ServerResponse, status: number, message: string, options: CallbackErrorPageOptions = {},
+): void {
+  const nonce = randomBytes(18).toString('base64')
+  const copy = callbackErrorCopy(message)
+  const returnAction = options.returnUrl === undefined
+    ? '' : `<a class="primary" href="${escapeHtmlAttribute(options.returnUrl)}">返回并重试</a>`
+  const retryAction = options.retryUrl === undefined
+    ? '' : `<a class="secondary" href="${escapeHtmlAttribute(options.retryUrl)}">重新登录</a>`
   response.writeHead(status, {
-    'content-type': 'text/plain; charset=utf-8',
+    'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
-    'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
+    'content-security-policy': `default-src 'none'; style-src 'nonce-${nonce}'; frame-ancestors 'none'; base-uri 'none'`,
+    'referrer-policy': 'no-referrer',
     'x-content-type-options': 'nosniff',
   })
-  response.end(message)
+  response.end(`<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${copy.heading}</title>
+<style nonce="${nonce}">
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; color: #172033; background: #f4f6fa; font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+main { width: min(100%, 520px); padding: 40px; border: 1px solid #dce3ef; border-radius: 24px; background: #fff; box-shadow: 0 24px 64px rgb(24 39 75 / 12%); }
+.mark { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 14px; color: #fff; background: #dc2626; font-size: 24px; font-weight: 700; }
+h1 { margin: 24px 0 12px; font-size: 26px; line-height: 1.25; }
+p { margin: 0; color: #65738b; }
+.actions { display: grid; gap: 12px; margin-top: 28px; }
+.primary { display: block; padding: 15px 20px; border-radius: 12px; color: #fff; background: #2563eb; font-weight: 650; text-align: center; text-decoration: none; }
+.primary:hover, .primary:focus-visible { background: #1d4ed8; }
+.secondary { display: block; padding: 13px 20px; border: 1px solid #cfd8e6; border-radius: 12px; color: #172033; background: #fff; font-weight: 600; text-align: center; text-decoration: none; }
+.secondary:hover, .secondary:focus-visible { border-color: #2563eb; color: #1d4ed8; }
+.hint { margin-top: 18px; font-size: 14px; }
+.english { margin-top: 24px; padding-top: 20px; border-top: 1px solid #e7ebf2; font-size: 13px; color: #8a97ab; overflow-wrap: anywhere; }
+@media (max-width: 520px) { main { padding: 28px 24px; } h1 { font-size: 23px; } }
+</style>
+</head>
+<body>
+<main role="dialog" aria-modal="true" aria-labelledby="error-title" aria-describedby="error-copy">
+<div class="mark" aria-hidden="true">!</div>
+<h1 id="error-title">${copy.heading}</h1>
+<p id="error-copy">${copy.description}</p>
+<div class="actions">${returnAction}${retryAction}</div>
+<p class="hint">如果点击后没有离开本页，请切回 Agent 窗口重新登录。</p>
+<p class="english">${escapeHtmlText(message)}</p>
+</main>
+</body>
+</html>`)
+}
+
+/** Show Desktop users a deliberate return action after the Host completes OAuth.
+ * @param response - local HTTP callback response.
+ * @returns nothing; writes a no-store page with a Desktop deep link.
+ */
+export function writeDesktopAuthorizationCallback(response: ServerResponse): void {
+  const nonce = randomBytes(18).toString('base64')
+  response.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-security-policy': `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; frame-ancestors 'none'; base-uri 'none'`,
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+  })
+  response.end(`<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Uouo Work 登录成功</title>
+<style nonce="${nonce}">
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; color: #172033; background: #f4f6fa; font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+main { width: min(100%, 520px); padding: 40px; border: 1px solid #dce3ef; border-radius: 24px; background: #fff; box-shadow: 0 24px 64px rgb(24 39 75 / 12%); }
+.mark { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 14px; color: #fff; background: #2563eb; font-size: 24px; font-weight: 700; }
+h1 { margin: 24px 0 12px; font-size: 26px; line-height: 1.25; }
+p { margin: 0; color: #65738b; }
+.primary { display: block; margin-top: 28px; padding: 15px 20px; border-radius: 12px; color: #fff; background: #2563eb; font-weight: 650; text-align: center; text-decoration: none; }
+.primary:hover, .primary:focus-visible { background: #1d4ed8; }
+.fallback { margin-top: 18px; font-size: 14px; }
+.english { margin-top: 24px; padding-top: 20px; border-top: 1px solid #e7ebf2; font-size: 14px; }
+@media (max-width: 520px) { main { padding: 28px 24px; } h1 { font-size: 23px; } }
+</style>
+</head>
+<body>
+<main role="dialog" aria-modal="true" aria-labelledby="handoff-title" aria-describedby="handoff-copy">
+<div class="mark" aria-hidden="true">✓</div>
+<h1 id="handoff-title">登录成功，要打开 Desktop 客户端吗？</h1>
+<p id="handoff-copy">Uouo Work 已完成登录。打开客户端后，将进入你刚才选择的 Agent 运行位置。</p>
+<a class="primary" href="dsh://open">打开客户端</a>
+<p class="fallback">如果客户端没有自动显示，请点击上方按钮重新打开。</p>
+<p class="english">Uouo Work sign-in is complete. Open Desktop to continue to your selected Agent Host.</p>
+</main>
+<script nonce="${nonce}">history.replaceState(null, '', location.pathname);</script>
+</body>
+</html>`)
 }
 
 /** Return a successful Web OAuth callback to the advertised app root and close its tab when possible.
@@ -611,4 +1067,8 @@ export function writeSuccessfulCallback(response: ServerResponse, returnUrl: str
 
 function escapeHtmlAttribute(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+}
+
+function escapeHtmlText(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }

@@ -657,11 +657,13 @@ describe('ConversationRoot resident composer', () => {
     expect(b.store.store.getSnapshot().draft).toEqual({ text: 'draft in hero', references: [] })
     // Picker: open through the chip; a pick switches to the other
     // workspace's blank session (draft carry is apply-layer wiring).
+    b.retargetWorkspace.mockImplementation(async (_workspaceId, adopt) => { adopt(SID) })
     fireEvent.click(b.view.getByRole('button', { name: '选择工作区' }))
     const owner = b.pickerOwner() as { open: boolean; onPick(id: WorkspaceId): void }
     expect(owner.open).toBe(true)
     act(() => { owner.onPick(wid('second')) })
-    expect(b.retargetWorkspace).toHaveBeenCalledWith(wid('second'), b.moveDraft)
+    expect(b.retargetWorkspace).toHaveBeenCalledWith(wid('second'), expect.any(Function))
+    expect(b.moveDraft).toHaveBeenCalledWith(SID)
     expect(b.view.getByText('Selected Folder')).toBeTruthy()
   })
 
@@ -965,7 +967,27 @@ describe('ConversationRoot resident composer', () => {
     fireEvent.click(b.view.getByRole('button', { name: '选择工作区' }))
     const owner = b.pickerOwner() as { onPick(id: WorkspaceId): void }
     await act(async () => { owner.onPick(wid('second')); await Promise.resolve() })
-    expect(selectWorkspace).toHaveBeenCalledWith(wid('second'), b.moveDraft)
+    expect(selectWorkspace).toHaveBeenCalledWith(wid('second'), expect.any(Function))
+    expect(b.view.queryByText('Selected Folder')).toBeNull()
+    expect(b.view.getByText('one')).toBeTruthy()
+  })
+
+  it('rolls the pending workspace label back when the owner resolves without adopting the new Session', async () => {
+    const selectWorkspace = vi.fn<WorkspaceSelectedHandler>(async () => {})
+    const b = mount(
+      sessionSnapshotOf({ blank: true }),
+      [
+        { ...workspace('one'), sessionIds: [SID] },
+        { ...workspace('second'), title: 'Selected Folder' },
+      ],
+      selectWorkspace,
+    )
+    fireEvent.click(b.view.getByRole('button', { name: '选择工作区' }))
+    const owner = b.pickerOwner() as { onPick(id: WorkspaceId): void }
+
+    await act(async () => { owner.onPick(wid('second')); await Promise.resolve() })
+
+    expect(selectWorkspace).toHaveBeenCalledWith(wid('second'), expect.any(Function))
     expect(b.view.queryByText('Selected Folder')).toBeNull()
     expect(b.view.getByText('one')).toBeTruthy()
   })

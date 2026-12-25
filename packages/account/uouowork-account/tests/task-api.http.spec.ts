@@ -35,6 +35,7 @@ function accountClient() {
     lifetime: { value: new AbortController() },
     requireSession: { value: () => session },
     getTenantForSession: { value: tenantForSession },
+    withSessionAccount: { value: (_sessionId: SessionId, run: () => Promise<unknown>) => run() },
   })
   return { account, tenantForSession }
 }

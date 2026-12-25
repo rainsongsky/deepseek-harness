@@ -2,6 +2,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent/types'
+import type {} from '@deepseek-ai/dsh-api-remote-access/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-file-upload/client'
 import { typertOwnedValue } from '@deepseek-ai/dsh-typert-protocol'
@@ -109,13 +110,14 @@ export const inject = [
   'fileUpload',
   'typert',
   'remote',
+  'remoteAccess',
   'remote.commands',
   'remote.session',
   'remote.subagents',
 ]
 
 /**
- * Install Client Session state and its reconnecting control stream.
+ * Install Client Session state, access-gated catalog refreshes, and the reconnecting control stream.
  * @param ctx - Client Cordis context.
  */
 export function apply(ctx: Context): void {
@@ -134,19 +136,32 @@ export function apply(ctx: Context): void {
     sessions.handleSessionError(sessionId, message)
   })
 
-  const control = createSessionControlStream(remotes, {
-    accept: (frame) => { sessions.handleControlFrame(frame) },
-    failed: (error) => { console.error('[session-controller] control stream failed:', error) },
-  })
-  const connected = (): void => {
-    if (connection.generation.getSnapshot() === undefined) return
-    // A ready control baseline may arrive before Cordis delivers connection/reset.
-    sessions.handleConnected()
-    control.restart()
-    control.start()
-  }
-  ctx.effect(() => connection.generation.subscribe(connected), 'session-controller.client.generation')
-  connected()
+  ctx.effect(() => ctx.remoteAccess.whenAccess('session/list', () => {
+    const connected = (): void => {
+      if (connection.generation.getSnapshot() === undefined) return
+      sessions.handleConnected()
+    }
+    const unsubscribe = connection.generation.subscribe(connected)
+    connected()
+    return unsubscribe
+  }), 'session-controller.client.catalog-access')
+  ctx.effect(() => ctx.remoteAccess.whenAccess('session/control', () => {
+    const control = createSessionControlStream(remotes, {
+      accept: (frame) => { sessions.handleControlFrame(frame) },
+      failed: (error) => { console.error('[session-controller] control stream failed:', error) },
+    })
+    const connected = (): void => {
+      if (connection.generation.getSnapshot() === undefined) return
+      control.restart()
+      control.start()
+    }
+    const unsubscribe = connection.generation.subscribe(connected)
+    connected()
+    return () => {
+      unsubscribe()
+      void control.dispose()
+    }
+  }), 'session-controller.client.control-access')
   ctx.typert.contexts.registerClient('agent', {
     identity: candidate => sessions.sessionOf(candidate)?.sessionId,
     resolve: (sessionId) => {
@@ -154,5 +169,4 @@ export function apply(ctx: Context): void {
       return typertOwnedValue(reference.binding.ctx, () => { reference.release() })
     },
   })
-  ctx.effect(() => async () => { await control.dispose() }, 'session-controller.client.control')
 }

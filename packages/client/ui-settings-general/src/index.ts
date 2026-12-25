@@ -1,4 +1,4 @@
-/** Welcome acknowledgement stored in the plugin configuration. */
+/** General client settings plugin. */
 import type {} from '@deepseek-ai/dsh-settings'
 
 import type { Volatile, Context } from '@deepseek-ai/cordis'
@@ -7,11 +7,11 @@ import z from '@deepseek-ai/schemastery'
 
 /** Runtime preferences projected to the browser. */
 export interface Config {
-  /** Last acknowledged welcome notice version. */
+  /** Legacy welcome acknowledgement retained for existing configuration files. */
   welcomeNoticeVersion: Volatile<string | undefined>
 }
 
-/** Live welcome preference. */
+/** Live preferences accepted from existing configurations. */
 export const Config = z.object({
   welcomeNoticeVersion: z.string().volatile(),
 })

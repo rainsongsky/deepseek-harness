@@ -29,9 +29,9 @@ skill 提供方只为请求它的 Session 列出包含已存储说明正文的�
 
 销售、生产、供应链和通用业务运营 preset 根据 Uouo Work 服务端目录中的业务域标签筛选 Skills：销售使用产品、合作伙伴、消息、群组和工作流；生产使用产品、工作流和供应链；供应链使用供应链、产品、合作伙伴和工作流；通用业务运营覆盖八个业务域。租户新 Skill 发布时声明适用域后，会自动进入匹配角色的目录；没有标签的旧 Skill 和未知域标签不会进入业务角色目录。标准及非业务 preset 保留完整租户目录；未知 `business-*` preset 不暴露 Uouo Work Skills。加载说明正文时会重新检查当前 preset，因此其他角色发现的候选项无法直接加载。这只整理模型上下文：每次能力和 Task 请求仍由 Uouo Work 授权，写操作仍只走既有 Task 流程。当前目录已有供应链 Skill，但没有专用的生产 Skill。
 
-技能提供方会在 Skill 描述和加载后的说明正文中，将当前 Skill 未关联或当前 Session 不可执行的能力引用替换为既有 Uouo Work Task 流程指引。只有当前 Session 可执行且与该 Skill 关联的只读能力可由 Harness 直接调用；其他业务操作沿用 Uouo Work 的 Task 流程。
+技能提供方会在 Skill 描述和加载后的说明正文中，将当前 Skill 未关联或当前 Session 不可执行的能力引用替换为既有 Uouo Work Task 流程指引。候选项描述会列出当前 Session 租户目录中可直接调用的只读能力 ID，让模型在加载完整说明前就能按当前目录选择。只有当前 Session 可执行且与该 Skill 关联的只读能力可由 Harness 直接调用；其他业务操作沿用 Uouo Work 的 Task 流程。
 
-能力工具从 Host 执行上下文读取调用方 Harness Session ID。账号服务根据该 Session 创建时的租户绑定进行解析；Uouo Work 每次请求都会重新检查当前成员身份、权限、输入 schema 和能力 allowlist。
+能力工具从 Host 执行上下文读取调用方 Harness Session ID。账号服务根据该 Session 创建时的租户绑定进行解析；Uouo Work 每次请求都会重新检查当前成员身份、权限、输入 schema 和能力 allowlist。模型必须使用当前 Session 明示的精确 ID。如果推测的 ID 不在该租户目录中，工具会返回有明确状态的 `capability_unavailable` 结果，并只列出当前 Session 可执行的只读能力 ID；模型可以据此加载匹配的 Skill 再试，不会把这次查找当成业务查询结果。
 
 能力工具不能执行写入、外部写入或要求审批的操作。`uouowork_task_handoff` 为日程、会议、消息、群组、工作流、产品、合作伙伴或供应链工作创建幂等草稿 Task。用户明确要求开始或继续后，`uouowork_task_continue` 会把请求发送到 Uouo Work 现有 Agent 规划流程，并由 Host 禁用来源引用、固定 `request_approval`。`uouowork_task_status` 读取当前用户拥有的 Task 摘要。Harness 不能批准计划或绕过 Uouo Work 确认。
 

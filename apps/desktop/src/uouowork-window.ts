@@ -1,8 +1,9 @@
-/** Isolated Uouo Work Office and OAuth windows owned by the Desktop shell. */
+/** Isolated Uouo Work Office view and OAuth window owned by the Desktop shell. */
 
-import { BrowserWindow, session, shell, type WebContents } from 'electron'
+import { BrowserWindow, WebContentsView, session, shell, type WebContents } from 'electron'
 import { HarnessError } from '@deepseek-ai/dsh-error'
-import type { UouoWorkPage } from '@deepseek-ai/dsh-uouowork-account/types'
+import type { UouoOfficeSessionHandoff, UouoWorkPage } from '@deepseek-ai/dsh-uouowork-account/types'
+import type { DesktopUouoOfficeAction } from './ipc.ts'
 
 /** Uouo browser state persists between Office and account authorization windows. */
 export const UOUOWORK_PARTITION = 'persist:dsh-uouowork'
@@ -19,9 +20,34 @@ export class UouoAuthorizationPageLoadError extends HarnessError {
   }
 }
 
+/** Validate the one-time challenge handoff used to authenticate and register a candidate Host. */
+export function validateHostLinkAuthenticationUrl(value: string, tenantId: string): string {
+  let url: URL
+  try { url = new URL(value) }
+  catch (cause) {
+    throw new HarnessError('The candidate Host authentication URL is invalid.', 'DESKTOP_HOST_AUTH_URL_INVALID', { cause })
+  }
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname.toLowerCase())
+  const queryKeys = [...url.searchParams.keys()]
+  const handoff = new URLSearchParams(url.hash.slice(1))
+  const handoffKeys = [...handoff.keys()]
+  const tenantIds = url.searchParams.getAll('tenant_id')
+  const validHandoff = handoffKeys.length === 1 && handoff.getAll('dsh_host_link').length === 1
+    && /^[A-Za-z0-9_-]{43}$/u.test(handoff.get('dsh_host_link') ?? '')
+  const validQuery = queryKeys.length === 3
+    && ['dsh_client', 'dsh_surface', 'tenant_id'].every(key => url.searchParams.getAll(key).length === 1)
+    && url.searchParams.get('dsh_client') === '1' && url.searchParams.get('dsh_surface') === 'web'
+    && tenantIds.length === 1 && tenantIds[0] === tenantId
+  if (!(url.protocol === 'https:' || (url.protocol === 'http:' && loopback))
+    || url.pathname !== '/' || url.username !== '' || url.password !== '' || !validQuery || !validHandoff) {
+    throw new HarnessError('The candidate Host authentication URL is not allowed.', 'DESKTOP_HOST_AUTH_URL_INVALID')
+  }
+  return url.href
+}
+
 /** A mode action received from the Uouo Work application. */
 export type UouoModeAction =
-  | { readonly mode: 'agent' }
+  | { readonly mode: 'agent'; readonly tenantId?: string }
   | { readonly mode: 'tenant'; readonly tenantId: string }
   | { readonly mode: 'logout' }
 
@@ -33,7 +59,16 @@ export function parseUouoModeLink(value: string): UouoModeAction | undefined {
   if (url.protocol !== 'dsh:' || url.hostname !== 'open' || !['', '/'].includes(url.pathname)
     || url.username !== '' || url.password !== '' || url.hash !== '') return undefined
   const mode = url.searchParams.get('mode')
-  if (mode === 'agent' && [...url.searchParams.keys()].length === 1) return { mode }
+  const keys = [...url.searchParams.keys()]
+  const tenantIds = url.searchParams.getAll('tenant_id')
+  if (mode === 'agent' && url.searchParams.getAll('mode').length === 1
+    && keys.every(key => key === 'mode' || key === 'tenant_id')) {
+    if (tenantIds.length === 0) return { mode }
+    const tenantId = tenantIds[0]
+    if (tenantIds.length === 1 && tenantId !== undefined && /^[A-Za-z0-9_-]{1,128}$/.test(tenantId)) {
+      return { mode, tenantId }
+    }
+  }
   if (mode === 'logout' && [...url.searchParams.keys()].length === 1) return { mode }
   if (mode === 'tenant' && [...url.searchParams.keys()].length === 2
     && [...url.searchParams.keys()].every(key => key === 'mode' || key === 'tenant_id')) {
@@ -56,103 +91,233 @@ export function validateUouoOrigin(value: string): string {
   return url.origin
 }
 
-type DesktopOwner = Pick<BrowserWindow,
-  'hide' | 'show' | 'focus' | 'isDestroyed' | 'getBounds' | 'isMaximized' | 'isFullScreen'>
+/** Build a Uouo Work login URL that resumes one Host authorization request.
+ * @param authorizeUrl - Host-created PKCE authorization URL.
+ * @param origin - validated Uouo Work service origin.
+ * @returns canonical Uouo Work login URL with the Host authorization URL as its return target.
+ */
+export function createUouoLoginUrl(authorizeUrl: string, origin: string): string {
+  const trustedOrigin = validateUouoOrigin(origin)
+  const authorize = new URL(authorizeUrl)
+  if (authorize.origin !== trustedOrigin || authorize.username !== '' || authorize.password !== ''
+    || authorize.pathname !== '/harness/authorize' || authorize.hash !== ''
+    || authorize.searchParams.getAll('state').length !== 1 || (authorize.searchParams.get('state')?.length ?? 0) < 32) {
+    throw new Error('Uouo Work authorization URL is invalid')
+  }
+  authorize.searchParams.set('dsh_client', '1')
+  const login = new URL('/login', uouoLoginPageOrigin(trustedOrigin))
+  login.searchParams.set('dsh_client', '1')
+  login.searchParams.set('return_to', authorize.href)
+  return login.href
+}
 
-/** Owns the browser windows and storage used by Uouo Work; no token crosses into Electron. */
+/** Resolve the development account page separately from the public authorization origin. */
+function uouoLoginPageOrigin(serviceOrigin: string): string {
+  if (serviceOrigin === 'https://dev.uouo.work') return 'https://dev.uouo.work:5174'
+  return serviceOrigin
+}
+
+/** Check a browser-reported URL against the configured Uouo Work origin.
+ * @param value - URL reported by Electron for the frame or link referrer.
+ * @param origin - validated Uouo Work origin.
+ * @returns whether the URL belongs to that origin.
+ */
+function isSameUouoOrigin(value: string, origin: string): boolean {
+  return URL.canParse(value) && new URL(value).origin === origin
+}
+
+type DesktopOwner = Pick<BrowserWindow,
+  'contentView' | 'getContentBounds' | 'on' | 'removeListener' | 'show' | 'focus' | 'isDestroyed'>
+
+/** Owns the Office view, authorization window, and Uouo Work storage; no token crosses into Electron. */
 export class DesktopUouoWorkWindows {
-  private office: BrowserWindow | undefined
+  private office: WebContentsView | undefined
   private authorization: BrowserWindow | undefined
   private origin: string | undefined
   private officeUrl: string | undefined
   private owner: DesktopOwner | undefined
-  private closingForModeSwitch = false
+  private releaseOfficeOwner: (() => void) | undefined
   private disposed = false
 
-  /** @param onModeAction - callback for a validated Uouo-to-Harness mode link. */
-  constructor(private readonly onModeAction: (action: UouoModeAction) => void) {}
+  /** @param onModeAction - callback for a validated Uouo-to-Harness mode link.
+   * @param blocked - whether an owner cannot open a product view under a shell overlay.
+   */
+  constructor(private readonly onModeAction: (action: UouoModeAction) => void,
+    private readonly blocked: (owner: DesktopOwner) => boolean = () => false) {}
 
-  /** Open a fixed Uouo Work page in its persistent isolated partition.
-   * @param owner - Harness window restored when the Office window closes.
+  /** Open a fixed Uouo Work page as an isolated view in the current Desktop window.
+   * @param owner - Harness window that remains open underneath the Office view.
    * @param origin - validated service origin supplied by the Host account service.
    * @param tenantId - active tenant passed to the Uouo Work bootstrap, when signed in.
    * @param page - allowlisted account menu destination.
+   * @param handoff - one-use sign-in grant created by the Host account service.
    */
-  async openOffice(owner: BrowserWindow, origin: string, tenantId?: string | null, page: UouoWorkPage = 'messages'): Promise<void> {
-    if (this.disposed) throw new Error('Uouo Work window manager is disposed')
+  async openOffice(owner: BrowserWindow, origin: string, tenantId: string | null | undefined,
+    handoff: UouoOfficeSessionHandoff, page: UouoWorkPage = 'messages', action?: DesktopUouoOfficeAction): Promise<void> {
     const trustedOrigin = validateUouoOrigin(origin)
-    const officeUrl = createOfficeUrl(trustedOrigin, tenantId, page)
-    if (this.office !== undefined && !this.office.isDestroyed() && trustedOrigin === this.origin) {
-      if (officeUrl.href !== this.officeUrl) {
-        this.officeUrl = officeUrl.href
-        await this.office.loadURL(officeUrl.href)
+    const officeUrl = createOfficeUrl(trustedOrigin, tenantId, page, action, handoff)
+    await this.openTrustedPage(owner, trustedOrigin, officeUrl.href)
+  }
+
+  /** Show the Uouo Work login page after Desktop sign-out.
+   * @param owner - Harness window that remains open underneath the login page.
+   * @param origin - validated service origin supplied by the Host account service.
+   * @param email - previous account email used to prefill the login form.
+   * @throws {Error} when the origin is invalid, a shell overlay blocks the view, or the login page cannot load.
+   */
+  async openLoginPage(owner: BrowserWindow, origin: string, email?: string): Promise<void> {
+    const trustedOrigin = validateUouoOrigin(origin)
+    const loginUrl = new URL('/login', uouoLoginPageOrigin(trustedOrigin))
+    loginUrl.searchParams.set('dsh_client', '1')
+    const previousEmail = email?.trim()
+    if (previousEmail !== undefined && previousEmail !== '' && previousEmail.length <= 320) {
+      loginUrl.searchParams.set('email', previousEmail)
+    }
+    await this.openTrustedPage(owner, trustedOrigin, loginUrl.href, loginUrl.origin)
+  }
+
+  private async openTrustedPage(owner: BrowserWindow, trustedOrigin: string, destination: string,
+    loginOrigin?: string): Promise<void> {
+    if (this.disposed) throw new Error('Uouo Work window manager is disposed')
+    if (this.blocked(owner)) throw new Error('Uouo Work view is blocked by a shell overlay')
+    if (this.office !== undefined && !this.office.webContents.isDestroyed()
+      && owner === this.owner && trustedOrigin === this.origin) {
+      if (destination !== this.officeUrl) {
+        this.officeUrl = destination
+        await this.office.webContents.loadURL(destination)
       }
-      this.office.show()
-      this.office.focus()
-      owner.hide()
+      this.focusOffice()
       return
     }
     this.closeOffice(false)
     this.origin = trustedOrigin
-    this.officeUrl = officeUrl.href
+    this.officeUrl = destination
     this.owner = owner
-    const window = this.createWindow('uouo.work', owner)
-    this.office = window
-    this.bindNavigation(window.webContents, trustedOrigin)
-    window.once('closed', () => {
-      if (this.office === window) {
-        this.office = undefined
-        this.officeUrl = undefined
+    const browserSession = session.fromPartition(UOUOWORK_PARTITION)
+    browserSession.setPermissionRequestHandler((_contents, _permission, callback) => { callback(false) })
+    browserSession.setPermissionCheckHandler(() => false)
+    const view = new WebContentsView({ webPreferences: {
+      session: browserSession, sandbox: true, contextIsolation: true,
+      nodeIntegration: false, webSecurity: true, spellcheck: true,
+    } })
+    this.office = view
+    view.webContents.setWindowOpenHandler(({ url, referrer }) => {
+      const modeAction = parseUouoModeLink(url)
+      if (modeAction !== undefined) {
+        if (isSameUouoOrigin(referrer.url, trustedOrigin)
+          && isSameUouoOrigin(view.webContents.getURL(), trustedOrigin)) this.onModeAction(modeAction)
+        return { action: 'deny' }
       }
-      this.returnToOwner()
+      try {
+        const destination = new URL(url)
+        if (destination.protocol === 'https:' && destination.username === '' && destination.password === '') {
+          void shell.openExternal(destination.href).catch(() => undefined)
+        }
+      } catch { /* Invalid destinations are discarded. */ }
+      return { action: 'deny' }
     })
-    owner.hide()
-    try { await window.loadURL(officeUrl.href) }
+    view.webContents.on('will-attach-webview', (event) => { event.preventDefault() })
+    this.bindNavigation(view.webContents, trustedOrigin, undefined, undefined, loginOrigin)
+    const updateBounds = (): void => {
+      if (this.office !== view || owner.isDestroyed()) return
+      const { width, height } = owner.getContentBounds()
+      view.setBounds({ x: 0, y: 0, width, height })
+    }
+    const closeWithOwner = (): void => { if (this.office === view) this.closeOffice(false) }
+    owner.on('resize', updateBounds)
+    owner.on('closed', closeWithOwner)
+    this.releaseOfficeOwner = () => {
+      owner.removeListener('resize', updateBounds)
+      owner.removeListener('closed', closeWithOwner)
+    }
+    view.setVisible(false)
+    owner.contentView.addChildView(view)
+    updateBounds()
+    try { await view.webContents.loadURL(destination) }
     catch (error) {
-      if (this.office === window) this.closeOffice(true)
+      if (this.office === view) this.closeOffice(true)
       const aborted = error instanceof Error && 'code' in error && error.code === 'ERR_ABORTED'
       if (!aborted) throw error
     }
-    if (!window.isDestroyed()) { window.show(); window.focus() }
+    if (this.office === view && !view.webContents.isDestroyed() && !owner.isDestroyed()) {
+      view.setVisible(true)
+      owner.show()
+      owner.focus()
+      view.webContents.focus()
+    }
   }
 
-  /** @returns whether the owned Office window is currently alive. */
-  isOfficeOpen(): boolean { return this.office !== undefined && !this.office.isDestroyed() }
+  /** @returns whether the embedded Office view is currently alive. */
+  isOfficeOpen(): boolean { return this.office !== undefined && !this.office.webContents.isDestroyed() }
 
-  /** Bring Office to the foreground when it is open. */
+  /** Bring the Office view to the foreground in its owning Desktop window. */
   focusOffice(): boolean {
-    const window = this.office
-    if (window === undefined || window.isDestroyed()) return false
-    window.show()
-    window.focus()
+    const view = this.office
+    const owner = this.owner
+    if (view === undefined || view.webContents.isDestroyed() || owner === undefined || owner.isDestroyed()) return false
+    owner.show()
+    owner.focus()
+    view.webContents.focus()
     return true
   }
 
   /**
-   * Open the Host-created OAuth URL in the Office partition and show the window before navigation completes.
-   * A non-aborted navigation failure leaves the window visible and throws `UouoAuthorizationPageLoadError`; the
-   * caller can retain the waiting attempt so the user can copy its authorization URL.
+   * Open the canonical Uouo Work login page with the Host-created OAuth URL as its return target.
+   * A login redirect reaches the PKCE authorization URL in the same isolated partition; an existing Uouo Work
+   * session continues to authorization when the login route redirects to the workbench.
    * @param authorizeUrl - Host-created OAuth URL validated against `origin`.
-   * @param redirectUri - exact loopback callback accepted for this attempt.
+   * @param redirectUri - exact callback accepted for this attempt.
    * @param origin - trusted Uouo Work origin.
+   * @param callbackOrigin - exact Desktop Host origin that receives the callback.
+   * @param onUserClose - called when the user closes the active authorization window.
+   * @param onAuthorizationLoadError - called when returning from login cannot load the PKCE URL.
    */
-  async openAuthorization(authorizeUrl: string, redirectUri: string, origin: string): Promise<void> {
+  async openAuthorization(authorizeUrl: string, redirectUri: string, origin: string, callbackOrigin: string,
+    onUserClose?: () => void, onAuthorizationLoadError?: (error: unknown) => void): Promise<void> {
     if (this.disposed) throw new Error('Uouo Work window manager is disposed')
     const trustedOrigin = validateUouoOrigin(origin)
+    const trustedCallbackOrigin = validateUouoOrigin(callbackOrigin)
     const authorize = new URL(authorizeUrl)
     const callback = new URL(redirectUri)
     const expectedState = authorize.searchParams.get('state')
     if (authorize.origin !== trustedOrigin || authorize.username !== '' || authorize.password !== ''
-      || !isLoopbackCallback(callback) || callback.pathname !== '/uouo/oauth/callback'
+      || authorize.pathname !== '/harness/authorize' || authorize.hash !== ''
+      || authorize.searchParams.getAll('state').length !== 1
+      || callback.origin !== trustedCallbackOrigin || callback.pathname !== '/uouo/oauth/callback'
       || callback.search !== '' || callback.hash !== '' || expectedState === null || expectedState.length < 32) {
       throw new Error('Uouo Work authorization URL is invalid')
     }
+    authorize.searchParams.set('dsh_client', '1')
     this.closeAuthorization()
     const window = this.createWindow('uouo.work sign in')
     this.authorization = window
-    this.bindNavigation(window.webContents, trustedOrigin, callback.href, expectedState)
-    window.once('closed', () => { if (this.authorization === window) this.authorization = undefined })
-    const navigation = window.loadURL(authorize.href)
+    const loginUrl = createUouoLoginUrl(authorize.href, trustedOrigin)
+    const loginOrigin = new URL(loginUrl).origin
+    this.bindNavigation(window.webContents, trustedOrigin, callback.href, expectedState, loginOrigin)
+    let loginPending = true
+    const continueAuthorization = (_event: Electron.Event, value: string): void => {
+      if (!loginPending || window.isDestroyed()) return
+      let destination: URL
+      try { destination = new URL(value) }
+      catch { return }
+      if (![trustedOrigin, loginOrigin].includes(destination.origin)
+        || (destination.origin === loginOrigin && destination.pathname === '/login')) return
+      loginPending = false
+      if (destination.href === authorize.href) return
+      void window.loadURL(authorize.href).catch((error: unknown) => {
+        if (this.authorization !== window) return
+        this.closeAuthorization()
+        onAuthorizationLoadError?.(error)
+      })
+    }
+    window.webContents.on('did-navigate', continueAuthorization)
+    window.webContents.on('did-navigate-in-page', continueAuthorization)
+    window.once('closed', () => {
+      if (this.authorization !== window) return
+      this.authorization = undefined
+      onUserClose?.()
+    })
+    const navigation = window.loadURL(loginUrl)
     window.show()
     window.focus()
     try { await navigation }
@@ -163,18 +328,58 @@ export class DesktopUouoWorkWindows {
     if (!window.isDestroyed()) { window.show(); window.focus() }
   }
 
-  /** Close the Office view and optionally restore the owning Harness window. */
+  /** Open the canonical Uouo Work login page in the system browser for a Desktop OAuth attempt.
+   * @param authorizeUrl - Host-created OAuth URL validated against `origin`.
+   * @param redirectUri - exact callback accepted for this attempt.
+   * @param origin - trusted Uouo Work origin.
+   * @param callbackOrigin - exact Desktop Host origin that receives the callback.
+   */
+  async openAuthorizationInSystemBrowser(authorizeUrl: string, redirectUri: string, origin: string,
+    callbackOrigin: string): Promise<void> {
+    if (this.disposed) throw new Error('Uouo Work window manager is disposed')
+    const trustedOrigin = validateUouoOrigin(origin)
+    const trustedCallbackOrigin = validateUouoOrigin(callbackOrigin)
+    const authorize = new URL(authorizeUrl)
+    const callback = new URL(redirectUri)
+    const expectedState = authorize.searchParams.get('state')
+    if (authorize.origin !== trustedOrigin || authorize.username !== '' || authorize.password !== ''
+      || authorize.pathname !== '/harness/authorize' || authorize.hash !== ''
+      || authorize.searchParams.getAll('state').length !== 1
+      || callback.origin !== trustedCallbackOrigin || callback.pathname !== '/uouo/oauth/callback'
+      || callback.search !== '' || callback.hash !== '' || expectedState === null || expectedState.length < 32) {
+      throw new Error('Uouo Work authorization URL is invalid')
+    }
+    await shell.openExternal(createUouoLoginUrl(authorize.href, trustedOrigin))
+  }
+
+  /** Focus the active authorization window when one exists.
+   * @returns whether the active authorization window was focused.
+   */
+  focusAuthorization(): boolean {
+    const window = this.authorization
+    if (window === undefined || window.isDestroyed()) return false
+    window.show()
+    window.focus()
+    return true
+  }
+
+  /** Close the Office view and optionally focus its owning Harness window. */
   closeOffice(returnToAgent: boolean): void {
-    const window = this.office
+    const view = this.office
     this.office = undefined
     this.officeUrl = undefined
-    if (window === undefined || window.isDestroyed()) {
-      if (returnToAgent) this.returnToOwner()
-      return
+    this.releaseOfficeOwner?.()
+    this.releaseOfficeOwner = undefined
+    const owner = this.owner
+    this.owner = undefined
+    if (view !== undefined) {
+      if (owner !== undefined && !owner.isDestroyed()) owner.contentView.removeChildView(view)
+      if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false })
     }
-    this.closingForModeSwitch = !returnToAgent
-    window.close()
-    if (returnToAgent) this.returnToOwner()
+    if (returnToAgent && owner !== undefined && !owner.isDestroyed()) {
+      owner.show()
+      owner.focus()
+    }
   }
 
   /** Close the OAuth window without changing Office mode. */
@@ -182,6 +387,39 @@ export class DesktopUouoWorkWindows {
     const window = this.authorization
     this.authorization = undefined
     if (window !== undefined && !window.isDestroyed()) window.close()
+  }
+
+  /** Copy the signed-in Uouo Work browser cookies into the main window session for cloud Host SSO. */
+  async syncAccountSession(origin: string): Promise<void> {
+    const trustedOrigin = validateUouoOrigin(origin)
+    const source = session.fromPartition(UOUOWORK_PARTITION)
+    const destination = session.defaultSession
+    const cookies = await source.cookies.get({ url: trustedOrigin })
+    for (const cookie of cookies) {
+      const sameSite = cookie.sameSite === 'unspecified' ? undefined : cookie.sameSite
+      await destination.cookies.set({
+        url: trustedOrigin,
+        name: cookie.name,
+        value: cookie.value,
+        ...(cookie.path === undefined ? {} : { path: cookie.path }),
+        ...(cookie.secure === undefined ? {} : { secure: cookie.secure }),
+        ...(cookie.httpOnly === undefined ? {} : { httpOnly: cookie.httpOnly }),
+        ...(sameSite === undefined ? {} : { sameSite }),
+        ...(cookie.expirationDate === undefined ? {} : { expirationDate: cookie.expirationDate }),
+      })
+    }
+    destination.flushStorageData?.()
+  }
+
+  /** Clear default-session credentials and storage for origins reached through linked Hosts. */
+  async clearDefaultSessionOrigins(origins: readonly string[]): Promise<void> {
+    const browserSession = session.defaultSession
+    const unique = new Set(origins.map(origin => validateUouoOrigin(origin)))
+    for (const origin of unique) {
+      await browserSession.clearStorageData({ origin,
+        storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage'] })
+    }
+    if (unique.size > 0) browserSession.flushStorageData?.()
   }
 
   /** Clear all Uouo browser credentials and origin storage during unified sign-out. */
@@ -196,6 +434,24 @@ export class DesktopUouoWorkWindows {
     browserSession.flushStorageData()
   }
 
+  /** Attempt to sign out the Uouo Work browser session without blocking local sign-out. */
+  async logoutBrowserSession(origin: string): Promise<void> {
+    const trustedOrigin = validateUouoOrigin(origin)
+    try {
+      const response = await session.fromPartition(UOUOWORK_PARTITION).fetch(
+        new URL('/api/v1/auth/logout', trustedOrigin).href,
+        { method: 'POST', mode: 'no-cors', credentials: 'include', cache: 'no-store',
+          signal: AbortSignal.timeout(10_000) },
+      )
+      if (response.type !== 'opaque' && !response.ok && response.status !== 401) {
+        throw new Error(`Uouo Work browser logout was refused (${response.status})`)
+      }
+    } catch (error) {
+      console.warn('desktop Uouo Work browser logout could not be confirmed',
+        error instanceof Error ? error.name : 'non-error rejection')
+    }
+  }
+
   /** Dispose owned windows and their persistent session handlers during Desktop shutdown. */
   dispose(): void {
     this.disposed = true
@@ -204,19 +460,13 @@ export class DesktopUouoWorkWindows {
     this.owner = undefined
   }
 
-  private createWindow(title: string, owner?: DesktopOwner): BrowserWindow {
+  private createWindow(title: string): BrowserWindow {
     const browserSession = session.fromPartition(UOUOWORK_PARTITION)
     browserSession.setPermissionRequestHandler((_webContents, _permission, callback) => { callback(false) })
     browserSession.setPermissionCheckHandler(() => false)
-    const bounds = owner?.getBounds()
-    const width = bounds?.width ?? 1280
-    const height = bounds?.height ?? 820
-    const window = new BrowserWindow({ ...(bounds ?? { width, height }), minWidth: Math.min(800, width),
-      minHeight: Math.min(600, height),
+    const window = new BrowserWindow({ width: 1280, height: 820, minWidth: 800, minHeight: 600,
       show: false, title, webPreferences: { session: browserSession, sandbox: true, contextIsolation: true,
         nodeIntegration: false, webSecurity: true, spellcheck: true } })
-    if (owner?.isFullScreen()) window.setFullScreen(true)
-    else if (owner?.isMaximized()) window.maximize()
     window.webContents.setWindowOpenHandler(({ url }) => {
       try {
         const destination = new URL(url)
@@ -230,7 +480,8 @@ export class DesktopUouoWorkWindows {
     return window
   }
 
-  private bindNavigation(contents: WebContents, trustedOrigin: string, callbackUrl?: string, expectedState?: string): void {
+  private bindNavigation(contents: WebContents, trustedOrigin: string, callbackUrl?: string, expectedState?: string,
+    loginOrigin?: string): void {
     const allow = (value: string): boolean => {
       const action = parseUouoModeLink(value)
       if (action !== undefined) {
@@ -239,7 +490,7 @@ export class DesktopUouoWorkWindows {
       }
       try {
         const destination = new URL(value)
-        return (destination.origin === trustedOrigin
+        return (destination.origin === trustedOrigin || destination.origin === loginOrigin
           || (callbackUrl !== undefined && expectedState !== undefined
             && isValidCallback(destination, callbackUrl, expectedState)))
           && destination.username === '' && destination.password === ''
@@ -253,11 +504,6 @@ export class DesktopUouoWorkWindows {
     })
   }
 
-  private returnToOwner(): void {
-    if (this.closingForModeSwitch) { this.closingForModeSwitch = false; return }
-    const owner = this.owner
-    if (owner !== undefined && !owner.isDestroyed()) { owner.show(); owner.focus() }
-  }
 }
 
 const officePagePaths: Record<UouoWorkPage, string> = {
@@ -268,16 +514,15 @@ const officePagePaths: Record<UouoWorkPage, string> = {
 }
 
 /** Build the trusted Office URL for one allowlisted menu page. */
-function createOfficeUrl(origin: string, tenantId: string | null | undefined, page: UouoWorkPage): URL {
-  const url = new URL(officePagePaths[page], origin)
+function createOfficeUrl(origin: string, tenantId: string | null | undefined, page: UouoWorkPage,
+  action: DesktopUouoOfficeAction | undefined, handoff: UouoOfficeSessionHandoff): URL {
+  const url = new URL('/harness/office-session', origin)
   url.searchParams.set('dsh_client', '1')
   if (tenantId !== undefined && tenantId !== null) url.searchParams.set('tenant_id', tenantId)
+  url.searchParams.set('return_to', officePagePaths[page])
+  if (action !== undefined) url.searchParams.set('topbar_action', action)
+  url.hash = new URLSearchParams({ office_ticket: handoff.ticket, office_verifier: handoff.verifier }).toString()
   return url
-}
-
-function isLoopbackCallback(url: URL): boolean {
-  return url.protocol === 'http:' && isLoopbackHost(url.hostname)
-    && url.username === '' && url.password === ''
 }
 
 function isLoopbackHost(hostname: string): boolean {

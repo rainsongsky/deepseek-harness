@@ -64,7 +64,10 @@ export interface SessionListState {
   ids: SessionId[]
   /** Host/catalog rows plus retained subagent fallbacks; only `ids` expresses Host-list membership. */
   byId: Record<SessionId, SessionSummary>
-  /** Arrival lifecycle projected 1:1 from the manager snapshot (see SessionListPhase): empty-with-ready means "truly no sessions". */
+  /**
+   * Current-scope arrival lifecycle projected 1:1 from the manager snapshot (see SessionListPhase):
+   * empty-with-ready means "truly no sessions".
+   */
   phase: SessionListPhase
   /** Shared projection values and explicit-read state, including unopened Sessions. */
   projectionsBySession: Readonly<Record<SessionId, SessionProjectionSnapshot>>
@@ -375,8 +378,8 @@ export class ClientSessions implements ISessions {
    * Refresh the real Session baseline, reusing an in-flight pull.
    * @returns completion of the current or newly started baseline pull.
    */
-  refresh(): Promise<void> {
-    return this.manager.refreshList()
+  refresh(options?: { replaceCatalog?: boolean }): Promise<void> {
+    return this.manager.refreshList(options)
   }
 
   /**

@@ -45,7 +45,7 @@ Global model selection API over the LLM registry and the configured Agent defaul
  * @param request - optional Session whose immutable tenant supplies Uouo Work models.
  * @returns provider-grouped models, the deployment default, and isolated provider failures.
  */
-@Remote catalog(request?: ModelCatalogRequest): Promise<ModelCatalog>
+@Remote({ resources: { session: request => request?.sessionId } }) catalog(request?: ModelCatalogRequest): Promise<ModelCatalog>
 ```
 
 Source: [`packages/api/settings-controller/src/models.ts`](../../packages/api/settings-controller/src/models.ts)
@@ -75,6 +75,20 @@ prepareDocument(): Promise<string>
  * @returns Forms keyed by unique profile entry ids.
  */
 describe(options?: SettingsDescribeOptions): SettingsDescriptor[]
+
+/**
+ * Resolve the account-scope storage key for the current Remote invocation.
+ * @returns canonical scope key, or undefined outside an account-scoped invocation.
+ */
+accountScopeKey(): string | undefined
+
+/**
+ * Resolve one namespace's effective volatile form value for a stored account scope.
+ * @param ns - plugin profile entry id.
+ * @param scopeKey - canonical account scope key.
+ * @returns projected form values for that scope, or undefined when the entry is unavailable.
+ */
+accountScopeSection(ns: string, scopeKey: string): Record<string, unknown> | undefined
 
 /** Merge editable fields into an entry's config.
  * @param ns Profile entry id.

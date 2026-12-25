@@ -2,7 +2,7 @@
 
 [English](workspace.md) | 中文
 
-工作区（workspace）是用户工作目录的持久记录：一个建立在规范路径之上的稳定 id、一个显示标题，以及归属于它的会话的有序账本。该子系统是单个包（package）（[dsh-workspace](../../packages/workspace/workspace)，`ctx.workspaceRegistry`）——一项宿主侧可选能力，不属于 agent loop（智能体循环）主干，并且自身不增加模型可见内容（没有工具、没有提示词文本、没有会话事件）；可选的[列表工具](../../packages/session-query/tool-session-list)会把 Workspace ID、标题与路径提供给获准使用它们的模型。它通过[存储领域数据形式](storage.zh.md)存储自己的记录，并对照 [`SessionHeader.cwd`](persistence.zh.md#sessionheader--metadata-beside-the-log) 校验会话成员资格，因此 `storageDomain` 与 `sessionPersistence` 是必需的启动依赖：持久化这一依赖不可用时，插件保持 pending，而不是把这种不可用误当作空历史。设计记录：[领域 KV 存储 Agent Note（agent 决策记录）](../../.agents/notes/implemented/architecture/2026-07-24-domain-kv-storage-and-workspace.zh.md)；引导与 GUI 顺序：[Workspace UI 产品流程 Agent Note](../../.agents/notes/archived/feature/2026-07-25-workspace-ui-product-flow.md)。
+工作区（workspace）是用户工作目录的持久记录：一个建立在规范路径之上的稳定 id、一个显示标题、可选的已验证账号与租户所有者，以及归属于它的会话有序账本。该子系统是单个包（package）（[dsh-workspace](../../packages/workspace/workspace)，`ctx.workspaceRegistry`）——一项宿主侧可选能力，不属于 agent loop（智能体循环）主干，并且自身不增加模型可见内容（没有工具、没有提示词文本、没有会话事件）；可选的[列表工具](../../packages/session-query/tool-session-list)会把 Workspace ID、标题与路径提供给获准使用它们的模型。它通过[存储领域数据形式](storage.zh.md)存储自己的记录，并对照 [`SessionHeader.cwd`](persistence.zh.md#sessionheader--metadata-beside-the-log) 校验会话成员资格，因此 `storageDomain` 与 `sessionPersistence` 是必需的启动依赖：持久化这一依赖不可用时，插件保持 pending，而不是把这种不可用误当作空历史。Workspace Controller 在由已验证账号来源、用户 ID 和当前租户确定的目录根下保存用户 Workspace，并按完整所有权信息过滤远程投影和变更；没有所有权字段的旧记录仍归 Host 所有，仅有用户所有者字段的较早记录仍未绑定租户，不会向租户用户显示。设计记录：[领域 KV 存储 Agent Note（agent 决策记录）](../../.agents/notes/implemented/architecture/2026-07-24-domain-kv-storage-and-workspace.zh.md)；引导与 GUI 顺序：[Workspace UI 产品流程 Agent Note](../../.agents/notes/archived/feature/2026-07-25-workspace-ui-product-flow.md)。
 
 源码：[`packages/workspace/workspace/src/types.ts`](../../packages/workspace/workspace/src/types.ts)
 
@@ -16,7 +16,29 @@
 type WorkspaceId = Branded<'WorkspaceId'>
 ```
 
-`WorkspaceId` 是[品牌化 id](core.zh.md#branded-ids)。路径标识与之分离：`realpathNormalize`（`fs.realpath`；尾部斜杠、`..` 与符号链接全部解析）是唯一的一套唯一性规范——工作区路径以规范化形式存储，唯一性即规范路径的字符串相等（指向已被拥有目录的符号链接会与之冲突），attach 时的会话 cwd 检查也走同一套规范。
+```ts type-equiv
+/** Stable account identity recorded as the owner of a user-created Workspace. */
+type WorkspaceOwnerId = Branded<'WorkspaceOwnerId'>
+```
+
+```ts type-equiv
+/** Stable tenant identity recorded as the owner of a user-created Workspace. */
+type WorkspaceOwnerTenantId = Branded<'WorkspaceOwnerTenantId'>
+```
+
+```ts type-equiv
+/** Trusted account and tenant identity for one user-owned Workspace. */
+interface WorkspaceOwner {
+  /** Account user identifier issued by the selected Uouo Work deployment. */
+  readonly userId: WorkspaceOwnerId
+  /** Tenant selected for this user at the time of the Workspace operation. */
+  readonly tenantId: WorkspaceOwnerTenantId
+  /** Canonical Uouo Work service origin that issued the account identity. */
+  readonly origin: string
+}
+```
+
+`WorkspaceId`、`WorkspaceOwnerId` 与 `WorkspaceOwnerTenantId` 是[品牌化 id](core.zh.md#branded-ids)。用户 Workspace 同时保存账号、Uouo Work 来源和当前租户。路径标识与之分离：`realpathNormalize`（`fs.realpath`；尾部斜杠、`..` 与符号链接全部解析）是唯一的一套唯一性规范——工作区路径以规范化形式存储，唯一性即规范路径的字符串相等（指向已登记目录的符号链接会与之冲突），attach 时的会话 cwd 检查也走同一套规范。
 
 ## 工作区实体
 
@@ -33,6 +55,15 @@ type WorkspaceId = Branded<'WorkspaceId'>
 interface Workspace {
   /** Stable record id (generated uuid). */
   readonly id: WorkspaceId
+
+  /** Verified Uouo Work user who created this registration; absent on owner-created and legacy records. */
+  readonly ownerUserId?: WorkspaceOwnerId | undefined
+
+  /** Tenant selected by the verified user who created this registration; absent on Host-owned or tenantless legacy records. */
+  readonly ownerTenantId?: WorkspaceOwnerTenantId | undefined
+
+  /** Uouo Work origin that issued the user identity; absent on Host-owned or tenantless legacy records. */
+  readonly ownerOrigin?: string | undefined
 
   /**
    * Canonical directory path: the `fs.realpath` of the path given at create
@@ -127,7 +158,7 @@ interface Workspace {
 
 ## 注册表：`ctx.workspaceRegistry`
 
-`WorkspaceRegistry`（[签名](#ctxworkspaceregistry--workspaceregistry)）拥有注册与解析。`create(path, title?)` 要求完全限定路径并将其规范化，拒绝不存在的路径（原样传出原始 `ENOENT`）或非目录；当规范路径已被拥有时原样返回既有实体；否则创建一条标题为 `title ?? defaultWorkspaceTitle(path)` 的记录并前插到持久的注册表顺序中（不同规范路径可以共享同一显示标题，没有最终路径段时使用根路径拼写）。`get(id)` 与有序的 `list()` 是同步缓存读取；`resolveByPath(path)` 应用同一套完全限定 realpath 规范但不创建。`delete(id)` 只移除注册记录、顺序条目和会话账本——目录、用户文件、实时会话和已持久化日志一概不动，因此这些会话变为 Ungrouped（[参考](../../packages/workspace/workspace/README.zh.md)）；未知 id 返回 `false`。create 与 delete 会在其两次写入（记录 + 顺序）可能分叉之前先持久写入一个待定变更标记；启动时恰好解决被标记的那次变更——通过删除被标记的表行：这会补完被中断的 delete，并回滚被中断的 create（注册可以重建，因此回滚是安全方向）——而没有标记的顺序/表不一致则作为损坏大声失败。
+`WorkspaceRegistry`（[签名](#ctxworkspaceregistry--workspaceregistry)）拥有注册与解析。`create(path, title?, owner?: WorkspaceOwner)` 要求完全限定路径并将其规范化，拒绝不存在的路径（原样传出原始 `ENOENT`）或非目录；当规范路径与所有者都相同时，原样返回既有实体；若该路径已登记给其他所有者，则拒绝；否则创建一条标题为 `title ?? defaultWorkspaceTitle(path)` 的记录并前插到持久的注册表顺序中（不同规范路径可以共享同一显示标题，没有最终路径段时使用根路径拼写）。`get(id)` 与有序的 `list()` 是同步缓存读取；`resolveByPath(path, owner?: WorkspaceOwner)` 应用同一套完全限定 realpath 规范和所有者匹配但不创建。`delete(id)` 只移除注册记录、顺序条目和会话账本——目录、用户文件、实时会话和已持久化日志一概不动，因此这些会话变为 Ungrouped（[参考](../../packages/workspace/workspace/README.zh.md)）；未知 id 返回 `false`。create 与 delete 会在其两次写入（记录 + 顺序）可能分叉之前先持久写入一个待定变更标记；启动时恰好解决被标记的那次变更——通过删除被标记的表行：这会补完被中断的 delete，并回滚被中断的 create（注册可以重建，因此回滚是安全方向）——而没有标记的顺序/表不一致则作为损坏大声失败。
 
 会话的 cwd 在创建时由创建者赋予，而不是由本注册表赋予——API 网关从所选工作区的 `path` 解析新会话的 cwd（回退到显式或默认 cwd），先创建会话使 cwd 落入其不可变的 [`SessionHeader`](persistence.zh.md#sessionheader--metadata-beside-the-log)，再调用 `attachSession`，后者会把已存储的 header cwd 与工作区路径重新校验一遍。首次成功启动时，注册表仅凭已持久化的 header（`id`、`cwd`、`createdAt`——绝不读事件正文）引导历史：把规范 cwd 有效的会话按目录分组为工作区，最新的排在最前；「已初始化」标记最后写入，因此被中断的引导可以安全续跑。引导只发生这一次：没有 cwd 的历史遗留会话保持 Ungrouped，此后创建的会话只能通过 `attachSession` 加入工作区。
 
@@ -262,18 +293,18 @@ Host service backing the generated `ctx.remote.directoryPicker` namespace. The s
 
 /**
  * List one directory level for a Remote caller's in-app browser.
- * @param path - absolute directory to list; absent lists the home directory.
+ * @param path - absolute directory to list; absent selects the Host home for the owner or the active tenant root for a verified Uouo Work user.
  * @param signal - caller lifetime; abort stops the backend's scan instead of
  *   letting it outlive a disconnected caller.
- * @returns the level's listing with its ancestry.
+ * @returns the level's listing; a verified Uouo Work user's ancestry starts at that account's active tenant root.
  */
 @Remote('list') async list(path: string | undefined, signal: AbortSignal): Promise<DirectoryListing>
 
 /**
  * Create one child directory for a Remote caller's in-app browser.
- * @param path - absolute existing parent directory.
+ * @param path - absolute existing parent directory; a verified Uouo Work user must name a directory below their active tenant root.
  * @param name - single non-blank path segment.
- * @returns the created directory's absolute path.
+ * @returns the created directory's absolute path, below the active tenant root for a verified Uouo Work user.
  */
 @Remote('createDirectory') async createDirectory(path: string, name: string): Promise<string>
 ```
@@ -421,7 +452,7 @@ Host service backing the generated `ctx.remote.workspace` namespace.
  * @param request - directory path to register.
  * @returns the Workspace and whether this call created it.
  */
-@Remote('create') create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue>
+@Remote('create') async create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue>
 
 /**
  * Initialize or reuse the default Workspace during first-use startup. The
@@ -445,7 +476,7 @@ Host service backing the generated `ctx.remote.workspace` namespace.
  * @param request - Workspace identity to remove.
  * @returns deletion confirmation.
  */
-@Remote('delete') delete(request: WorkspaceDeleteRequest): Promise<WorkspaceDeleteValue>
+@Remote('delete') async delete(request: WorkspaceDeleteRequest): Promise<WorkspaceDeleteValue>
 
 /**
  * Move one Workspace within the registry display order.
@@ -615,14 +646,16 @@ Durable workspace registry. Startup waits for `sessionPersistence`, builds one c
  * Create or reuse a workspace for an existing directory. The fully qualified
  * path is canonicalized through `fs.realpath`; a relative, nonexistent, or
  * non-directory path rejects. Repeated calls for the same canonical path
- * return the existing entity without changing its title.
+ * and account/tenant owner return the existing entity without changing its
+ * title; a path registered to another owner rejects.
  * A newly created workspace is prepended to the durable registry order.
  * Different canonical paths may share a display title.
  * @param path - Existing directory to own, in a fully qualified path spelling.
  * @param title - Display title used only when a new record is created.
+ * @param owner - Verified account, origin, and active tenant for a user-owned Workspace; omit for Host ownership.
  * @returns the existing or newly durable workspace.
  */
-async create(path: string, title?: string): Promise<Workspace>
+async create(path: string, title?: string, owner?: WorkspaceOwner): Promise<Workspace>
 
 /**
  * Initialize the default Workspace only while both the registry and Session
@@ -738,13 +771,14 @@ pinSession(sessionId: SessionId): Promise<void>
 unpinSession(sessionId: SessionId): Promise<void>
 
 /**
- * Resolve by canonical directory path without creating or mutating a
- * workspace. A missing path rejects during `realpath`; an existing unowned
- * directory returns `undefined`.
+ * Resolve by canonical directory path and account/tenant owner without creating or mutating
+ * a workspace. A missing path rejects during `realpath`; a path without a
+ * matching owner returns `undefined`.
  * @param path - Existing directory path in a fully qualified spelling.
+ * @param owner - Expected account, origin, and tenant identity; omit to resolve a Host-owned Workspace.
  * @returns the workspace owning the canonical path, when one exists.
  */
-async resolveByPath(path: string): Promise<Workspace | undefined>
+async resolveByPath(path: string, owner?: WorkspaceOwner): Promise<Workspace | undefined>
 ```
 
 Types: [SessionId](core.zh.md)
@@ -754,6 +788,19 @@ Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/w
 <a id="workspace-events"></a>
 
 ### `workspace/*` events
+
+<a id="workspaceaccess-scope-changed--emit"></a>
+
+#### `workspace/access-scope-changed` — emit
+
+A caller's Workspace authorization scope changed; active follow streams must replace their filtered baseline. @mode emit
+
+```ts cordis-catalog
+/** A caller's Workspace authorization scope changed; active follow streams must replace their filtered baseline. @mode emit */
+'workspace/access-scope-changed'(): void
+```
+
+Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)
 
 <a id="workspacesession-activity--waterfall"></a>
 

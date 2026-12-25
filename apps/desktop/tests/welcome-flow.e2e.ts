@@ -6,6 +6,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { UouoTenantId } from '@deepseek-ai/dsh-uouowork-account/types'
 import { DesktopHostProcess } from '../src/host-process.ts'
 import { connectDesktopWelcome, type DesktopWelcomeBackend } from '../src/welcome-backend.ts'
 import { builtHost, prepareDesktopHome } from './harness.ts'
@@ -78,27 +80,36 @@ async function mockPlatform() {
   }
 }
 
+async function unusedLoopbackPort(): Promise<number> {
+  const server = createServer()
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('missing loopback listener')
+  await new Promise<void>((resolve, reject) => server.close(error => error === undefined ? resolve() : reject(error)))
+  return address.port
+}
+
 describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
-  it('persists API keys while requiring account authorization again after Host restarts', async () => {
+  it('restores account authorization while keeping owner API keys isolated across Host restarts', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-desktop-welcome-'))
     let host: DesktopHostProcess | undefined
     const platform = await mockPlatform()
     try {
       const { home, project, paths } = await prepareDesktopHome(root)
+      const callbackPort = await unusedLoopbackPort()
+      const callbackOrigin = `http://127.0.0.1:${String(callbackPort)}`
       const nodeBin = join(root, 'runtime/primary-runtime/dependencies/node/bin')
       mkdirSync(nodeBin, { recursive: true })
       cpSync(process.execPath, join(nodeBin, process.platform === 'win32' ? 'node.exe' : 'node'))
-      writeFileSync(join(paths.profile, 'cordis.patch.yml'), `- id: webserver\n  config:\n    host: 127.0.0.1\n    port: 0\n- id: uouowork-account\n  config:\n    uouoOrigin: ${platform.origin}\n    allowLoopbackHttp: true\n`)
+      writeFileSync(join(paths.profile, 'cordis.patch.yml'), `- id: webserver\n  config:\n    host: 127.0.0.1\n    port: 0\n    loopbackHttpPort: ${String(callbackPort)}\n- id: uouowork-account\n  config:\n    uouoOrigin: ${platform.origin}\n    allowLoopbackHttp: true\n    callbackBaseUrl: http://127.0.0.1:${String(callbackPort)}\n    desktopCallback: true\n`)
       let backend: DesktopWelcomeBackend
-      let hostOrigin = ''
       const restart = async (): Promise<void> => {
         await host?.stop()
         host = new DesktopHostProcess(process.execPath, project, paths.profile, {
           primaryRuntime: join(root, 'runtime', 'primary-runtime'),
         })
         const { url, authenticationCookie } = await host.start()
-        hostOrigin = new URL(url).origin
-        backend = connectDesktopWelcome(url, authenticationCookie)
+        backend = connectDesktopWelcome(url, authenticationCookie, fetch, callbackOrigin)
       }
       const status = async () => backend.read()
       const fingerprint = (): string => createHash('sha256')
@@ -119,10 +130,11 @@ describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
       const failedLogin = await backend!.account.startLogin()
       platform.authorize(failedLogin)
       await expect.poll(async () => (await backend!.account.getSnapshot()).attempt?.phase).toBe('waiting')
-      expect(new URL(platform.callback()).origin).toBe(hostOrigin)
+      expect(new URL(platform.callback()).origin).toBe(callbackOrigin)
       platform.failExchange(true)
       const failed = await fetch(platform.callback(), { redirect: 'manual' })
-      expect(failed.status).toBe(200)
+      expect(failed.status).toBe(503)
+      expect(await failed.text()).not.toContain('dsh://open')
       await expect.poll(async () => (await backend!.account.getSnapshot()).attempt?.phase).toBe('failed')
       expect(await backend!.account.getSnapshot()).toMatchObject({ status: 'signed-out' })
       expect(await status()).toMatchObject({ hasApiKey: true, loggedIn: false })
@@ -133,17 +145,22 @@ describe.skipIf(!existsSync(builtHost))('built Desktop welcome flow', () => {
       const response = await fetch(platform.callback(), { redirect: 'manual' })
       expect(response.status).toBe(200)
       expect(response.headers.get('location')).toBeNull()
+      const callbackHtml = await response.text()
+      expect(callbackHtml).toContain('href="dsh://open"')
+      expect(callbackHtml).toContain('登录成功，要打开 Desktop 客户端吗？')
       await expect.poll(async () => (await backend!.account.getSnapshot()).status).toBe('signed-in')
-      expect(await status()).toMatchObject({ hasApiKey: true, loggedIn: true })
+      expect(await status()).toMatchObject({ hasApiKey: false, loggedIn: true })
       await restart()
-      expect(await status()).toMatchObject({ hasApiKey: true, loggedIn: false })
-      const reauthorizationLogin = await backend!.account.startLogin()
+      expect(await status()).toMatchObject({ hasApiKey: false, loggedIn: true })
+      const reauthorizationLogin = await backend!.account.startHostLinkReauthentication(
+        brandString<UouoTenantId>('123e4567-e89b-42d3-a456-426614174000'))
       platform.authorize(reauthorizationLogin)
       await expect.poll(async () => (await backend!.account.getSnapshot()).attempt?.phase).toBe('waiting')
       const reauthorized = await fetch(platform.callback(), { redirect: 'manual' })
       expect(reauthorized.status).toBe(200)
+      expect(await reauthorized.text()).toContain('href="dsh://open"')
       await expect.poll(async () => (await backend!.account.getSnapshot()).status).toBe('signed-in')
-      expect(await status()).toMatchObject({ hasApiKey: true, loggedIn: true })
+      expect(await status()).toMatchObject({ hasApiKey: false, loggedIn: true })
       // A failed remote logout must not block local sign-out through the real Host composition.
       const logout = await backend!.account.logout()
       expect(logout.revocation).toBe('unconfirmed')

@@ -190,7 +190,7 @@ function mount({
 }
 
 function openPanel() {
-  const trigger = screen.getByRole('button', { name: 'Settings' })
+  const trigger = screen.getByRole('button', { name: en.trigger })
   trigger.focus()
   fireEvent.click(trigger)
   return trigger
@@ -209,10 +209,10 @@ describe('SettingsRoot trigger', () => {
     expect(screen.getByText('重新连接中')).toBeTruthy()
   })
   it.each([
-    { column: 'expanded English', wide: true, dictionary: en, name: 'Settings' },
-    { column: 'collapsed English', wide: false, dictionary: en, name: 'Settings' },
-    { column: 'expanded Chinese', wide: true, dictionary: zh, name: '设置' },
-    { column: 'collapsed Chinese', wide: false, dictionary: zh, name: '设置' },
+    { column: 'expanded English', wide: true, dictionary: en, name: en.trigger },
+    { column: 'collapsed English', wide: false, dictionary: en, name: en.trigger },
+    { column: 'expanded Chinese', wide: true, dictionary: zh, name: zh.trigger },
+    { column: 'collapsed Chinese', wide: false, dictionary: zh, name: zh.trigger },
   ])('uses the locale name and accepts keyboard-style activation for the $column trigger', ({
     wide, dictionary, name,
   }) => {
@@ -375,7 +375,7 @@ describe('SettingsPanel close paths', () => {
     </Modal>)
     const reference = screen.getByRole('dialog', { name: 'Keyboard reference' })
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Reference control' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    fireEvent.click(screen.getByRole('button', { name: en.trigger }))
     const settings = screen.getByRole('dialog', { name: 'Settings Title' })
     // The overlay sits in the application document portal's wrapper, a body child after the reference Modal.
     expect(settings.parentElement?.parentElement?.parentElement).toBe(document.body)
@@ -580,10 +580,10 @@ it('opens the section requested by the contributed sidebar launcher', () => {
 
 it('shows the effective settings binding on focus and exposes it to assistive technology', () => {
   mount({ shortcuts: [{ id: 'settings.open' as ShortcutCommandId, label: 'Open settings', aliases: [], keys: ['⌘', ','], aria: 'Meta+,', binding: { code: 'Comma', modifiers: ['meta'] }, modified: false, conflicts: [], issue: null }] })
-  const trigger = screen.getByRole('button', { name: 'Settings' })
+  const trigger = screen.getByRole('button', { name: en.trigger })
   expect(trigger.getAttribute('aria-keyshortcuts')).toBe('Meta+,')
   fireEvent.focus(trigger)
-  expect(screen.getByRole('tooltip').getAttribute('aria-label')).toBe('Settings ⌘ ,')
+  expect(screen.getByRole('tooltip').getAttribute('aria-label')).toBe(`${en.trigger} ⌘ ,`)
 })
 
 it('passes current Settings key labels to the launcher and removes them when unbound', () => {
@@ -602,7 +602,7 @@ it('passes current Settings key labels to the launcher and removes them when unb
 it('renders the notice row before the launcher row and opens the requested section', () => {
   const { renderSlot } = mount({ rows: [{ id: 'general', order: 0, label: 'General' }, { id: 'account', order: 1, label: 'Account' }] })
   const notice = screen.getByText('Account notice').parentElement!
-  expect(notice.nextElementSibling?.contains(screen.getByRole('button', { name: 'Settings' }))).toBe(true)
+  expect(notice.nextElementSibling?.contains(screen.getByRole('button', { name: en.trigger }))).toBe(true)
   const owner = renderSlot.mock.calls.find(call => call[0] === 'settings.notice')!
   act(() => { (owner[1] as { openSettings: (sectionId?: string) => void }).openSettings('account') })
   expect(screen.getByTestId('section-account')).toBeTruthy()

@@ -2149,6 +2149,7 @@ export function PluginManagerPage(props: PluginManagerPageProps): ReactNode {
             data-plugin-bar
           >
             <header className={css.pageHead} data-window-drag>
+              {props.renderFactorySlot('sidebar.main.header.leading', {})}
               <div className={css.pageHeading}>
                 <h1 className={css.pageTitle} data-plugin-header-part="title">{t('title')}</h1>
               </div>

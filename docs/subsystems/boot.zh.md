@@ -446,7 +446,7 @@ Manage profile files and apply their declared reload lifecycle.
  * @throws {PluginManagerError} `PLUGIN_MANAGER_PROFILE_READ_FAILED` to in-process callers when a profile or
  *   installation manifest cannot be read; Remote callers receive `gateway/internal`.
  */
-@Remote listBundles(options?: ListBundlesOptions): Promise<BundleInfo[]>
+@Remote async listBundles(options?: ListBundlesOptions): Promise<BundleInfo[]>
 
 /** Read the registries this manager asks: the configured first one, its fallbacks in order, and what pnpm's own configuration names.
  * @returns The registries in pnpm's comparison form; null is the one pnpm's own configuration names, `resolved` as pnpm reads it now.
@@ -496,14 +496,14 @@ Manage profile files and apply their declared reload lifecycle.
  * @param enabled Whether the plugin should run.
  * @returns Saved and runtime outcomes, including higher-priority overrides.
  */
-@Remote setPluginEnabled(id: PluginEntryId, enabled: boolean): Promise<ChangeResult>
+@Remote async setPluginEnabled(id: PluginEntryId, enabled: boolean): Promise<ChangeResult>
 
 /** Select or remove a bundle layer while retaining installed dependencies.
  * @param name Bundle package name.
  * @param enabled Whether the bundle contributes its patch layer.
  * @returns Persisted and runtime outcomes.
  */
-@Remote setBundleEnabled(name: string, enabled: boolean): Promise<ChangeResult>
+@Remote async setBundleEnabled(name: string, enabled: boolean): Promise<ChangeResult>
 
 /**
  * Install a package using the same pnpm implementation as dsh plugin. GitHub
@@ -540,7 +540,7 @@ Manage profile files and apply their declared reload lifecycle.
  * @param name Installed dependency or selected bundle name.
  * @returns Removal diagnostics and the remaining profile state.
  */
-@Remote removeBundle(name: string): Promise<ChangeResult>
+@Remote async removeBundle(name: string): Promise<ChangeResult>
 ```
 
 Source: [`packages/boot/plugin-manager/src/index.ts`](../../packages/boot/plugin-manager/src/index.ts)

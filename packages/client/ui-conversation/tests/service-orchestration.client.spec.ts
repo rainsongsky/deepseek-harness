@@ -62,7 +62,7 @@ async function bench(maxConcurrentFileUploads: number | 'absent' = 2) {
   await reference.ready
   // config.input is required (the apply shares its hub with the inject
   // factories); the bench passes its own instance explicitly.
-  const hub = new InputHub(runtime.ctx, makeTranslate(zh, {}))
+  const hub = new InputHub(runtime.ctx, makeTranslate(zh, {}), runtime.sessions)
   const uploadLimit = createSnapshotStore<number | undefined>(maxConcurrentFileUploads === 'absent' ? undefined : maxConcurrentFileUploads)
   const fiber = runtime.ctx.plugin(ConversationController, {
     input: hub,
@@ -622,7 +622,7 @@ describe('ConversationController', () => {
     // No Client Sessions service at all: a bare context lacks the assembled controller.
     const bare = new Context()
     await bare.plugin(ConversationController, {
-      input: new InputHub(bare, makeTranslate(zh, {})),
+      input: new InputHub(bare, makeTranslate(zh, {}), undefined),
       blocks: new ComposerBlockRegistry(),
       maxConcurrentFileUploads: createSnapshotStore(2),
     }).await()

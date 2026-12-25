@@ -19,6 +19,13 @@ import type { ProductEventMap } from '@deepseek-ai/dsh-client-product-analytics/
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotFactoryMap {
+    /** Render a sidebar opener at the leading edge of a global panel title row. */
+    'sidebar.main.header.leading': {
+      scope: 'root'
+      props: Record<never, never>
+      inject: SidebarRootInjected
+      locale: 'sidebar'
+    }
     /** Reuse a registered panel icon in navigation rows and menus. */
     'sidebar.panel.icon': {
       scope: 'root'

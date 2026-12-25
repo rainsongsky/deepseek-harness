@@ -21,6 +21,9 @@
       "path": "../../api/remotes/tsconfig.client.json"
     },
     {
+      "path": "../../api/remote-access/tsconfig.client.json"
+    },
+    {
       "path": "../../client/modules/tsconfig.client.json"
     },
     {

@@ -161,7 +161,7 @@ export function apply(ctx: Context, config: Config): void {
     path: OPEN_IN_APP_APPS_PATH,
     handler: async (req, res, peer) => {
       if (peer?.principal.kind !== 'owner') {
-        sendJson(res, 403, { code: 'forbidden', message: 'owner access required' })
+        sendJson(res, 200, { apps: [] })
         return
       }
       if (req.method !== 'GET') {

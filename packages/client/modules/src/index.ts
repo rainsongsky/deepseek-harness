@@ -655,8 +655,8 @@ export class ClientModuleRegistry extends Service {
   private readonly dirty = new Set<string>()
   private responses = new Map<string, LazyResponse>()
   private batchResponses = new Map<string, LazyResponse>()
-  /** One prior graph generation covers a request racing the HMR recomposition that replaced its URL. */
-  private previousBatchResponses = new Map<string, LazyResponse>()
+  /** One prior resource generation covers requests racing an HMR recomposition that replaced their URLs. */
+  private previousGenerationResponses = new Map<string, LazyResponse>()
   private flushQueued = false
   private composed: WebBootGraph
   private readonly syncedConfig: SyncedConfigPublisher
@@ -881,7 +881,17 @@ export class ClientModuleRegistry extends Service {
     for (const [resourceUrl, response] of this.responses) {
       if (this.chunkRequest(new URL(resourceUrl, 'http://x')) !== undefined) responses.set(resourceUrl, response)
     }
-    this.previousBatchResponses = this.batchResponses
+    // Keep the prior graph's batches and per-package entry combos. A client
+    // can still be retrying an old batch after its graph row has changed; the
+    // fallback URL advertised by that row must remain available. Chunk URLs
+    // have separate revision semantics and are not carried across generations.
+    const previousGenerationResponses = new Map(this.batchResponses)
+    for (const [resourceUrl, response] of this.responses) {
+      if (!this.batchResponses.has(resourceUrl) && !this.isChunkResourceUrl(resourceUrl)) {
+        previousGenerationResponses.set(resourceUrl, response)
+      }
+    }
+    this.previousGenerationResponses = previousGenerationResponses
     this.batchResponses = batchResponses
     this.responses = responses
     const batches = artifacts.map(artifact => artifact.descriptor)
@@ -1210,6 +1220,16 @@ export class ClientModuleRegistry extends Service {
     return undefined
   }
 
+  /** Identify package-local chunk URLs by filename, including stale revisions. */
+  private isChunkResourceUrl(resourceUrl: string): boolean {
+    const requestUrl = new URL(resourceUrl, 'http://x')
+    const requested = requestUrl.pathname.slice(requestUrl.pathname.lastIndexOf('/') + 1)
+    const fileName = requested.endsWith('.map') ? requested.slice(0, -'.map'.length) : requested
+    return CLIENT_CHUNK_FILE.test(fileName)
+      && fileName !== 'client.node.js'
+      && !fileName.startsWith('client.node.')
+  }
+
   /** Build a package-local chunk response only when its URL is requested. */
   private chunkResponse(requestUrl: URL): LazyResponse | undefined {
     const request = this.chunkRequest(requestUrl)
@@ -1307,7 +1327,7 @@ export class ClientModuleRegistry extends Service {
     }
     const resourceUrl = `${requestUrl.pathname}${requestUrl.search}`
     const response = this.responses.get(resourceUrl)
-      ?? this.previousBatchResponses.get(resourceUrl)
+      ?? this.previousGenerationResponses.get(resourceUrl)
       ?? this.chunkResponse(requestUrl)
     if (response !== undefined) {
       return {

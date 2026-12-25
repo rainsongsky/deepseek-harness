@@ -18,6 +18,8 @@ import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persis
 import { MemoryMediaPool, MemoryStorageBackend } from '../../../storage/storage-domain/tests/helpers/memory-backend.ts'
 import WorkspaceRegistry, {
   type WorkspaceId,
+  type WorkspaceOwnerId,
+  type WorkspaceOwnerTenantId,
   type workspaceDomainState,
   WorkspaceActiveSessionsError,
   WorkspaceMoveInvalidError,
@@ -400,6 +402,26 @@ describe('WorkspaceRegistry create and lookup', () => {
     expect(storedState(pool).workspaceIds).toEqual([second.id, first.id])
     expect(await registry.resolveByPath(alias)).toBe(first)
     expect(await registry.resolveByPath(await makeDir('unowned'))).toBeUndefined()
+  })
+
+  it('keeps one canonical directory exclusive to one account and tenant pair', async () => {
+    const dir = await makeDir('tenant-owned')
+    const { registry } = await harness()
+    const owner = {
+      userId: brandString<WorkspaceOwnerId>('u2'),
+      tenantId: brandString<WorkspaceOwnerTenantId>('tenant-a'),
+      origin: 'https://work.example',
+    }
+    const anotherTenant = { ...owner, tenantId: brandString<WorkspaceOwnerTenantId>('tenant-b') }
+
+    const first = await registry.create(dir, undefined, owner)
+    await expect(registry.resolveByPath(dir, owner)).resolves.toBe(first)
+    await expect(registry.resolveByPath(dir, anotherTenant)).resolves.toBeUndefined()
+    await expect(registry.create(dir, undefined, anotherTenant)).rejects.toThrow(/another account or tenant/)
+    expect(registry.list()).toEqual([first])
+    expect(first.ownerUserId).toBe(owner.userId)
+    expect(first.ownerTenantId).toBe(owner.tenantId)
+    expect(first.ownerOrigin).toBe(owner.origin)
   })
 
   it('serializes concurrent same-path creates into one entity', async () => {

@@ -38,6 +38,7 @@ interface ConnectionRpcInterceptor {
 interface RegisteredFetchRoute {
   readonly methods: ReadonlySet<string>
   readonly requestBody: ConnectionFetchRoute['requestBody']
+  readonly authorize: ConnectionFetchRoute['authorize']
   readonly fetch: ConnectionFetchRoute['fetch']
 }
 
@@ -148,14 +149,18 @@ export class HostConnectionService extends Service implements HostConnectionHand
         const route = this.fetchRoutes.get(url.pathname)
         return route?.methods.has(method) === true ? route.requestBody : 'buffered'
       },
-      fetch: (request, peer) => {
+      fetch: async (request, peer) => {
         const pathname = new URL(request.url).pathname
         const route = this.fetchRoutes.get(pathname)
         if (route?.methods.has(request.method) === true) {
-          // Exact routes bypass Gateway access checks, so only the owner reaches them.
-          // oxlint-disable-next-line typescript/no-unnecessary-condition -- other packages merge non-owner kinds into PrincipalMap.
-          if (peer.principal.kind !== 'owner') return Promise.resolve(new Response('forbidden', { status: 403 }))
-          return route.fetch(request)
+          // Exact routes bypass Gateway access checks. They stay owner-only
+          // unless their owner explicitly admits the authenticated Peer.
+          const kind: unknown = Reflect.get(peer.principal, 'kind')
+          if (kind !== 'owner'
+            && (route.authorize === undefined || !await route.authorize(request, peer))) {
+            return new Response('forbidden', { status: 403 })
+          }
+          return route.fetch(request, peer)
         }
         const endpoint = endpointFromPath(channel, pathname)
         const interceptor = this.interceptors.get(channel)
@@ -175,6 +180,7 @@ export class HostConnectionService extends Service implements HostConnectionHand
     const registered: RegisteredFetchRoute = {
       methods: new Set(route.methods),
       requestBody: route.requestBody,
+      authorize: route.authorize,
       fetch: route.fetch,
     }
     return owner.effect(() => {

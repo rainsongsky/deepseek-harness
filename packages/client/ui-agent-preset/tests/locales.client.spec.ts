@@ -6,6 +6,11 @@ import { en, ja, presetDisplayText, zh } from '../src/client/locales.ts'
 const translate = (bundle: typeof en) => (key: keyof typeof en): string => bundle[key]
 
 describe('preset display copy', () => {
+  it('names the business operations preset Office copilot in English and 办公 Copilot in Chinese', () => {
+    expect(en.presetBusinessOperationsName).toBe('Office copilot')
+    expect(zh.presetBusinessOperationsName).toBe('办公 Copilot')
+  })
+
   it.each([
     ['standard', 'presetStandardName', 'presetStandardDescription'],
     ['chat', 'presetChatName', 'presetChatDescription'],
@@ -25,6 +30,18 @@ describe('preset display copy', () => {
       .toEqual({ name: zh[nameKey], description: zh[descriptionKey] })
     expect(presetDisplayText(preset, translate(ja)))
       .toEqual({ name: ja[nameKey], description: ja[descriptionKey] })
+  })
+
+  it('describes direct Uouo Work Skill capability execution for all four business copilots', () => {
+    for (const key of [
+      'presetBusinessSalesDescription', 'presetBusinessProductionDescription',
+      'presetBusinessSupplyChainDescription', 'presetBusinessOperationsDescription',
+    ] as const) {
+      expect(zh[key]).toContain('直接调用')
+      expect(zh[key]).toContain('仅群协作请求仍走 Uouo.Work Task')
+      expect(en[key].toLowerCase()).toContain('directly')
+      expect(en[key]).toContain('group collaboration requests')
+    }
   })
 
   it('keeps declared metadata untranslated for named and unknown presets', () => {

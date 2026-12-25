@@ -210,8 +210,10 @@ describe('open-in-app host routes (real Loader composition)', () => {
     internals.catalog = { platform: 'darwin', run, launch, resolveExecutable }
     const base = await boot([], 'restricted')
     expect(context?.get('connection')).toBeUndefined()
+    const apps = await fetch(`${base}/open-in-app/apps`)
+    expect(apps.status).toBe(200)
+    expect(await apps.json()).toEqual({ apps: [] })
     for (const [path, options] of [
-      ['/open-in-app/apps', {}],
       ['/open-in-app/icon/finder', {}],
       ['/open-in-app/open', {
         method: 'POST', headers: { 'content-type': 'application/json' },

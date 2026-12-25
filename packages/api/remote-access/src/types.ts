@@ -95,6 +95,13 @@ export interface RemoteAccessPolicy<P extends Principal> {
    */
   bindings(principal: P): readonly RemoteAccessBinding[]
   /**
+   * Name additional caller-owned resources every call and forwarded event must touch.
+   * Use this for identity scope derived from a verified principal and server state, never a wire argument.
+   * @param principal - non-owner caller of this policy's kind.
+   * @returns resources that must each admit the action, or an empty list when this policy adds none.
+   */
+  requiredResources?(principal: P): readonly RemoteAccessResource[]
+  /**
    * Name the reason for a request no binding allows; called only after the
    * decision is already a deny, so it never changes the decision.
    * @param request - the refused request.

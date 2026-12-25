@@ -1,11 +1,12 @@
 /** Anonymous one-use credential exchange; application RPC remains authenticated. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { IssueRemoteCookie } from './remote-sessions.ts'
+import type { RemoteBrowserPrincipal } from './types.ts'
 
 interface LoginRoute {
   readonly root: string
   readonly available: boolean
-  readonly consume: (token: string) => boolean
+  readonly consume: (token: string) => { readonly principal?: RemoteBrowserPrincipal } | undefined
   readonly issueCookie: IssueRemoteCookie
   readonly onIssueFailed: (error: unknown) => void
   readonly signal: AbortSignal
@@ -90,14 +91,15 @@ export async function handleLogin(route: LoginRoute, request: IncomingMessage, r
     response.end()
     return
   }
-  if (!route.consume(token)) {
+  const consumed = route.consume(token)
+  if (consumed === undefined) {
     response.writeHead(410, { ...HEADERS, 'content-type': 'application/json; charset=utf-8' })
     response.end(JSON.stringify({ code: 'invalid-or-expired' }))
     return
   }
   let cookie: string | undefined
   try {
-    cookie = await route.issueCookie(request)
+    cookie = await route.issueCookie(request, undefined, consumed.principal)
   } catch (error) {
     route.onIssueFailed(error)
     if (!disconnected()) {

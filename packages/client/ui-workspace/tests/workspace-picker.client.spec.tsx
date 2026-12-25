@@ -2,11 +2,13 @@
 import { contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {
   WorkspaceId, WorkspaceSnapshot, WorkspaceView,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import { WorkspaceCreateError } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import { allowAllAccess, bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
@@ -353,6 +355,22 @@ describe('WorkspacePicker', () => {
     fireEvent.click(screen.getByRole('button', { name: '重新选择' }))
     expect(b.probe.owner!.open).toBe(true)
     expect(b.onPick).not.toHaveBeenCalled()
+  })
+
+  it('localizes a directory ownership conflict with the safe next step', async () => {
+    const conflict = new WorkspaceCreateError(new RemoteError(
+      'workspace/path-owned',
+      'server detail',
+      { path: '/accounts/u2/tenants/a/default-workspace' },
+    ))
+    const b = mount([workspace('alpha', 'Alpha')], vi.fn(async () => { throw conflict }))
+    chooseAdd()
+    await act(async () => { b.probe.owner!.onPicked('/accounts/u2/tenants/a/default-workspace') })
+
+    const dialog = await screen.findByRole('dialog', { name: '无法打开文件夹' })
+    expect(dialog.querySelector('[role="alert"]')?.textContent)
+      .toBe('此文件夹已分配给其他账号或租户。请选择其他文件夹。')
+    expect(within(dialog).getByRole('button', { name: '重新选择' })).toBeTruthy()
   })
 
   it('disables every menu action from flow open through adoption, and reports busy to the flow', async () => {

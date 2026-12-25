@@ -2,7 +2,9 @@
 import { Context } from '@deepseek-ai/cordis'
 import type { WebResourceRoute, WebRoute, WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { Principal, RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import DeviceHub from '@deepseek-ai/dsh-device-hub'
+import type { UouoUserId } from '../../../account/uouowork-account/src/types.ts'
 import * as Token from '@deepseek-ai/dsh-host-authentication-token'
 import { IncomingMessage, type ServerResponse } from 'node:http'
 import { Socket } from 'node:net'
@@ -20,6 +22,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface PrincipalMap {
     /** Non-owner exercising direct QR invitation calls. */
     'qr-test-guest': { readonly kind: 'qr-test-guest' }
+    /** Signed Uouo Work browser account using account-scoped QR login. */
+    'uouowork-user': { readonly kind: 'uouowork-user'; readonly userId: UouoUserId }
   }
 }
 
@@ -601,7 +605,7 @@ it('keeps a QR Peer, original login time, and later expiry when another tab uses
     await vi.advanceTimersByTimeAsync(day)
     const response = await exchange(route, credential(service.create()), headers)
     expect(response.status).toBe(204)
-    expect(response.cookies).toEqual([expect.stringMatching(/^dsh-remote-.*=v3\./u)])
+    expect(response.cookies).toEqual([expect.stringMatching(/^dsh-remote-.*=v4\./u)])
     const renewed = { ...headers, cookie: response.cookies[0]!.split(';', 1)[0]! }
     expect(ctx.connection.admit({ headers: renewed })).toEqual(admission)
     expect(ctx.connection.admit({ headers })).toEqual(admission)
@@ -630,7 +634,7 @@ it('creates a distinct login if a fresh invitation is redeemed with a revoked Co
 
   const response = await exchange(route, credential(service.create()), headers)
   expect(response.status).toBe(204)
-  expect(response.cookies).toEqual([expect.stringMatching(/^dsh-remote-.*=v2\./u)])
+  expect(response.cookies).toEqual([expect.stringMatching(/^dsh-remote-.*=v4\./u)])
   const fresh = ctx.connection.admit({ headers: { ...headers, cookie: response.cookies[0]!.split(';', 1)[0]! } })
   if ('rejection' in fresh) throw new Error('Fresh QR credential was rejected')
   expect(fresh.peer).not.toBe(admission.peer)
@@ -689,6 +693,33 @@ it('requires an owner even when a caller bypasses the generated Remote gateway',
     expect(() => denied.cancel(ticket.id)).toThrow(expect.objectContaining({ code: 'remote-connection/owner-required' }))
   }
   expect(service.status(ticket.id).ticket).toBe('pending')
+})
+
+it('lets a signed tenant user create and exchange an account-scoped QR invitation', async () => {
+  const { ctx, route } = await mount()
+  onTestFinished(ctx.remoteConnection.registerPrincipalProvider('uouowork-user',
+    userId => ctx.connection.createPeer({ principal: { kind: 'uouowork-user', userId } })))
+  const user2 = brandString<UouoUserId>('u-2')
+  const user3 = brandString<UouoUserId>('u-3')
+  const account = caller(ctx, { kind: 'uouowork-user', userId: user2 })
+  expect(account.status(null)).toEqual({
+    url: 'https://login.example/ui/', availability: 'available', loginUrlAllowed: false, ticket: 'none', pollIntervalMs: 1000,
+  })
+  expect(() => account.loginUrl()).toThrow(expect.objectContaining({ code: 'remote-connection/owner-required' }))
+  const ticket = account.create()
+  expect(account.status(ticket.id).ticket).toBe('pending')
+  const other = caller(ctx, { kind: 'uouowork-user', userId: user3 })
+  expect(other.status(ticket.id).ticket).toBe('replaced')
+  expect(other.cancel(ticket.id)).toBe('replaced')
+  expect(account.status(ticket.id).ticket).toBe('pending')
+  const result = await exchange(route, credential(ticket))
+  expect(result.status).toBe(204)
+  const cookie = result.headers['set-cookie']!.split(';', 1)[0]!
+  const admitted = ctx.connection.admit({ headers: { host: 'login.example', cookie } })
+  if ('rejection' in admitted) throw new Error('Remote Cookie was rejected')
+  expect(admitted.peer.principal).toEqual({ kind: 'uouowork-user', userId: user2 })
+  expect(account.status(ticket.id).ticket).toBe('used')
+  expect(account.cancel(ticket.id)).toBe('used')
 })
 
 it.each(['http://127.0.0.1:4312/ui/', 'https://127.0.0.2/', 'https://localhost/', 'http://[::1]/'])(
@@ -804,5 +835,5 @@ it('rejects QR URLs above the byte-mode capacity without replacing an outstandin
   expect(() => tickets.create(`https://login.example/${'a'.repeat(2331)}/`, 120_000)).toThrow(expect.objectContaining({ code: 'remote-connection/url-too-long' }))
   expect(tickets.state(ticket.id)).toBe('pending')
   tickets.dispose()
-  expect(tickets.consume(credential(ticket))).toBe(false)
+  expect(tickets.consume(credential(ticket))).toBeUndefined()
 })

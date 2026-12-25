@@ -9,6 +9,8 @@
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
+// Type-only: the account scope change event emitted on tenant or user switches.
+import type {} from '@deepseek-ai/dsh-client-ui-uouowork-account/client'
 // Type-only: the ctx.modules Context merge.
 import type {} from '@deepseek-ai/dsh-client-modules/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -149,6 +151,7 @@ export function apply(ctx: ClientContext): void {
     // Host changes made while access was withdrawn reached no subscription below.
     refresh()
     yield ctx.remote.$on('plugin-manager/changed', refresh)
+    yield ctx.on('uouo-account/client-scope-changed', refresh)
     yield ctx.remote.$on('plugin-manager/install-log', (chunk) => { controller.appendLog(chunk) })
     yield ctx.remote.$on('plugin-manager/install-state', (progress) => { controller.installProgress(progress) })
     yield ctx.remote.$on('plugin-manager/update-state', (progress) => { controller.updateProgress(progress) })

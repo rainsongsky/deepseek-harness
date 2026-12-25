@@ -209,7 +209,7 @@ describe('durable step context', () => {
 
     expect(contextTexts(session)).toEqual([
       '<system-reminder>\n'
-      + 'Time sampled while preparing turn 1, step 1: 2026-07-15T09:01:01+08:00[Asia/Shanghai]\n'
+      + 'Time sampled while preparing turn 1, step 1: 2026-07-15T09:01:01+08:00[Asia/Shanghai] (Wednesday / 星期三; use this weekday for relative dates)\n'
       + 'Browser time zone for this request: Asia/Shanghai. Interpret otherwise-unqualified dates and times in this zone.\n'
       + 'Elapsed since the preceding model-visible message: 1d 1h 1m 1s.\n'
       + '</system-reminder>',
@@ -225,12 +225,25 @@ describe('durable step context', () => {
       form: 'snapshot',
       sections: [{
         name: 'time-context',
-        text: 'Time sampled while preparing turn 1, step 1: 2026-07-15T09:01:01+08:00[Asia/Shanghai]\n'
+        text: 'Time sampled while preparing turn 1, step 1: 2026-07-15T09:01:01+08:00[Asia/Shanghai] (Wednesday / 星期三; use this weekday for relative dates)\n'
           + 'Browser time zone for this request: Asia/Shanghai. Interpret otherwise-unqualified dates and times in this zone.\n'
           + 'Elapsed since the preceding model-visible message: 1d 1h 1m 1s.',
       }],
     })
     expect(event.surfaceOp).toBe('append')
+  })
+
+  it('reports the local weekday when UTC and the browser zone fall on different calendar days', async () => {
+    const { ctx } = await mount({ timeZone: 'UTC' })
+    const session = await createUnpublishedSession(ctx, { id: brandString<SessionId>('cross-day') })
+    openMessageTurn(session, 1, 'Asia/Shanghai')
+    vi.setSystemTime(Date.parse('2026-12-25T16:50:01.000Z'))
+
+    await fire(ctx, sessionAgent(session), 1, 1)
+
+    expect(contextTexts(session)[0]).toContain(
+      '2026-12-26T00:50:01+08:00[Asia/Shanghai] (Saturday / 星期六; use this weekday for relative dates)',
+    )
   })
 
   it('reads a zone from a user source without an rpcId through the committed-turn projection', async () => {
@@ -245,7 +258,7 @@ describe('durable step context', () => {
     await fire(ctx, sessionAgent(session), 1, 1)
 
     expect(contextTexts(session)[0]).toContain(
-      '+08:00[Asia/Shanghai]\n'
+      '+08:00[Asia/Shanghai] (Tuesday / 星期二; use this weekday for relative dates)\n'
       + 'Browser time zone for this request: Asia/Shanghai. Interpret otherwise-unqualified dates and times in this zone.\n',
     )
   })
@@ -274,7 +287,7 @@ describe('durable step context', () => {
 
     expect(contextTexts(session)[1]).toBe(
       '<system-reminder>\n'
-      + 'Time sampled while preparing turn 3, step 2: 2026-07-14T00:01:01+00:00[UTC]\n'
+      + 'Time sampled while preparing turn 3, step 2: 2026-07-14T00:01:01+00:00[UTC] (Tuesday / 星期二; use this weekday for relative dates)\n'
       + 'Browser time zone for this request: unavailable. Ask the user to clarify otherwise-unqualified dates and times.\n'
       + 'Elapsed since the preceding step context: 1m 1s.\n'
       + '</system-reminder>',
@@ -287,7 +300,7 @@ describe('durable step context', () => {
     openMessageTurn(resolved, 1, 'America/New_York')
     await fire(ctx, sessionAgent(resolved), 1, 1)
     expect(contextTexts(resolved)[0]).toContain(
-      '2026-07-13T20:00:00-04:00[America/New_York]\n'
+      '2026-07-13T20:00:00-04:00[America/New_York] (Monday / 星期一; use this weekday for relative dates)\n'
       + 'Browser time zone for this request: America/New_York. '
       + 'Interpret otherwise-unqualified dates and times in this zone.',
     )
@@ -304,7 +317,7 @@ describe('durable step context', () => {
     }), { surfaceOp: 'append' })
     await fire(ctx, sessionAgent(mixed), 1, 1)
     expect(contextTexts(mixed)[0]).toContain(
-      '2026-07-14T00:00:00+00:00[UTC]\n'
+      '2026-07-14T00:00:00+00:00[UTC] (Tuesday / 星期二; use this weekday for relative dates)\n'
       + 'Browser time zone for this request: mixed ["America/New_York","Asia/Shanghai"]. '
       + 'Ask the user to clarify otherwise-unqualified dates and times.',
     )

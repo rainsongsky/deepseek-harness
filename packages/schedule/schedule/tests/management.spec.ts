@@ -56,6 +56,35 @@ it.each([undefined, 90, 7200])('reports the effective new-Session delivery inter
   expect(test.stat).not.toHaveBeenCalled()
 })
 
+it('scopes tasks to the active Host owner account and tenant', async () => {
+  let ownerScope: { userId: string; tenantId: string | null; origin: string } | undefined = {
+    userId: 'u1', tenantId: 'tenant-a', origin: 'https://work.example',
+  }
+  const test = await harness({
+    beforeService: async (ctx) => {
+      ctx.provide('uouoAccount', {
+        activeOwnerScope: () => ownerScope,
+        activeTenantForUser: () => undefined,
+        sessionOwnerScope: () => undefined,
+      } as never)
+    },
+  })
+  active.push(test)
+  const created = await test.service.remoteCreate({
+    title: 'Tenant task', prompt: 'Tenant prompt', timing: { kind: 'rrule', rrule: daily }, target: { kind: 'new' },
+  })
+  expect(await test.service.list({})).toMatchObject({ items: [{ id: created.id }], total: 1 })
+  ownerScope = { userId: 'u1', tenantId: 'tenant-b', origin: 'https://work.example' }
+  expect(await test.service.list({})).toMatchObject({ items: [], total: 0 })
+  expect(await test.service.view({ id: created.id })).toEqual({ id: created.id, code: 'schedule_not_found' })
+  expect(await test.service.edit({ id: created.id, action: 'delete' })).toEqual({ id: created.id, code: 'schedule_not_found' })
+  expect(await test.service.run({ id: created.id })).toEqual({ id: created.id, code: 'schedule_not_found' })
+  ownerScope = { userId: 'u1', tenantId: 'tenant-a', origin: 'https://work.example' }
+  expect(await test.service.list({})).toMatchObject({ items: [{ id: created.id }], total: 1 })
+  ownerScope = { userId: 'u2', tenantId: 'tenant-a', origin: 'https://work.example' }
+  expect(await test.service.list({})).toMatchObject({ items: [], total: 0 })
+})
+
 it('manages Host tasks globally with Host-generated ids', async () => {
   const { service } = await setup()
   const created = await service.create({

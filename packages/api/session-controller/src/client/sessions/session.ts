@@ -333,9 +333,9 @@ export class Session implements SessionFace {
   }
 
   /**
-   * Resolve one stored image into browser-consumable bytes using this Session's gateway permission scope.
+   * Resolve an image referenced by this Session's durable message history into browser-consumable bytes.
    * @param attachment - complete image reference from the folded session log.
-   * @returns the supplied reference after storage verification, and decoded bytes.
+   * @returns the supplied reference after Session-membership and storage verification, and decoded bytes.
    */
   async readAttachment(
     attachment: ImageAttachmentRef,

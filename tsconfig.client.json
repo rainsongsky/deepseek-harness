@@ -82,6 +82,8 @@
     { "path": "./packages/client/ui-settings-account/tsconfig.client.json" },
     { "path": "./packages/client/ui-account-notifications" },
     { "path": "./packages/client/ui-uouowork-account" },
+    // Shared leaf: Client packages type-import ./types; the Host account service stays in the Host leaf.
+    { "path": "./packages/account/uouowork-account/tsconfig.client.json" },
     // Shared leaf: Client boot code type-imports ./types; the HTTP service and
     // webserver/* events stay in the Host leaf.
     { "path": "./packages/host/webserver/tsconfig.client.json" },

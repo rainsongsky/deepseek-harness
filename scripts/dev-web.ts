@@ -370,6 +370,7 @@ const STOP_GRACE_MS = 6_000
  * @param command - executable, resolved from the workspace bins when `local` is set.
  * @param args - command arguments.
  * @param local - whether to resolve `command` from the workspace's installed bins.
+ * @param environment - environment passed to the child process; defaults to the current process environment.
  */
 function spawnStage(
   supervisor: StageSupervisor,
@@ -377,9 +378,11 @@ function spawnStage(
   command: string,
   args: readonly string[],
   local: boolean,
+  environment: NodeJS.ProcessEnv = process.env,
 ): void {
   const child = execa(command, [...args], {
     cwd: repoRoot,
+    env: environment,
     stdio: 'inherit',
     preferLocal: local,
     reject: false,
@@ -487,7 +490,8 @@ if (isMain) {
     // from which it resolves `public/` and `dist/`.
     spawnStage(supervisor, 'vite build --watch', 'pnpm', ['--filter', SHELL_PACKAGE, 'run', 'watch'], false)
     // The same launch vector as the root `dsh` script, so the served Host runs
-    // from source exactly as `pnpm dsh web` would.
+    // from source exactly as `pnpm dsh web` would. Its mode stays development
+    // even when the inherited environment builds client assets as production.
     if (options.serve) {
       const isolationArgs: string[] = []
       if (options.isolate.length > 0) {
@@ -501,7 +505,7 @@ if (isMain) {
       spawnStage(supervisor, 'dsh web', process.execPath, [
         '--heapsnapshot-near-heap-limit=1', '--report-on-fatalerror',
         '--import', 'tsx/esm', 'apps/cli/src/bin.ts', 'web', ...options.appArgs, ...isolationArgs,
-      ], false)
+      ], false, { ...process.env, NODE_ENV: 'development' })
     }
     console.log(
       `dev-web: watching ${String(pluginDirs.length)} dsh.client plugin packages`

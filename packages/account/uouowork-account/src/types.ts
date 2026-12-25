@@ -1,6 +1,22 @@
 /** Uouo Work identity and tenant values shared with Host consumers. */
 
 import type { Branded } from '@deepseek-ai/dsh-brand'
+import type { TypertResource } from '@deepseek-ai/dsh-typert-protocol'
+
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface TypertResourceMap {
+    /** One active Uouo Work tenant for one user and issuing origin. */
+    uouoworkAccountScope: TypertResource<UouoAccountScopeId>
+  }
+
+  interface RemoteErrorDetailsMap {
+    /** A profile photo request failed in the account service or Uouo Work API. */
+    'uouowork-account/avatar-failed': {
+      readonly operation: 'read' | 'write'
+      readonly reason: string
+    }
+  }
+}
 
 /** JSON data supported by capability input schemas and the Typert wire codec. */
 export type UouoJsonValue = string | number | boolean | null | UouoJsonValue[] | UouoJsonObject
@@ -12,8 +28,12 @@ export interface UouoJsonObject { [key: string]: UouoJsonValue }
 export type UouoUserId = Branded<'UouoUserId'>
 /** Opaque tenant identifier returned by Uouo Work. */
 export type UouoTenantId = Branded<'UouoTenantId'>
+/** Canonical identity of one Uouo Work user, tenant, and issuing origin. */
+export type UouoAccountScopeId = Branded<'UouoAccountScopeId'>
 /** Local identifier for one browser authorization attempt. */
 export type UouoLoginAttemptId = Branded<'UouoLoginAttemptId'>
+/** Opaque ID of one account and tenant Host connection. */
+export type UouoHostConnectionId = Branded<'UouoHostConnectionId'>
 
 /** Uouo Work page opened by a menu action in the Harness account card. */
 export type UouoWorkPage = 'messages' | 'settings' | 'profile' | 'admin'
@@ -22,6 +42,27 @@ export type UouoWorkPage = 'messages' | 'settings' | 'profile' | 'admin'
 export interface UouoAccountPreferences {
   readonly displayLanguage?: 'en-US' | 'zh-CN' | undefined
   readonly themeMode?: 'system' | 'light' | 'dark' | undefined
+}
+
+/** Host endpoint linked to one account and tenant. */
+export interface UouoHostConnection {
+  readonly id: UouoHostConnectionId
+  readonly name: string
+  readonly endpoint: string
+  readonly kind: 'cloud' | 'desktop'
+  readonly updatedAt: string
+}
+
+/** Linked Host list and the account's selected Host for the tenant. */
+export interface UouoHostDirectory {
+  readonly hosts: readonly UouoHostConnection[]
+  readonly activeHostId: UouoHostConnectionId | null
+}
+
+/** Short-lived token consumed after the same account verifies its password and receives a fresh Harness session. */
+export interface UouoHostLinkChallenge {
+  readonly token: string
+  readonly expiresAt: string
 }
 
 /** Profile fields safe to expose to the application UI. */
@@ -64,6 +105,13 @@ export interface UouoLoginRequest {
   readonly attemptId: UouoLoginAttemptId
   readonly authorizeUrl: string
   readonly redirectUri: string
+}
+
+/** Short-lived, single-use grant used to establish the matching Uouo Work session in Desktop Office. */
+export interface UouoOfficeSessionHandoff {
+  readonly ticket: string
+  readonly verifier: string
+  readonly expiresAt: string
 }
 
 /** State update emitted by the client-safe account stream. */
@@ -438,28 +486,62 @@ export interface UouoInternalProductSearchRecord {
   readonly unit: string
 }
 
-/** Typed result of the first read-only tenant capabilities. */
+/** Directly executable Uouo Work capability identifiers carried in capability results. */
+export type UouoDirectWriteCapabilityId =
+  | 'platform.schedule.create' | 'platform.schedule.update' | 'business.schedules.cancel'
+  | 'product.create' | 'business.products.update' | 'business.products.archive'
+  | 'partner.create' | 'partner.update' | 'business.partners.archive'
+  | 'workflow.draft.create' | 'business.workflows.update' | 'business.workflows.archive'
+  | 'business.departments.create' | 'business.departments.update' | 'business.departments.archive'
+  | 'business.members.update' | 'business.members.invite' | 'business.members.remove'
+  | 'activity.create' | 'calendar.meeting.create' | 'inventory.delivery.create'
+  | 'group.public.join' | 'video.meeting.create' | 'group.create' | 'group.members.invite'
+  | 'group.update' | 'group.members.remove' | 'group.leave' | 'group.dissolve'
+  | 'room.message.send' | 'room.message.broadcast' | 'room.message.edit' | 'room.message.redact'
+  | 'procurement.rfq.create' | 'procurement.rfq.quote.ingest' | 'workflow.attach' | 'workflow.start'
+  | 'quote.odoo.sync' | 'quote.order.confirm'
+  | 'crm.activity.create'
+  | 'inventory.adjustment.draft.prepare' | 'inventory.adjustment.draft.read' | 'inventory.adjustment.receipt.read' | 'inventory.adjustment.submit.approved'
+  | 'inventory.delivery.draft.prepare' | 'inventory.delivery.draft.read' | 'inventory.delivery.receipt.read' | 'inventory.delivery.submit.approved'
+  | 'inventory.inbound.draft.prepare' | 'inventory.inbound.draft.read' | 'inventory.inbound.receipt.read' | 'inventory.inbound.submit.approved'
+  | 'inventory.move.search' | 'inventory.stock.read' | 'inventory.stock.search'
+  | 'inventory.transfer.draft.create' | 'inventory.transfer.draft.read' | 'inventory.transfer.receipt.read' | 'inventory.transfer.submit.approved'
+  | 'sales.customer_order_count.aggregate' | 'sales.order.read' | 'sales.order.receipt.read' | 'sales.order.search' | 'sales.order.stats.aggregate'
+  | 'sales.order.submit.approved' | 'sales.quote.draft.prepare' | 'sales.quote.draft.read'
+  | 'finance.invoice.draft.prepare' | 'finance.invoice.draft.read' | 'finance.invoice.receipt.read' | 'finance.invoice.submit.approved'
+  | 'finance.payment.draft.prepare' | 'finance.payment.draft.read' | 'finance.payment.receipt.read' | 'finance.payment.submit.approved'
+  | 'reporting.finance.receivable.read' | 'reporting.inventory.summary.read' | 'reporting.procurement.summary.read' | 'reporting.sales.summary.read'
+  | 'crm.activity.list' | 'partner.read'
+  | 'master.customer.search' | 'master.location.search' | 'master.partner.read' | 'master.product.read'
+  | 'master.product.search' | 'master.supplier.search' | 'master.uom.list' | 'master.warehouse.search'
+  | 'manufacturing.bom.read' | 'manufacturing.bom.search'
+  | 'manufacturing.production.draft.prepare' | 'manufacturing.production.draft.read' | 'manufacturing.production.receipt.read' | 'manufacturing.production.submit.approved'
+  | 'procurement.draft.prepare' | 'procurement.draft.read' | 'procurement.order.read' | 'procurement.order.search'
+  | 'procurement.receipt.read' | 'procurement.submit.approved'
+  | `uouowork.${string}`
+
+/** Typed result of the first read-only tenant capabilities and direct write results. */
 export type UouoCapabilityResult =
   | {
-    readonly capabilityId: 'product.search'
+    readonly capabilityId: 'product.search' | 'uouowork.product.match'
     readonly kind: 'product-search'
     readonly total: number
     readonly records: readonly UouoProductSearchRecord[]
   }
   | {
-    readonly capabilityId: 'product.external.search'
+    readonly capabilityId: 'product.external.search' | 'uouowork.product.external_search'
     readonly kind: 'external-product-search'
     readonly total: number
     readonly records: readonly UouoExternalProductRecord[]
   }
   | {
-    readonly capabilityId: 'customer.external.search' | 'supplier.external.search'
+    readonly capabilityId: 'customer.external.search' | 'supplier.external.search' | 'uouowork.partner.customer_external_search' | 'uouowork.partner.supplier_external_search'
     readonly kind: 'external-contact-search'
     readonly total: number
     readonly records: readonly UouoExternalContactRecord[]
   }
   | {
-    readonly capabilityId: 'business.schedules.search'
+    readonly capabilityId: 'business.schedules.search' | 'uouowork.schedule.search'
     readonly kind: 'schedule-search'
     readonly total: number
     readonly limit: number
@@ -468,12 +550,12 @@ export type UouoCapabilityResult =
     readonly records: readonly UouoScheduleSearchRecord[]
   }
   | {
-    readonly capabilityId: 'calendar.conflicts.read'
+    readonly capabilityId: 'calendar.conflicts.read' | 'uouowork.calendar.conflicts_read'
     readonly kind: 'calendar-conflicts'
     readonly conflicts: readonly UouoCalendarConflict[]
   }
   | {
-    readonly capabilityId: 'business.partners.search'
+    readonly capabilityId: 'business.partners.search' | 'uouowork.partner.search'
     readonly kind: 'partner-search'
     readonly total: number
     readonly limit: number
@@ -481,7 +563,7 @@ export type UouoCapabilityResult =
     readonly records: readonly UouoPartnerSearchRecord[]
   }
   | {
-    readonly capabilityId: 'business.workflows.search'
+    readonly capabilityId: 'business.workflows.search' | 'uouowork.workflow.search'
     readonly kind: 'workflow-search'
     readonly total: number
     readonly limit: number
@@ -489,12 +571,17 @@ export type UouoCapabilityResult =
     readonly records: readonly UouoWorkflowSearchRecord[]
   }
   | {
-    readonly capabilityId: 'business.products.search'
+    readonly capabilityId: 'business.products.search' | 'uouowork.product.search'
     readonly kind: 'internal-product-search'
     readonly total: number
     readonly limit: number
     readonly offset: number
     readonly records: readonly UouoInternalProductSearchRecord[]
+  }
+  | {
+    readonly capabilityId: UouoDirectWriteCapabilityId
+    readonly kind: 'capability-result'
+    readonly data: UouoJsonValue
   }
 
 /** One normalized text or tool result returned by the tenant inference endpoint. */

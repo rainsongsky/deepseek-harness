@@ -76,6 +76,8 @@ export function developmentLauncher(options: DevelopmentAppOptions, bundle: stri
   const args = [
     join(bundle, 'Contents', 'MacOS', 'Electron'),
     '--disable-gpu',
+    '--disable-gpu-compositing',
+    '--in-process-gpu',
     `--inspect=127.0.0.1:${String(options.mainPort)}`,
     `--remote-debugging-port=${String(options.rendererPort)}`,
     `--user-data-dir=${options.userData}`,

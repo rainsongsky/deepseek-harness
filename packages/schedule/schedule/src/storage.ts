@@ -65,8 +65,15 @@ function defaultSessionId(id: ScheduleId): SessionId {
  * ignores the former Session binding; a missing target uses that binding or a stable create-once destination.
  * Normal decoding does not write. The next edit or delivery writes this current shape without `sessionId`.
  */
+export const scheduleOwnerSchema = z.object({
+  userId: z.string().min(1),
+  tenantId: z.string().min(1),
+  origin: z.string().min(1),
+}).strict()
+
 export const scheduleTaskSchema = z.object({
   record: recordSchema,
+  owner: scheduleOwnerSchema.optional(),
   sessionId: z.unknown().optional(),
   target: targetSchema.optional(),
   involvedSessionIds: z.array(sessionIdSchema).optional(),

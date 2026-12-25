@@ -25,7 +25,7 @@ English | [中文](README.zh.md)
 <a id="use-this-package"></a>
 ## Use this package
 
-Compose this package with the Host and Client runners to render historical tool cards and operate programmatically registered definitions in the panel. New agent-authored plugins use Plugin Manager; this package exposes no model mutation tools.
+Compose this package with the Host and Client runners to render historical tool cards and operate programmatically registered definitions in the panel. The panel and live Cordis controls mount only while the current Peer has access to the Host inventory; a Peer without that grant can still start the rest of the Web client. New agent-authored plugins use Plugin Manager; this package exposes no model mutation tools.
 
 ### What the panel shows
 

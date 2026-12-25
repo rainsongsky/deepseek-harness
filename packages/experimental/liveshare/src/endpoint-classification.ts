@@ -108,11 +108,19 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'account/watch': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/watchExpiry': 'owner-only', // owner account and sign-in; the served page never reads it
   'uouoworkAccount/cancelLogin': 'owner-only', // owner account and sign-in; the served page never reads it
+  'uouoworkAccount/createOfficeSessionHandoff': 'owner-only', // Office session grants are account-control data
   'uouoworkAccount/getAvatar': 'owner-only', // profile photos belong to the signed-in account
   'uouoworkAccount/getPreferences': 'owner-only', // account preferences belong to the signed-in account
   'uouoworkAccount/getServiceOrigin': 'owner-only', // owner account and sign-in; the served page never reads it
   'uouoworkAccount/getSnapshot': 'owner-only', // owner account and sign-in; the served page never reads it
   'uouoworkAccount/listCapabilities': 'owner-only', // owner account and sign-in; the served page never reads it
+  'uouoworkAccount/listHostConnections': 'owner-only', // linked Host endpoints are account-control data
+  'uouoworkAccount/renameHostConnection': 'owner-only', // linked Host endpoints are account-control data
+  'uouoworkAccount/createHostLinkChallenge': 'owner-only', // Host-link challenges are account-control data
+  'uouoworkAccount/completeHostLinkChallenge': 'owner-only', // Host-link challenges are account-control data
+  'uouoworkAccount/startHostLinkReauthentication': 'owner-only', // password reauthentication is account-control data
+  'uouoworkAccount/selectHostConnection': 'owner-only', // linked Host selection is account-control data
+  'uouoworkAccount/unlinkHostConnection': 'owner-only', // linked Host endpoints are account-control data
   'uouoworkAccount/listTenants': 'owner-only', // owner account and sign-in; the served page never reads it
   'uouoworkAccount/logout': 'owner-only', // owner account and sign-in; the served page never reads it
   'uouoworkAccount/startLogin': 'owner-only', // owner account and sign-in; the served page never reads it

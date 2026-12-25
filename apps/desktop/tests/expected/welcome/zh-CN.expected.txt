@@ -1,6 +1,7 @@
 DeepSeek Harness
 DeepSeek Harness
-欢迎使用 DeepSeek Harness
-组装无限可能，共探智能上限
+选择 Agent 运行位置
+当前 Desktop在这台电脑上运行 Agent桌面端 Agent
+云端在云端运行 Agent云端 Agent
 登录
 添加 API Key

@@ -56,9 +56,9 @@ dsh --profile web --no-open --port 8080
 
 `--host` 与 `--port` 配置监听器；`--tls-cert` 与 `--tls-key` 让它直接提供 HTTPS；`--public-url` 指定 GUI 在剥离前缀的代理之后对外公告的公开 HTTP(S) 根，`--trusted-host` 则添加更多被接受的 authority。这些都在[监听、信任与公开部署](#public-deployments)中说明，而这些 flag 设置的 `tls` 字段记录在[载体的配置](../../../docs/subsystems/web-server.zh.md#config)中：
 
-Uouo Work 登录回调使用 Host 从此公告根生成的 URL。公开部署必须在 Uouo Work 的 `HARNESS_WEB_REDIRECT_URIS` 设置中精确登记完整 HTTPS 回调 URI，包括路径前缀。一个 Web Host 的 owner 账号与租户由所有已连接浏览器共享。
+Uouo Work 登录时，Web Host 从此公告根生成回调地址。公开部署必须在 Uouo Work 的 `HARNESS_WEB_REDIRECT_URIS` 设置中精确登记完整 HTTPS 回调 URI，包括路径前缀。Desktop 将回调地址设为自身 Host 监听器的准确 origin，使原生登录窗口返回到持有该 PKCE 登录尝试的 Host。每个浏览器都可以登录自己的 Uouo Work 账号；Host 按已验证用户身份分别保存账号凭据、租户选择、模型目录、Session 与 Workspace。Host owner 账号与浏览器用户账号保持分开。
 
-Web bundle 在开发测试环境默认使用 `https://dev.uouo.work:5174`，在生产环境（`NODE_ENV=production` 或打包后的 Desktop 构建）默认使用 `https://app.uouo.work`。部署到其他域名时，复制 [`deploy/templates/uouowork-web.patch.yml`](../../../deploy/templates/uouowork-web.patch.yml)，修改 `uouoOrigin`，并通过 `--patch` 加载副本。模板会从 `ctx.webApp.getAdvertisedUrl()` 生成回调；需将生成的完整 HTTPS 回调地址登记到 Uouo Work 的 `HARNESS_WEB_REDIRECT_URIS` 白名单。
+使用 `DSH_UOUO_ORIGIN` 可为当前进程配置 Uouo Work 授权与 API 地址；也可在 profile patch 中直接设置 `uouoOrigin`。两者都未设置时，Web bundle 在开发测试环境默认使用 `https://dev.uouo.work:5174`，在生产环境（`NODE_ENV=production` 或打包后的 Desktop 构建）默认使用 `https://app.uouo.work`。部署到其他域名时，复制 [`deploy/templates/uouowork-web.patch.yml`](../../../deploy/templates/uouowork-web.patch.yml)，修改 `uouoOrigin`，并通过 `--patch` 加载副本。模板会从 `ctx.webApp.getAdvertisedUrl()` 生成回调；需将生成的完整 HTTPS 回调地址登记到 Uouo Work 的 `HARNESS_WEB_REDIRECT_URIS` 白名单。若浏览器直接请求 Uouo Work API，其 CORS 白名单也必须包含完整 Web origin，包括非默认端口：`https://dev.uouo.work:3080` 与 `https://dev.uouo.work` 不同。
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|

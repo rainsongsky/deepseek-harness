@@ -27,6 +27,8 @@ The `speech` Remote connects browser recordings to `ctx.speechToText`. It expose
 
 Compose with the speech Service Definition and Typert. `maxAudioBytes` and `maxDurationSeconds` limit accepted recordings. The browser UI mounts this package’s generated `/remote` contribution when enabled.
 
+Uouo Work browser calls require both the global endpoint grant and a required scope derived from the verified user and active tenant. `configure()` stores provider and language preferences in that account's Settings scope. Provider readiness and preparation remain shared Host state, so every admitted account sees the same provider roster and preparation task. Only the account and tenant that started a preparation task may cancel it; the Host owner may cancel any task.
+
 A provider failure becomes `speech/transcription-failed`; when the provider throws `SpeechTranscriptionError`, the details carry its `SpeechFailureCode` as `code`, and `reason` keeps the Host diagnostic.
 
 `prepare(providerId, { downloadSource })` forwards one advertised source to the provider; omission keeps its configured policy. The catalog carries `downloadSources` for the picker. The provider rejects unavailable choices and changes to an active task’s source.
@@ -41,7 +43,7 @@ A provider failure becomes `speech/transcription-failed`; when the provider thro
 
 `catalog()` exposes provider identities, the default selection and recording limits. `transcribe()` validates canonical base64 and 16 kHz mono PCM16 WAV before resolving the selected provider. The existing gateway owns authentication and cancellation transport. Audio is transient, never a Session event or attachment; only the user’s later ordinary submission records recognized text.
 
-`follow()` streams complete catalogs, including preparation states and current preferences. `prepare()` starts or joins a Host task; `cancelPreparation()` explicitly cancels it. `configure()` persists the supplied preference fields. A disconnected observer does not cancel preparation.
+`follow()` streams complete catalogs, including preparation states and current preferences. `prepare()` starts or joins a Host task; `cancelPreparation()` cancels it only for its initiating account and tenant, or for the Host owner. `configure()` persists the supplied preference fields. A disconnected observer does not cancel preparation.
 
 </details>
 

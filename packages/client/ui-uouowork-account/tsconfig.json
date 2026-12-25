@@ -6,7 +6,8 @@
     { "path": "../../../vendor/cordis" },
     { "path": "../../api/remotes/tsconfig.client.json" },
     { "path": "../../api/remote-access/tsconfig.client.json" },
-    { "path": "../../account/uouowork-account" },
+    { "path": "../../api/session-controller/tsconfig.client.json" },
+    { "path": "../../account/uouowork-account/tsconfig.client.json" },
     { "path": "../locale/tsconfig.client.json" },
     { "path": "../store" },
     { "path": "../ui-primitives" },
@@ -14,6 +15,7 @@
     { "path": "../ui-sidebar" },
     { "path": "../ui-theme/tsconfig.client.json" },
     { "path": "../ui-conversation/tsconfig.client.json" },
+    { "path": "../ui-workspace/tsconfig.client.json" },
     { "path": "../ui-slots" }
   ]
 }

@@ -459,9 +459,8 @@ export function ModelSelect(
       }, {
         fallback: model.badge === undefined ? model.name : (
           <span className={css.badgedName}>
-            {placement === 'trigger' ? <><Tag className={css.badge} tone={model.badge.tone}>{resolveText(model.badge.text)}</Tag>{' '}</> : null}
             <span className={css.badgedNameText}>{model.name}</span>
-            {placement === 'trigger' ? null : <>{' '}<Tag className={css.badge} tone={model.badge.tone}>{resolveText(model.badge.text)}</Tag></>}
+            {' '}<Tag className={css.badge} tone={model.badge.tone}>{resolveText(model.badge.text)}</Tag>
           </span>
         ),
       })}

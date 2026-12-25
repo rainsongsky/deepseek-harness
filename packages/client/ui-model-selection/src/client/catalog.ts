@@ -95,9 +95,13 @@ export class ModelCatalogDirectory {
     this.store.set({ value, status: 'idle', error: null })
   }
 
-  /** Invalidate and reload the catalog after a Host-side model input changes. */
-  refresh(): void {
-    this.invalidate()
+  /**
+   * Invalidate and reload the catalog after a Host-side model input changes.
+   * @param clearPrevious - whether to hide values from the previous Host generation.
+   */
+  refresh(clearPrevious: boolean = false): void {
+    if (clearPrevious) this.reasoning.clear()
+    this.invalidate(clearPrevious)
     void this.load().catch(() => { /* the selector exposes the shared error */ })
   }
 

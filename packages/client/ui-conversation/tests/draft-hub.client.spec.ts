@@ -48,7 +48,7 @@ async function storedSession(draft: unknown) {
   onTestFinished(() => { reference.release() })
   await reference.ready
   const binding = reference.binding
-  const hub = new InputHub(ctx, makeTranslate(zh, {}))
+  const hub = new InputHub(ctx, makeTranslate(zh, {}), sessions)
   return { ctx, sessions, id, key, raw, reference, binding, hub }
 }
 
@@ -201,6 +201,15 @@ it('restores legacy text before a view and reuses the live draft on later shell 
   expect(b.hub.for(b.binding.ctx)).toBe(b.shell)
   expect(b.shell.draftSnapshot).toEqual({ text: 'edited before mounting a view', references: [] })
   expect(localStorage.getItem(b.key)).toBe(b.raw)
+})
+
+it('uses the admitted Session Controller service when the local context cannot look it up', async () => {
+  const b = await storedSession(saved)
+  const isolated = b.ctx.isolate('sessions')
+  expect(isolated.get('sessions')).toBeUndefined()
+
+  const hub = new InputHub(isolated, makeTranslate(zh, {}), b.sessions)
+  expect(hub.for(b.binding.ctx)).toBe(hub.shellFor(b.binding))
 })
 
 it('imports reference chips on the first Hub shell and preserves them without an explicit clear', async () => {

@@ -45,7 +45,8 @@ it.each([
   writeFileSync(join(modules, 'dsh', 'profile-boot.js'), `
     import { writeFileSync } from 'node:fs';
     export function runProfile(options) {
-      process.send({ type: 'booting', packageManager: options.packageManager });
+      process.send({ type: 'booting', args: options.args, callbackPort: process.env.DSH_DESKTOP_HOST_CALLBACK_PORT,
+        packageManager: options.packageManager });
       return new Promise((resolve, reject) => {
         const settle = () => {
           process.off('disconnect', settle);
@@ -65,7 +66,9 @@ it.each([
   copyFileSync(join(hostDirectory, 'lib', 'index.js'), entry)
   const pnpm = join(root, 'bundled-pnpm.mjs')
   const nodeBin = join(root, 'bin')
-  const child = fork(entry, [root, root, root, pnpm, nodeBin], { execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
+  const child = fork(entry, [root, root, root, pnpm, nodeBin, '--uouo-callback-port', '3082'], {
+    execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+  })
   let stderr = ''
   child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk })
   const exited = new Promise<number | null>(resolve => child.once('exit', resolve))
@@ -79,6 +82,8 @@ it.each([
   })
   try {
     const boot = await new Promise<{
+      args?: string[]
+      callbackPort?: string
       packageManager: { command: string; args: string[]; env: Record<string, string> }
     } | undefined>((resolve, reject) => {
       child.on('message', (message) => {
@@ -89,13 +94,19 @@ it.each([
           })
         }
         if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'booting' && 'packageManager' in message) {
-          resolve(message as { packageManager: { command: string; args: string[]; env: Record<string, string> } })
+          resolve(message as {
+            args?: string[]
+            callbackPort?: string
+            packageManager: { command: string; args: string[]; env: Record<string, string> }
+          })
         }
       })
       child.once('error', reject)
       child.once('exit', (code) => { reject(new Error(`Host exited before ${phase}: ${String(code)} ${stderr}`)) })
     })
     if (phase === 'startup') {
+      expect(boot?.args).toEqual(['--no-open', '--host', '127.0.0.1', '--port', '3081'])
+      expect(boot?.callbackPort).toBe('3082')
       expect(boot?.packageManager.command).toBe(process.execPath)
       expect(boot?.packageManager.args).toEqual(['--expose-internals', pnpm])
       expect(boot?.packageManager.env.ELECTRON_RUN_AS_NODE).toBe('1')

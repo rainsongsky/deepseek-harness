@@ -12,7 +12,8 @@
   gap: 16px;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
-  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+  border-bottom: 1px solid var(--dsw-alias-border-l3);
+  text-autospace: no-autospace;
 }
 
 .leading, .actions {
@@ -23,7 +24,8 @@
 }
 
 .leading { flex: 1; container: shell-topbar-leading / inline-size; }
-.actions { flex: none; justify-content: flex-end; }
+.actions { flex: none; justify-content: flex-end; gap: 12px; }
+.accountDivider { flex: 0 0 1px; width: 1px; height: 28px; background: var(--dsw-alias-border-l2); }
 
 .newSessionButton {
   box-sizing: border-box;
@@ -31,14 +33,85 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   padding: 0;
   border: 0;
-  border-radius: var(--dsw-radius-md);
+  border-radius: 50%;
   color: var(--dsw-alias-label-secondary);
   background: transparent;
   cursor: pointer;
+  transition: color .12s ease, transform .1s ease;
+}
+
+.newSessionButton:active { transform: scale(.97); }
+.newSessionButton > svg { display: block; flex: 0 0 auto; width: 20px; height: 20px; }
+.newSessionMenu.newSessionMenu {
+  width: min(200px, calc(100vw - 16px));
+  min-width: 0;
+  max-width: calc(100vw - 16px);
+  padding: 8px;
+  gap: 2px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-elevation-prominent);
+  --dsh-menu-row-height: 40px;
+}
+.newSessionMenu.newSessionMenu [role='separator'] {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--dsw-alias-border-l2);
+}
+.newSessionMenu button[role='menuitem'] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-primary);
+  transition: background .12s ease, color .12s ease, transform .1s ease;
+}
+.newSessionMenu button[role='menuitem'] > span:first-child {
+  display: inline-flex;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  align-items: center;
+  justify-content: center;
+  color: #64748b;
+}
+.newSessionMenu button[role='menuitem'] > span:first-child svg {
+  width: 17px;
+  height: 17px;
+}
+.newSessionMenu button[role='menuitem'] > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .newSessionMenu button[role='menuitem']:hover:not(:disabled):not([aria-disabled='true']) {
+    background: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+    color: #fff;
+  }
+  .newSessionMenu button[role='menuitem']:hover:not(:disabled):not([aria-disabled='true']) > span:first-child {
+    color: #fff;
+  }
+}
+.newSessionMenu button[role='menuitem']:active:not(:disabled):not([aria-disabled='true']) {
+  transform: scale(.98);
+}
+.newSessionMenu button[role='menuitem']:focus-visible:not(:disabled):not([aria-disabled='true']) {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+  outline: none;
 }
 
 .searchButton {
@@ -51,7 +124,7 @@
   padding: 0 12px;
   gap: 8px;
   border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-md);
+  border-radius: 10px;
   color: var(--dsw-alias-label-secondary);
   background: var(--dsw-alias-interactive-bg-hover);
   font: inherit;
@@ -61,10 +134,10 @@
   cursor: pointer;
 }
 
-.searchButton > svg { flex: none; }
+.searchButton > svg { display: block; flex: 0 0 auto; width: 20px; height: 20px; }
 .searchLabel { flex: 1; }
-.shortcut { flex: none; color: var(--dsw-alias-label-tertiary); font-size: 11px; }
-.divider { width: 1px; height: 24px; background: var(--dsw-alias-border-l2); }
+.shortcut { flex: none; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 18px; }
+.shortcut kbd { font-size: 11px; line-height: 18px; }
 
 .newSessionButton:focus-visible, .searchButton:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -72,28 +145,60 @@
 }
 
 @media (hover: hover) {
-  .newSessionButton:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+  .newSessionButton:hover { background: transparent; color: var(--dsw-alias-state-business-primary); }
   .searchButton:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-border-l2); }
 }
 
-:global(html[data-platform='darwin']) .leading {
-  padding-left: var(--dsh-frame-leading-clearance, 0px);
-}
-
-:global([data-sidebar-drawer]) .leading {
-  padding-left: var(--dsh-frame-leading-clearance, 48px);
+@media (max-width: 1024px) {
+  .topbar { padding-inline: 14px; gap: 14px; }
+  .actions { gap: 10px; }
 }
 
 @media (max-width: 820px) {
-  .topbar { padding-inline: 10px; gap: 8px; }
-  .leading, .actions { gap: 6px; }
-  .searchButton { width: 40px; justify-content: center; padding: 0; }
+  .searchButton {
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    gap: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--dsw-alias-label-secondary);
+  }
+  .newSessionButton { width: 36px; height: 36px; }
   .searchLabel, .shortcut { display: none; }
 }
 
+@media (hover: hover) and (max-width: 820px) {
+  .searchButton:hover {
+    border-color: transparent;
+    background: transparent;
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+@media (max-width: 720px) {
+  .topbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 40px;
+    align-content: center;
+    column-gap: 8px;
+    row-gap: 4px;
+    height: auto;
+    min-height: 48px;
+    padding: 4px 10px;
+  }
+  .leading { grid-column: 1; grid-row: 1; justify-self: start; gap: 8px; min-width: 0; }
+  .actions { grid-column: 2; grid-row: 1; justify-self: end; gap: 2px; }
+  .accountDivider { height: 32px; margin-inline: 6px; }
+  .searchButton, .newSessionButton { width: 36px; height: 36px; }
+}
+
 @media (max-width: 560px) {
-  .topbar { gap: 4px; }
-  .actions { gap: 4px; }
-  .searchButton, .newSessionButton { width: 34px; height: 34px; }
-  .divider { height: 20px; }
+  .searchButton, .newSessionButton { width: 36px; height: 36px; }
+}
+
+@media (max-width: 360px) {
+  .topbar { padding-right: 8px; padding-left: 8px; column-gap: 4px; }
 }

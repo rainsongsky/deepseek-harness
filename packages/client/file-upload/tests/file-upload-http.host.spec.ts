@@ -1,9 +1,10 @@
 import { runInNewContext } from 'node:vm'
+import { Context } from '@deepseek-ai/cordis'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { Mock } from 'vitest'
 import { handleFileUploadHttp } from '../src/http-route.ts'
-import type { FileUploads } from '../src/index.ts'
+import { FileUploads } from '../src/index.ts'
 
 function request(input: {
   method?: string
@@ -145,5 +146,42 @@ describe('background file upload Fetch route', () => {
     }))).json()).toEqual({
       ok: false, error: { code: 'gateway/internal', message: 'Error: disk exception', details: {} },
     })
+  })
+})
+
+describe('streaming upload route authorization', () => {
+  it('authorizes non-owner peers through the injected RemoteAccess policy', async () => {
+    expect(FileUploads.inject).toContain('remoteAccess')
+    const ctx = new Context()
+    const routes: Array<{ authorize?: (request: Request, peer: { principal: object }) => boolean | Promise<boolean> }> = []
+    const decide = vi.fn(() => ({ kind: 'allow' as const }))
+    ctx.provide('agents', { get: () => undefined } as never)
+    ctx.provide('attachments', {
+      imageLimits: { mediaTypes: ['image/png'], maxImageBytes: 1024, maxMessageImageBytes: 1024 },
+    } as never)
+    ctx.provide('commands', { registerFileReceiptResolver: () => () => {} } as never)
+    ctx.provide('connection', {
+      fetch: { register: (route: (typeof routes)[number]) => { routes.push(route); return () => {} } },
+    } as never)
+    ctx.provide('remoteAccess', { decide } as never)
+    new FileUploads(ctx)
+
+    const route = routes.find(entry => entry.authorize !== undefined)
+    expect(route?.authorize).toBeTypeOf('function')
+    const peer = { principal: { kind: 'uouowork-user', userId: 'u1' } }
+    expect(await route?.authorize?.(
+      new Request('http://host/api/session/uploadFileBinary?sessionId=s1'),
+      peer,
+    )).toBe(true)
+    expect(decide).toHaveBeenCalledWith({
+      principal: peer.principal,
+      action: 'session/uploadFileBinary',
+      resources: [{ kind: 'session', id: 's1' }],
+    })
+    decide.mockReturnValueOnce({ kind: 'refuse' as never })
+    expect(await route?.authorize?.(
+      new Request('http://host/api/session/uploadFileBinary?sessionId=s1'),
+      peer,
+    )).toBe(false)
   })
 })

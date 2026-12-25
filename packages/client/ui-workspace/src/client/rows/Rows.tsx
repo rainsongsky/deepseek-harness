@@ -147,6 +147,8 @@ interface ProjectRowActions {
 
 /**
  * Project (workspace) header row: folder + title;
+ * activating a real Workspace opens or creates its blank Session, while the
+ * disclosure control expands or collapses the Session list;
  * hover reveals the chevron and, on a real Workspace, the create button;
  * dwelling on a real Workspace shows its hover card. The ungrouped bucket
  * has neither, because it has no backing Workspace to start a Session in.
@@ -155,8 +157,8 @@ interface ProjectRowActions {
  * their access checks; the ungrouped bucket has no Workspace menu.
  * @param props.group - derived group node.
  * @param props.containsCurrentDescendant - highlight an ancestor even when its subtree is collapsed.
- * @param props.onToggle - expand/collapse the group.
- * @param props.onCreate - start a frontend Session inside the given Workspace.
+ * @param props.onToggle - expand/collapse the group from its disclosure control.
+ * @param props.onCreate - open or create a blank frontend Session inside the given Workspace.
  * @param props.drag - optional workspace-row drag wiring.
  * @param props.home - host account home for POSIX hover-path abbreviation.
  * @param props.t - the browser root's locale seat.
@@ -203,16 +205,30 @@ function ProjectRow({
   const dragPreview = useRowDragPreview(css.dragPreview as string, DRAG_PREVIEW_PROPERTIES)
   const workspaceMenuTarget = row.workspaceId !== undefined && row.cwd !== undefined
     ? { workspaceId: row.workspaceId, path: row.cwd } : undefined
+  const activate = create ?? onToggle
   const ownRow = (
     <div
       className={clsx(css.projectRow, menuOpen && css.menuOpen)}
       data-row-key={`workspace:${group.key}`}
       role="treeitem"
       aria-expanded={row.expanded}
-      onClick={onToggle}
-      {...getTriggerProps(workspaceMenuTarget === undefined
-        ? undefined
-        : { kind: 'workspace', value: { ...workspaceMenuTarget, displayTitle: label } }, undefined, menuOpener)}
+      onClick={activate}
+      {...getTriggerProps(
+        workspaceMenuTarget === undefined
+          ? undefined
+          : { kind: 'workspace', value: { ...workspaceMenuTarget, displayTitle: label } },
+        {
+          tabIndex: 0,
+          onKeyDown(event) {
+            if (event.target !== event.currentTarget || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing
+              || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+              || event.key !== 'Enter' && event.key !== ' ') return
+            event.preventDefault()
+            activate()
+          },
+        },
+        menuOpener,
+      )}
       draggable={drag !== undefined}
       onDragStart={drag === undefined
         ? undefined
@@ -224,12 +240,36 @@ function ProjectRow({
         }}
       onDragEnd={() => { if (dragPreview.clear()) drag?.end() }}
     >
-      <span className={clsx(css.slot, css.folder, active && css.folderActive)}>
-        {row.expanded ? <IconFolderOpenRegular /> : <IconFolderCloseRegular />}
-      </span>
-      <span className={clsx(css.slot, css.chevron)}>
-        <IconTriangleRightFillRegular className={clsx(css.arrow, row.expanded && css.arrowOpen)} />
-      </span>
+      {row.workspaceId === undefined ? (
+        <>
+          <span className={clsx(css.slot, css.folderGlyph, active && css.folderActive)}>
+            {row.expanded ? <IconFolderOpenRegular /> : <IconFolderCloseRegular />}
+          </span>
+          <span className={clsx(css.slot, css.ungroupedChevron)}>
+            <IconTriangleRightFillRegular className={clsx(css.arrow, row.expanded && css.arrowOpen)} />
+          </span>
+        </>
+      ) : (
+        <span className={clsx(css.slot, css.folderSlot)}>
+          <span className={clsx(css.folderGlyph, active && css.folderActive)}>
+            {row.expanded ? <IconFolderOpenRegular /> : <IconFolderCloseRegular />}
+          </span>
+          <Tooltip
+            label={t(row.expanded ? 'actions.collapseWorkspace' : 'actions.expandWorkspace', { name: label })}
+            side="bottom" align="center" delayMs={500} portal
+          >
+            <button
+              type="button"
+              className={clsx(css.iconButton, css.chevronButton)}
+              aria-label={t(row.expanded ? 'actions.collapseWorkspace' : 'actions.expandWorkspace', { name: label })}
+              aria-expanded={row.expanded}
+              onClick={(event) => { event.stopPropagation(); onToggle() }}
+            >
+              <IconTriangleRightFillRegular className={clsx(css.arrow, row.expanded && css.arrowOpen)} />
+            </button>
+          </Tooltip>
+        </span>
+      )}
       <span className={css.projectText}>
         <span className={css.title}>{label}</span>
       </span>

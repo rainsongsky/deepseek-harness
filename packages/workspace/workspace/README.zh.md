@@ -61,6 +61,8 @@ await project.setTitle('Renamed')
 ctx.workspaceRegistry.list() // shows the project, newest first
 ```
 
+经已验证的 Uouo Work 账号在某个活动租户中注册的 Workspace 会同时保存 `Workspace.ownerUserId`、`ownerTenantId` 与 `ownerOrigin`；Host 所有记录和较早的无租户记录不包含这些字段。注册表会把这组所有权信息与路径、会话账本写在同一条持久 Workspace 记录中。规范目录路径在整个注册表内保持唯一；按账号与租户隔离的目录根路径让各用户 Workspace 分开。
+
 <a id="first-use-workspace"></a>
 ### 首次使用工作区
 
@@ -119,7 +121,7 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 
 ### 持久形态
 
-注册表打开 `workspace` 领域（版本 2）：一张以 `WorkspaceId` 为键的 `workspaces` 表，加上一个持有 `workspaceIds`（权威显示顺序）、`archivedSessionIds`、`pinnedSessionIds`、可选的首次使用身份 `defaultWorkspaceId` 与可选 `pendingMutation` 标记的全局状态。归档与置顶集合存储会话 id 字符串，默认值为空，不包含逐项对象或时间戳；置顶数组把最近置顶的 id 放在前面。归档在同一次全局状态写入中清除置顶，但不改变 Workspace 成员关系。取消归档不做会话存在性探测，因为从集合中移除 id 不可能引入未知 id，而归档会在加入前校验会话。
+注册表打开 `workspace` 领域（版本 3，兼容版本 2）：一张以 `WorkspaceId` 为键的 `workspaces` 表，加上一个持有 `workspaceIds`（权威显示顺序）、`archivedSessionIds`、`pinnedSessionIds`、可选的首次使用身份 `defaultWorkspaceId` 与可选 `pendingMutation` 标记的全局状态。Workspace 记录可包含账号、租户与来源所有权字段；没有所有权字段的记录仍归 Host 所有，较早仅有 `ownerUserId` 的记录仍属于无租户记录，不会向租户用户显示。归档与置顶集合存储会话 id 字符串，默认值为空，不包含逐项对象或时间戳；置顶数组把最近置顶的 id 放在前面。归档在同一次全局状态写入中清除置顶，但不改变 Workspace 成员关系。取消归档不做会话存在性探测，因为从集合中移除 id 不可能引入未知 id，而归档会在加入前校验会话。
 
 ### 生命周期
 

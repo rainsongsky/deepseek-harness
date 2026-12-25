@@ -1,5 +1,7 @@
 /** Authenticated, cancellation-aware Client access to the speech capability. */
 import { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-settings'
+import type {} from '@deepseek-ai/dsh-api-remote-access'
 import z from '@deepseek-ai/schemastery'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { SpeechTranscriptionError } from '@deepseek-ai/dsh-experimental-speech-to-text'
@@ -42,7 +44,7 @@ export default class SpeechController extends TypertRemoteService {
    */
   @Remote
   catalog(): SpeechCatalog {
-    return { ...this.ctx.speechToText.snapshot(), ...this.config }
+    return { ...this.ctx.speechToText.snapshot(this.accountScopeKey()), ...this.config }
   }
 
   /**
@@ -52,7 +54,7 @@ export default class SpeechController extends TypertRemoteService {
    */
   @Remote({ mode: 'stream' })
   async *follow(signal: AbortSignal): AsyncIterable<SpeechCatalog> {
-    for await (const snapshot of this.ctx.speechToText.follow(signal)) yield { ...snapshot, ...this.config }
+    for await (const snapshot of this.ctx.speechToText.follow(signal, this.accountScopeKey())) yield { ...snapshot, ...this.config }
   }
 
   /**
@@ -61,7 +63,9 @@ export default class SpeechController extends TypertRemoteService {
    * @returns after preferences are saved.
    */
   @Remote
-  configure(patch: SpeechSelectionPatch): Promise<void> { return this.ctx.speechToText.configure(patch) }
+  configure(patch: SpeechSelectionPatch): Promise<void> {
+    return this.ctx.speechToText.configure(patch, this.accountScopeKey())
+  }
 
   /**
    * Start or join one Host-owned preparation task.
@@ -69,7 +73,9 @@ export default class SpeechController extends TypertRemoteService {
    * @param options - task-local source selection validated by the provider.
    */
   @Remote
-  prepare(providerId: SpeechProviderId, options?: SpeechPreparationOptions): void { this.ctx.speechToText.prepare(providerId, options) }
+  prepare(providerId: SpeechProviderId, options?: SpeechPreparationOptions): void {
+    this.ctx.speechToText.prepare(providerId, options, this.accountScopeKey())
+  }
 
   /**
    * Explicitly cancel resource preparation.
@@ -77,7 +83,14 @@ export default class SpeechController extends TypertRemoteService {
    * @returns after the preparation task settles.
    */
   @Remote
-  cancelPreparation(providerId: SpeechProviderId): Promise<void> { return this.ctx.speechToText.cancelPreparation(providerId) }
+  async cancelPreparation(providerId: SpeechProviderId): Promise<void> {
+    const admitted = await this.ctx.speechToText.cancelPreparation(providerId, this.accountScopeKey())
+    if (!admitted) {
+      throw new RemoteError('remote-access/denied', 'remote access: speech/cancelPreparation: access denied (no-allow)', {
+        action: 'speech/cancelPreparation', reason: 'no-allow',
+      })
+    }
+  }
 
   /**
    * Validate and transcribe one recording through the explicit provider selection.
@@ -100,7 +113,7 @@ export default class SpeechController extends TypertRemoteService {
       const spec = this.ctx.speechToText.resolve({ audio,
         ...request.providerId === undefined ? {} : { providerId: request.providerId },
         ...request.language === undefined ? {} : { language: request.language },
-      })
+      }, this.accountScopeKey())
       return await this.ctx.speechToText.transcribe(spec, signal)
     } catch (error) {
       signal.throwIfAborted()
@@ -108,5 +121,10 @@ export default class SpeechController extends TypertRemoteService {
       throw new RemoteError('speech/transcription-failed', reason,
         error instanceof SpeechTranscriptionError ? { reason, code: error.code } : { reason })
     }
+  }
+
+  /** Resolve the verified account settings scope from the Remote invocation. */
+  private accountScopeKey(): string | undefined {
+    return this.ctx.get('settings')?.accountScopeKey()
   }
 }

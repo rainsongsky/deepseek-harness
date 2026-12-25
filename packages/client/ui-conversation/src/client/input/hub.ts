@@ -96,12 +96,14 @@ export class InputHub implements SessionInputResolver {
   private readonly shells = new WeakMap<SessionBinding, SessionInputShell>()
 
   /**
-   * @param ctx - client root context (services resolved lazily per call — boot order stays free).
+   * @param ctx - client root context for optional services resolved lazily.
    * @param t - conversation-namespace translate thunk (reads the active locale at call time).
+   * @param sessions - Session Controller service admitted through the Conversation plugin's injection.
    */
   constructor(
     private readonly rootCtx: Context,
     private readonly t: TranslateNS<'conversation'>,
+    private readonly sessionService: ISessions | undefined,
   ) {
     // An unloading page discards the attachments of every draft that holds its Session.
     rootCtx.effect(() => {
@@ -411,7 +413,7 @@ export class InputHub implements SessionInputResolver {
   }
 
   private sessions(): ISessions {
-    const sessions = this.rootCtx.get('sessions')
+    const sessions = this.sessionService
     if (sessions === undefined) throw new Error('conversation.input: sessions service unavailable')
     return sessions
   }

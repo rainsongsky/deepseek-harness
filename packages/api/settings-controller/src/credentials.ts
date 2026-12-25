@@ -6,7 +6,7 @@
  */
 
 import { Context } from '@deepseek-ai/cordis'
-import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { accountScopedCredentialRef, credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { CredentialProvider } from '@deepseek-ai/dsh-credentials'
 import type { CredentialInfo } from '@deepseek-ai/dsh-credentials/types'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -83,7 +83,7 @@ export class CredentialsController extends TypertRemoteService {
   @Remote
   async describe(refs: string[]): Promise<Record<string, CredentialInfo>> {
     const request = parseRequest('credentials.describe', describeRequestSchema, { refs })
-    const branded = request.refs.map(ref => [ref, credentialRef(ref)] as const)
+    const branded = request.refs.map(ref => [ref, this.targetRef(credentialRef(ref))] as const)
     const credentials = this.provider()
     const entries = await Promise.all(branded.map(async ([ref, key]) =>
       [ref, projectCredentialInfo(await credentials.describe(key))] as const))
@@ -100,7 +100,7 @@ export class CredentialsController extends TypertRemoteService {
   @Remote
   async set(ref: string, value: string): Promise<void> {
     const request = parseRequest('credentials.set', setRequestSchema, { ref, value })
-    const branded = credentialRef(request.ref)
+    const branded = this.targetRef(credentialRef(request.ref))
     const credentials = this.provider()
     await this.write(request.ref, () => credentials.set(branded, request.value))
   }
@@ -113,9 +113,16 @@ export class CredentialsController extends TypertRemoteService {
   @Remote
   async unset(ref: string): Promise<void> {
     const request = parseRequest('credentials.unset', unsetRequestSchema, { ref })
-    const branded = credentialRef(request.ref)
+    const branded = this.targetRef(credentialRef(request.ref))
     const credentials = this.provider()
     await this.write(request.ref, () => credentials.unset(branded))
+  }
+
+  /** Apply the caller's account scope to a model/provider credential reference. */
+  private targetRef(ref: ReturnType<typeof credentialRef>): ReturnType<typeof credentialRef> {
+    const settings = this.ctx.get('settings') as { accountScopeKey?: () => string | undefined } | undefined
+    const key = settings?.accountScopeKey?.()
+    return key === undefined ? ref : accountScopedCredentialRef(ref, key)
   }
 
   /** Resolve the optional provider or report how to supply it. */

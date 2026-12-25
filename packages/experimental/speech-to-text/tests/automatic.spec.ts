@@ -153,6 +153,36 @@ it('checks only registered automatic providers when saving the automatic prefere
   } finally { await ctx.fiber.dispose() }
 })
 
+it('keeps speech selection preferences separate by account scope', async () => {
+  const ctx = new Context()
+  const sections = new Map<string, Record<string, unknown>>()
+  let activeScope = 'origin-a/tenant-a/user-a'
+  try {
+    await liveConfig(ctx, SpeechToText, { defaultProvider: 'local', autoOrder: ['cloud', 'local'], language: 'auto' })
+    ctx.provide('settings', {
+      update: async (_entry: string, patch: Record<string, unknown>) => {
+        sections.set(activeScope, { ...sections.get(activeScope), ...patch })
+      },
+      accountScopeSection: (_entry: string, scopeKey: string) => sections.get(scopeKey),
+    } as never)
+    const speech = ctx.get('speechToText')!
+    speech.register(provider('cloud', ['auto']).value)
+    speech.register(provider('local', ['auto']).value)
+
+    await speech.configure({ providerId: 'cloud' as SpeechProviderId }, activeScope)
+    expect(speech.snapshot(activeScope).selection).toMatchObject({ mode: 'explicit', providerId: 'cloud' })
+    expect(speech.snapshot('origin-a/tenant-b/user-a').selection).toMatchObject({ mode: 'explicit', providerId: 'local' })
+    expect(speech.resolve({ audio }, activeScope)).toMatchObject({ provider: { info: { id: 'cloud' } } })
+    expect(speech.resolve({ audio }, 'origin-a/tenant-b/user-a')).toMatchObject({ provider: { info: { id: 'local' } } })
+    expect(speech.snapshot().selection).toMatchObject({ mode: 'explicit', providerId: 'local' })
+
+    activeScope = 'origin-b/tenant-a/user-a'
+    await speech.configure({ language: 'auto' }, activeScope)
+    expect(sections.has('origin-b/tenant-a/user-a')).toBe(true)
+    expect(sections.has('origin-a/tenant-a/user-a')).toBe(true)
+  } finally { await ctx.fiber.dispose() }
+})
+
 it('fails explicitly when the live preference becomes automatic without an order', async () => {
   const ctx = new Context()
   try {

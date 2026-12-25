@@ -234,6 +234,150 @@ describe('Uouo Work tenant skills', () => {
     }
   })
 
+  it('exposes direct write capabilities and their input schemas in the loaded Skill body', async () => {
+    const ctx = new Context()
+    const directWrite = { ...readCapability, id: 'platform.schedule.create', sideEffect: 'write',
+      confirmationPolicy: 'user_confirmation', requiresConfirmation: true,
+      inputSchema: { startsAt: { type: 'string' }, endsAt: { type: 'string' } } }
+    const account = {
+      getTenantForSession: vi.fn(async () => firstTenant),
+      listCapabilitiesForSession: vi.fn(async () => ({
+        tenantId: firstTenant, capabilities: [readCapability, directWrite],
+        skills: [{ id: 'business-schedules', kind: 'skill', version: '1', name: 'Schedules',
+          description: 'Create schedules.', instructions: `Use ${directWrite.id} to create schedules.`,
+          instructionsAvailable: true, capabilityIds: [readCapability.id, directWrite.id], businessDomains: ['schedule'] }],
+      })),
+    }
+    const tools = { register: vi.fn(() => () => {}) }
+    try {
+      await ctx.plugin(SkillRegistry)
+      const registerProvider = vi.spyOn(ctx.skills, 'registerProvider')
+      ctx.provide('uouoAccount', account as never)
+      ctx.provide('tools', tools as never)
+      provideSessionQuery(ctx)
+      await ctx.plugin(Uouowork)
+      const provider = registerProvider.mock.calls[0]?.[0]({ signal: new AbortController().signal, invalidate: vi.fn() })
+      const observation = await provider!.list({ sessionId: 'session-a' } as never)
+      const candidates = 'candidates' in observation ? observation.candidates : observation
+      expect(candidates.some(candidate => candidate.metadata?.uouoCapabilityId === directWrite.id)).toBe(true)
+      const skillCandidate = candidates.find(candidate => candidate.metadata?.uouoSkillId === 'business-schedules')
+      expect(skillCandidate?.metadata?.capabilityIds).toEqual([readCapability.id, directWrite.id])
+      const loaded = await provider!.get(skillCandidate!, { sessionId: 'session-a' } as never)
+      expect(loaded?.content).toContain('without creating a Uouo Work Agent Task')
+      expect(loaded?.content).toContain('## Direct write input schemas')
+      expect(loaded?.content).toContain('"startsAt"')
+      expect(loaded?.content).toContain(`Use ${directWrite.id} to create schedules.`)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('exposes read-only capability input schemas in the loaded Skill body', async () => {
+    const ctx = new Context()
+    const readWithSchema = {
+      ...readCapability, id: 'uouowork.sales.order_search',
+      inputSchema: { type: 'object', properties: { search: { type: 'string' }, limit: { type: 'integer' } }, required: [] },
+    }
+    const account = {
+      getTenantForSession: vi.fn(async () => firstTenant),
+      listCapabilitiesForSession: vi.fn(async () => ({
+        tenantId: firstTenant, capabilities: [readWithSchema],
+        skills: [{ id: 'uouo-erp-sales-crm', kind: 'skill', version: '1', name: 'Sales',
+          description: 'Query sales orders.', instructions: `Use ${readWithSchema.id} to query orders.`,
+          instructionsAvailable: true, capabilityIds: [readWithSchema.id], businessDomains: ['sales'] }],
+      })),
+    }
+    const tools = { register: vi.fn(() => () => {}) }
+    try {
+      await ctx.plugin(SkillRegistry)
+      const registerProvider = vi.spyOn(ctx.skills, 'registerProvider')
+      ctx.provide('uouoAccount', account as never)
+      ctx.provide('tools', tools as never)
+      provideSessionQuery(ctx)
+      await ctx.plugin(Uouowork)
+      const provider = registerProvider.mock.calls[0]?.[0]({ signal: new AbortController().signal, invalidate: vi.fn() })
+      const observation = await provider!.list({ sessionId: 'session-a' } as never)
+      const candidates = 'candidates' in observation ? observation.candidates : observation
+      const skillCandidate = candidates.find(candidate => candidate.metadata?.uouoSkillId === 'uouo-erp-sales-crm')
+      const loaded = await provider!.get(skillCandidate!, { sessionId: 'session-a' } as never)
+      expect(loaded?.content).toContain('## Direct read input schemas')
+      expect(loaded?.content).toContain(`### ${readWithSchema.id} input schema`)
+      expect(loaded?.content).toContain('"search"')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('returns a recoverable invalid_input result with the exact input schema on HTTP 400', async () => {
+    const ctx = new Context()
+    const inputSchema = { type: 'object', properties: { search: { type: 'string' } }, required: [] }
+    const account = {
+      getTenantForSession: vi.fn(async () => firstTenant),
+      listCapabilitiesForSession: vi.fn(async () => ({
+        tenantId: firstTenant, capabilities: [{ ...readCapability, id: 'uouowork.sales.order_search', inputSchema }], skills: [],
+      })),
+      invokeCapabilityForSession: vi.fn(async () => {
+        throw new Error('Uouo Work returned HTTP 400 (INVALID_INPUT) at /api/v1/harness/tenants/x/capabilities/uouowork.sales.order_search/execute.')
+      }),
+    }
+    const registeredTools = new Map<string, { execute: (args: never, exec: never) => Promise<unknown> }>()
+    const tools = { register: vi.fn((tool: { name: string; execute: (args: never, exec: never) => Promise<unknown> }) => {
+      registeredTools.set(tool.name, tool)
+      return () => {}
+    }) }
+    try {
+      await ctx.plugin(SkillRegistry)
+      ctx.provide('uouoAccount', account as never)
+      ctx.provide('tools', tools as never)
+      provideSessionQuery(ctx)
+      await ctx.plugin(Uouowork)
+      const tool = registeredTools.get('uouowork_capability')
+      expect(tool).toBeDefined()
+      const value = await tool!.execute({ capability_id: 'uouowork.sales.order_search',
+        input: { customerName: 'Gemini Furniture' } } as never, {
+        agent: { id: 'session-a' }, callId: 'capability-invalid-1', signal: new AbortController().signal,
+      } as never)
+      expect(value).toMatchObject({ status: 'invalid_input', capability_id: 'uouowork.sales.order_search', input_schema: inputSchema })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('invokes a direct write capability without recording an Agent Task', async () => {
+    const ctx = new Context()
+    const result = { capabilityId: 'platform.schedule.create', kind: 'capability-result',
+      data: { scheduleId: 'schedule-1', title: '拜访 Ready Mat' } }
+    const invokeCapabilityForSession = vi.fn(async () => result)
+    const account = { invokeCapabilityForSession }
+    const registeredTools = new Map<string, { execute: (args: never, exec: never) => Promise<unknown> }>()
+    const tools = { register: vi.fn((tool: { name: string; execute: (args: never, exec: never) => Promise<unknown> }) => {
+      registeredTools.set(tool.name, tool)
+      return () => {}
+    }) }
+    const signal = new AbortController().signal
+    try {
+      await ctx.plugin(SkillRegistry)
+      ctx.provide('uouoAccount', account as never)
+      ctx.provide('tools', tools as never)
+      provideSessionQuery(ctx)
+      await ctx.plugin(Uouowork)
+      const tool = registeredTools.get('uouowork_capability')
+      expect(tool).toBeDefined()
+
+      const value = await tool!.execute({ capability_id: 'platform.schedule.create', input: {
+        title: '拜访 Ready Mat', startsAt: '2026-12-26T16:00:00.000Z', endsAt: '2026-12-26T17:00:00.000Z', timezone: 'Asia/Shanghai',
+      } } as never, { agent: { id: 'session-a' }, callId: 'schedule-call-1', signal } as never)
+
+      expect(value).toEqual(result)
+      expect(invokeCapabilityForSession).toHaveBeenCalledWith('session-a', 'platform.schedule.create', {
+        title: '拜访 Ready Mat', startsAt: '2026-12-26T16:00:00.000Z', endsAt: '2026-12-26T17:00:00.000Z', timezone: 'Asia/Shanghai',
+      }, signal)
+      expect(registeredTools.has('uouowork_task_handoff')).toBe(true)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('invokes a read-only capability through the current Harness Session', async () => {
     const ctx = new Context()
     const result = { kind: 'internal-product-search', total: 1, records: [{ id: 'product-1', name: 'Industrial valve', sku: 'VALVE-01' }] }
@@ -308,11 +452,11 @@ describe('Uouo Work tenant skills', () => {
       const loaded = await provider.get(skill, { sessionId: 'session-a' } as never)
       expect(loaded?.content).toContain(`Use ${readCapability.id} to read schedules`)
       expect(loaded?.content).not.toContain(writeCapability.id)
-      expect(loaded?.content).toContain('the corresponding operation in the Uouo Work Agent Task flow')
-      expect(loaded?.content).toContain('schedule, meeting, message, group, workflow, product, partner, or supply-chain work')
-      expect(loaded?.content).toContain('Uouo Work Agent')
-      expect(loaded?.content).toContain('explicit, revocable delegation')
-      expect(loaded?.content).toContain('cannot approve a plan or confirm an action')
+      expect(loaded?.content).toContain('the Uouo Work Agent Task operation')
+      expect(loaded?.content).toContain('for example group collaboration requests')
+      expect(loaded?.content).toContain('Matrix message/group/meeting capabilities require the user to enable Matrix delegation')
+      expect(loaded?.content).toContain('without creating a Uouo Work Agent Task')
+      expect(loaded?.content).toContain('never treat a capability result as human approval')
       expect(loaded?.content).toContain('`source_reports_delay`')
       expect(loaded?.content).toContain('`expected_date_elapsed`')
       expect(loaded?.content).toContain('`expected_date_elapsed_unconfirmed`')

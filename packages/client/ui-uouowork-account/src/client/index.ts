@@ -2,26 +2,31 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { buildPlatformLogoutUrl, tryDesktopUouoLogout } from './logout-handoff.ts'
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 // Type-only: supplies the remoteAccess Client service merge.
 import type {} from '@deepseek-ai/dsh-api-remote-access/client'
 import type {
   UouoAccountPreferences, UouoAccountSnapshot, UouoAccountUpdate, UouoLoginRequest,
-  UouoTenantId, UouoUserId, UouoWorkPage,
+  UouoHostConnectionId, UouoLoginAttemptId, UouoTenantId, UouoUserId, UouoWorkPage,
 } from '@deepseek-ai/dsh-uouowork-account/types'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
+import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { ThemeSnapshot } from '@deepseek-ai/dsh-client-ui-theme/client'
 import type { UouoAccountUiState } from './account-ui.ts'
-import { AccountMenu, type AccountMenuInjected, type AccountMenuPreferences } from './AccountMenu.tsx'
+import { AccountMenu, type AccountMenuInjected, type AccountMenuPreferences, type UouoOfficeAction } from './AccountMenu.tsx'
 import { UouoWebLoginGate, type UouoWebLoginGateInjected } from './WebLoginGate.tsx'
+import { HostConnectionsControl, type HostConnectionsControlInjected } from './HostConnectionsControl.tsx'
 import { WorkspaceHeaderControls, type WorkspaceHeaderControlsInjected } from './WorkspaceHeaderControls.tsx'
 import { UouoBrandMark, UouoBrandName, UouoHeroTitle, UouoSidebarBrandMark } from './UouoBrand.tsx'
 import { en, zh, type UouoAccountKey } from './locales.ts'
+import { createUouoLoginPageUrl } from './uouo-login-url.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
@@ -30,18 +35,50 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   }
 }
 
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** The signed-in Uouo Work identity or active tenant changed in this browser. @mode emit */
+    'uouo-account/client-scope-changed'(scope: { readonly userId: string; readonly tenantId: string | null }): void
+  }
+}
+
 interface DesktopUouoBridge {
-  openOffice(): Promise<string | undefined>
+  openOffice(action?: Exclude<UouoOfficeAction, 'spotlight-embed'>): Promise<string | undefined>
   openPage(page: UouoWorkPage): Promise<void>
   openAuthorization(authorizeUrl: string, redirectUri: string): Promise<void>
   closeAuthorization(): Promise<void>
   logout(): Promise<void>
+  getLocalAgentTarget(): Promise<{ readonly enabled: boolean; readonly activeHostId: UouoHostConnectionId | null }>
+  openHostAuthentication(url: string): Promise<void>
+  openHost(endpoint: string): Promise<void>
 }
 
 function desktopBridge(): DesktopUouoBridge | undefined {
   return (globalThis as typeof globalThis & {
     dshDesktop?: { uouowork?: DesktopUouoBridge }
   }).dshDesktop?.uouowork
+}
+
+interface DesktopHostNavigationBridge {
+  open(endpoint: string): Promise<void>
+  openAuthentication(url: string): Promise<void>
+  openOffice(action?: Exclude<UouoOfficeAction, 'spotlight-embed'>): Promise<void>
+  logout(): Promise<void>
+}
+
+function desktopHostNavigationBridge(): DesktopHostNavigationBridge | undefined {
+  return (globalThis as typeof globalThis & { dshHostNavigation?: DesktopHostNavigationBridge }).dshHostNavigation
+}
+
+function currentHostOrigin(): string | null {
+  if (typeof window === 'undefined') return null
+  if (window.location.protocol !== 'dsh-app:') return window.location.origin
+  const streamBaseUrl = (globalThis as typeof globalThis & {
+    __DSH_TRANSPORT__?: { readonly streamBaseUrl?: string }
+  }).__DSH_TRANSPORT__?.streamBaseUrl
+  if (streamBaseUrl === undefined) return null
+  try { return new URL(streamBaseUrl, window.location.href).origin }
+  catch { return null }
 }
 
 const NS = 'uouowork.account'
@@ -61,8 +98,21 @@ function webAgentLaunchTenant(): string | null {
     : null
 }
 
+function clearWebAgentLaunchTenant(): void {
+  if (typeof window === 'undefined') return
+  const url = new URL(window.location.href)
+  if (url.searchParams.get('dsh_client') !== '1' || url.searchParams.get('dsh_surface') !== 'web'
+    || !url.searchParams.has('tenant_id')) return
+  url.searchParams.delete('tenant_id')
+  try {
+    window.history.replaceState(window.history.state, '', url)
+  } catch (error) {
+    console.warn('[uouowork-account] stale Web Agent tenant could not be removed from the URL', error)
+  }
+}
+
 /** Services used to read account state and register topbar controls. */
-export const inject = ['slots', 'locale', 'theme', 'remote', 'remote.uouoworkAccount', 'remote.session', 'remoteAccess']
+export const inject = ['slots', 'locale', 'theme', 'sessions', 'uiWorkspace', 'remote', 'remote.uouoworkAccount', 'remote.session', 'remote.models', 'remoteAccess']
 
 /** Register the Uouo account stream, product branding, and topbar account controls.
  * @param ctx - browser Client context with the account Remote and sidebar slots.
@@ -71,7 +121,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'uouowork-account: dictionaries')
   let pendingWebAgentTenant = webAgentLaunchTenant()
   const state = createSnapshotStore<UouoAccountUiState>({
-    snapshot: null, loading: true, error: null, loginRequest: null, avatarSrc: null, avatarError: null,
+    snapshot: null, loading: true, logoutPending: false, error: null, loginRequest: null, avatarSrc: null, avatarError: null,
   })
   const currentTheme = ctx.theme.getTheme()
   const preferences = createSnapshotStore<AccountMenuPreferences>(themePreferences(currentTheme))
@@ -91,9 +141,92 @@ export function apply(ctx: Context): void {
   }),
   'uouowork-account: theme preference mirror')
   const bridge = desktopBridge()
+  const hostNavigationBridge = desktopHostNavigationBridge()
+  const canOpenLocalHost = bridge !== undefined || hostNavigationBridge !== undefined
+  const navigateToHost = async (endpoint: string, tenantId: UouoTenantId): Promise<void> => {
+    const url = new URL('/', endpoint)
+    url.searchParams.set('dsh_client', '1')
+    url.searchParams.set('dsh_surface', 'web')
+    url.searchParams.set('tenant_id', tenantId)
+    if (bridge !== undefined) return bridge.openHost(url.href)
+    if (hostNavigationBridge !== undefined) return hostNavigationBridge.open(url.href)
+    window.location.assign(url.href)
+  }
+  const openHostAuthentication = async (url: string): Promise<void> => {
+    if (bridge !== undefined) return bridge.openHostAuthentication(url)
+    if (hostNavigationBridge !== undefined) return hostNavigationBridge.openAuthentication(url)
+    const popup = window.open('about:blank', '_blank')
+    if (popup === null) throw new Error('The Host authentication page was blocked by the browser.')
+    popup.opener = null
+    popup.location.replace(url)
+  }
+  const requestHostLinkReauthentication = async (tenantId: UouoTenantId): Promise<UouoLoginAttemptId> => {
+    const popup = bridge === undefined && hostNavigationBridge === undefined
+      ? window.open('about:blank', '_blank') : null
+    if (bridge === undefined && hostNavigationBridge === undefined && popup === null) {
+      throw new Error('The Uouo Work password verification page was blocked by the browser.')
+    }
+    if (popup !== null) popup.opener = null
+    let attemptId: UouoLoginAttemptId | undefined
+    try {
+      const result = await ctx.remote.uouoworkAccount.startHostLinkReauthentication(tenantId)
+      if (!result.ok) throw result.error
+      const request = result.value
+      attemptId = request.attemptId
+      if (bridge !== undefined) await bridge.openAuthorization(request.authorizeUrl, request.redirectUri)
+      else if (hostNavigationBridge !== undefined) await hostNavigationBridge.openAuthentication(request.authorizeUrl)
+      else popup?.location.replace(request.authorizeUrl)
+      return request.attemptId
+    } catch (error) {
+      if (popup !== null && !popup.closed) popup.close()
+      if (attemptId !== undefined) {
+        const cancellation = await ctx.remote.uouoworkAccount.cancelLogin(attemptId)
+        if (!cancellation.ok) console.error('[uouowork-account] failed to cancel a reauthentication that could not be opened')
+      }
+      throw error
+    }
+  }
+  const cancelHostLinkReauthentication = async (attemptId: UouoLoginAttemptId): Promise<void> => {
+    const result = await ctx.remote.uouoworkAccount.cancelLogin(attemptId)
+    if (!result.ok) throw result.error
+    if (bridge !== undefined) await bridge.closeAuthorization()
+  }
   let retryTenantLoad: (() => Promise<void>) | undefined
   const publish = (next: Partial<UouoAccountUiState>): void => {
     state.set({ ...state.getSnapshot(), ...next })
+  }
+  let listedAccountScope: string | null | undefined
+  const hasVisibleSessionAncestor = (sessionId: NonNullable<ReturnType<UiWorkspace['currentSessionId']>>): boolean => {
+    const list = ctx.sessions.list.getSnapshot()
+    const visited = new Set<NonNullable<ReturnType<UiWorkspace['currentSessionId']>>>()
+    let current = sessionId
+    while (!visited.has(current)) {
+      if (list.ids.includes(current)) return true
+      visited.add(current)
+      const parentId = list.byId[current]?.parentId ?? ctx.sessions.subagentAddress(current)?.parentSessionId
+      if (parentId === undefined) return false
+      current = parentId
+    }
+    return false
+  }
+  const clearMainSessionIfHidden = (accountScope: string | null): void => {
+    if (listedAccountScope !== accountScope) return
+    const currentSessionId = ctx.uiWorkspace.currentSessionId()
+    if (currentSessionId === undefined || ctx.sessions.list.getSnapshot().phase !== 'ready') return
+    if (!hasVisibleSessionAncestor(currentSessionId)) ctx.uiWorkspace.startSession()
+  }
+  const synchronizeSessionList = (snapshot: UouoAccountSnapshot | null): void => {
+    let accountScope: string | null = null
+    if (snapshot?.status === 'signed-in' && snapshot.user !== null) {
+      accountScope = JSON.stringify([snapshot.user.id, snapshot.activeTenantId])
+    }
+    if (listedAccountScope === accountScope) return
+    listedAccountScope = accountScope
+    void ctx.sessions.refresh({ replaceCatalog: true }).then(() => {
+      clearMainSessionIfHidden(accountScope)
+    }).catch((error: unknown) => {
+      console.error('[uouowork-account] tenant-scoped Session list refresh failed', error)
+    })
   }
 
   const requestLogin = async (openBrowser: (url: string) => void): Promise<void> => {
@@ -107,7 +240,7 @@ export function apply(ctx: Context): void {
       request = loginRequest
       publish({ loginRequest, loading: false })
       if (bridge !== undefined) await bridge.openAuthorization(loginRequest.authorizeUrl, loginRequest.redirectUri)
-      else openBrowser(loginRequest.authorizeUrl)
+      else openBrowser(createUouoLoginPageUrl(loginRequest.authorizeUrl))
     } catch (error) {
       if (bridge !== undefined && request !== undefined) {
         try { await bridge.closeAuthorization() }
@@ -143,12 +276,55 @@ export function apply(ctx: Context): void {
     }
   }
 
+  const initializeTenantModelDefault = async (): Promise<void> => {
+    const allowed = await new Promise<boolean>((resolve) => {
+      const stopAccess = ctx.remoteAccess.whenAccess('models/initializeDefaultModel', () => {
+        resolve(true)
+        return () => {}
+      })
+      stopAccess()
+      resolve(false)
+    })
+    if (!allowed) return
+    try {
+      await ctx.remote.models.initializeDefaultModel()
+    } catch (error) {
+      console.error('[uouowork-account] default model initialization failed', error)
+    }
+  }
+
+  const initializedDefaultWorkspaceScopes = new Set<string>()
+  const pendingDefaultWorkspaceInitializations = new Map<string, Promise<void>>()
+  const initializeDefaultWorkspaceForScope = async (snapshot: UouoAccountSnapshot): Promise<void> => {
+    if (snapshot.status !== 'signed-in' || snapshot.user === null || snapshot.activeTenantId === null) return
+    const scope = JSON.stringify([snapshot.user.id, snapshot.activeTenantId])
+    if (initializedDefaultWorkspaceScopes.has(scope)) return
+    const pending = pendingDefaultWorkspaceInitializations.get(scope)
+    if (pending !== undefined) return pending
+    const initialization = (async () => {
+      const workspace = await ctx.uiWorkspace.initializeDefaultWorkspace()
+      if (workspace !== undefined) initializedDefaultWorkspaceScopes.add(scope)
+    })()
+    pendingDefaultWorkspaceInitializations.set(scope, initialization)
+    try {
+      await initialization
+    } finally {
+      if (pendingDefaultWorkspaceInitializations.get(scope) === initialization) {
+        pendingDefaultWorkspaceInitializations.delete(scope)
+      }
+    }
+  }
+
   const switchTenant = async (tenantId: UouoTenantId): Promise<void> => {
     publish({ error: null })
     try {
       const result = await ctx.remote.uouoworkAccount.switchTenant(tenantId)
       if (!result.ok) throw new Error('tenant switch was refused')
+      clearWebAgentLaunchTenant()
       publish({ snapshot: result.value, error: null })
+      synchronizeSessionList(result.value)
+      await initializeDefaultWorkspaceForScope(result.value)
+      await initializeTenantModelDefault()
     } catch (error) {
       publish({ error: 'tenant' })
       throw error
@@ -170,38 +346,45 @@ export function apply(ctx: Context): void {
         console.error('[uouowork-account] Web Agent tenant could not be selected', error)
         return
       }
+      return
     }
-    try {
-      await ctx.remote.models.initializeDefaultModel()
-    } catch (error) {
-      console.error('[uouowork-account] default model initialization failed', error)
-    }
+    const snapshot = state.getSnapshot().snapshot
+    if (snapshot !== null) await initializeDefaultWorkspaceForScope(snapshot)
+    await initializeTenantModelDefault()
   }
 
   const logout = async (): Promise<void> => {
-    publish({ error: null })
+    publish({ error: null, logoutPending: true })
     try {
-      if (bridge !== undefined) await bridge.logout()
-      else {
+      if (!(await tryDesktopUouoLogout(bridge, hostNavigationBridge))) {
+        const snapshot = state.getSnapshot().snapshot
+        const email = snapshot?.status === 'signed-in' ? snapshot.user?.email : undefined
+        const origin = await ctx.remote.uouoworkAccount.getServiceOrigin()
+        if (!origin.ok) throw new Error('Uouo Work service origin was unavailable')
         const result = await ctx.remote.uouoworkAccount.logout()
         if (!result.ok) throw new Error('account logout was refused')
+        window.location.assign(buildPlatformLogoutUrl(origin.value, email))
       }
     } catch (error) {
-      publish({ error: 'operation' })
+      publish({ error: 'operation', logoutPending: false })
       throw error
     }
   }
 
-  const openOffice = async (): Promise<string | undefined> => {
+  const openOffice = async (action?: UouoOfficeAction): Promise<string | undefined> => {
     publish({ error: null })
     try {
-      if (bridge !== undefined) {
-        await bridge.openOffice()
+      if (bridge !== undefined && action !== 'spotlight-embed') {
+        await bridge.openOffice(action)
+        return undefined
+      }
+      if (hostNavigationBridge !== undefined && action !== 'spotlight-embed') {
+        await hostNavigationBridge.openOffice(action)
         return undefined
       }
       const result = await ctx.remote.uouoworkAccount.getServiceOrigin()
       if (!result.ok) throw new Error('Uouo Work service origin was unavailable')
-      return buildPlatformPageUrl(result.value, 'messages', state.getSnapshot().snapshot?.activeTenantId ?? '')
+      return buildPlatformPageUrl(result.value, 'messages', state.getSnapshot().snapshot?.activeTenantId ?? '', action)
     } catch (error) {
       publish({ error: 'operation' })
       throw error
@@ -347,6 +530,45 @@ export function apply(ctx: Context): void {
     openPlatformPage,
     retryTenants: async () => { await retryTenantLoad?.() },
   }
+  const hostConnectionsInjected: HostConnectionsControlInjected = {
+    hooks: { account: accountState },
+    canOpenLocalHost,
+    getLocalAgentTarget: async () => bridge === undefined ? null : bridge.getLocalAgentTarget(),
+    currentHostOrigin: currentHostOrigin(),
+    listHostConnections: async (userId, tenantId) => {
+      const result = await ctx.remote.uouoworkAccount.listHostConnections(userId, tenantId)
+      if (!result.ok) throw result.error
+      return result.value
+    },
+    selectHostConnection: async (userId, tenantId, hostId) => {
+      const result = await ctx.remote.uouoworkAccount.selectHostConnection(userId, tenantId, hostId)
+      if (!result.ok) throw result.error
+      return result.value
+    },
+    renameHostConnection: async (userId, tenantId, hostId, name) => {
+      const result = await ctx.remote.uouoworkAccount.renameHostConnection(userId, tenantId, hostId, name)
+      if (!result.ok) throw result.error
+      return result.value
+    },
+    createHostLinkChallenge: async (userId, tenantId, input) => {
+      const result = await ctx.remote.uouoworkAccount.createHostLinkChallenge(userId, tenantId, input)
+      if (!result.ok) throw result.error
+      return result.value
+    },
+    completeHostLinkChallenge: async (userId, tenantId, token) => {
+      const result = await ctx.remote.uouoworkAccount.completeHostLinkChallenge(userId, tenantId, token)
+      if (!result.ok) throw result.error
+      return result.value
+    },
+    requestHostLinkReauthentication,
+    cancelHostLinkReauthentication,
+    unlinkHostConnection: async (userId, tenantId, hostId) => {
+      const result = await ctx.remote.uouoworkAccount.unlinkHostConnection(userId, tenantId, hostId)
+      if (!result.ok) throw result.error
+    },
+    openHostAuthentication,
+    openHost: navigateToHost,
+  }
   const loginGateInjected: UouoWebLoginGateInjected = {
     hooks: { account: accountState },
     isDesktop: bridge !== undefined,
@@ -366,13 +588,17 @@ export function apply(ctx: Context): void {
     let generation = 0
     let tenantLoadAccountId: string | null | undefined
     let avatarAccountId: string | null = null
+    let publishedScope: string | undefined
     const isEnded = (): boolean => ended
     yield () => {
       ended = true
       generation++
       tenantLoad = undefined
       retryTenantLoad = undefined
-      state.set({ snapshot: null, loading: false, error: null, loginRequest: null, avatarSrc: null, avatarError: null })
+      state.set({
+        snapshot: null, loading: false, logoutPending: false, error: null, loginRequest: null,
+        avatarSrc: null, avatarError: null,
+      })
       return stream.dispose()
     }
     const loadTenants = (epoch: number, baseSnapshot: UouoAccountSnapshot): Promise<void> => {
@@ -430,12 +656,12 @@ export function apply(ctx: Context): void {
               if (result.ok) publish({ avatarSrc: result.value, avatarError: null })
               else {
                 publish({ avatarError: 'load' })
-                console.error('[uouowork-account] profile avatar read was refused')
+                console.error(`[uouowork-account] profile avatar read failed (${result.error.code}): ${result.error.message}`)
               }
             }).catch(() => {
               if (!ended && avatarEpoch === generation) {
                 publish({ avatarError: 'load' })
-                console.error('[uouowork-account] profile avatar read failed')
+                console.error('[uouowork-account] profile avatar read failed; the Remote call rejected before returning a typed result')
               }
             })
           }
@@ -446,6 +672,19 @@ export function apply(ctx: Context): void {
           error: null,
           loginRequest: snapshot.status === 'signed-in' ? null : state.getSnapshot().loginRequest,
         })
+        const signedIn = snapshot.status === 'signed-in' && snapshot.user !== null
+        const scope = signedIn ? `${snapshot.user.id}\u0000${snapshot.activeTenantId ?? ''}` : ''
+        if (scope !== publishedScope) {
+          const changed = publishedScope !== undefined
+          publishedScope = scope
+          if (signedIn) void initializeDefaultWorkspaceForScope(snapshot)
+          if (changed) {
+            ctx.emit('uouo-account/client-scope-changed', signedIn
+              ? { userId: snapshot.user.id, tenantId: snapshot.activeTenantId }
+              : { userId: '', tenantId: null })
+          }
+        }
+        synchronizeSessionList(snapshot)
         frame.accept()
         if (accountChanged && snapshot.status === 'signed-in') void refreshPreferences()
         if (previous?.status !== 'signed-in' && snapshot.status === 'signed-in') {
@@ -468,6 +707,10 @@ export function apply(ctx: Context): void {
   ctx.remoteAccess.whenAccess('uouoworkAccount/watch', () => ctx.slots.inject('shell.topbar.leading', () => ctx.slots.register({
     name: 'shell.topbar.leading', locale: NS, inject: () => headerInjected,
   }, WorkspaceHeaderControls)))
+  ctx.remoteAccess.whenAccess('uouoworkAccount/watch', () => ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+    name: 'sidebar.footer.action', id: 'uouowork-host-connections', order: 100,
+    locale: NS, inject: () => hostConnectionsInjected,
+  }, HostConnectionsControl)))
   ctx.remoteAccess.whenAccess('uouoworkAccount/watch', () => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay', id: 'uouowork-login-gate', locale: NS, inject: () => loginGateInjected,
   }, UouoWebLoginGate)))
@@ -498,13 +741,15 @@ function themePreferences(snapshot: ThemeSnapshot, syncNotice: AccountMenuPrefer
 }
 
 /** Build a same-origin Uouo Work link from a closed set of menu destinations. */
-function buildPlatformPageUrl(origin: string, page: UouoWorkPage, tenantId: string): string {
-  const path = page === 'settings' || page === 'profile' ? '/settings/profile'
-    : page === 'admin' ? '/organization-admin/overview' : '/messages'
+function buildPlatformPageUrl(origin: string, page: UouoWorkPage, tenantId: string, action?: UouoOfficeAction): string {
+  const path = action === 'spotlight-embed' ? '/spotlight.html'
+    : page === 'settings' || page === 'profile' ? '/settings/profile'
+      : page === 'admin' ? '/organization-admin/overview' : '/messages'
   const url = new URL(path, origin)
   url.searchParams.set('dsh_client', '1')
   url.searchParams.set('dsh_surface', 'web')
   if (tenantId !== '') url.searchParams.set('tenant_id', tenantId)
+  if (action !== undefined && action !== 'spotlight-embed') url.searchParams.set('topbar_action', action)
   return url.href
 }
 

@@ -5,12 +5,14 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
+import { workspaceCallerScope, workspaceScopeAllows, type WorkspaceCallerScope } from './caller-scope.ts'
 import {
   WorkspaceActiveSessionError,
   WorkspaceActiveSessionsError,
   WorkspaceArchivedSessionPinError,
   WorkspaceMoveInvalidError,
   WorkspaceOrderInvalidError,
+  WorkspacePathOwnerConflictError,
   WorkspaceUnknownSessionError,
 } from '@deepseek-ai/dsh-workspace'
 import { errorMessage } from '@deepseek-ai/dsh-error'
@@ -40,25 +42,40 @@ import type {
 export class WorkspaceCommands {
   private operationTail = Promise.resolve()
 
-  /** @param ctx - Host context containing the Workspace registry. */
-  constructor(private readonly ctx: Context) {}
-
   /**
    * Create or resolve one Workspace over an existing directory.
+   * @param ctx - invocation-scoped Host context for the caller.
    * @param request - directory path to register.
    * @returns the Workspace and whether this call created it.
    */
-  create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue> {
+  create(ctx: Context, request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue> {
+    const scope = workspaceCallerScope(ctx)
     return this.enqueue(async () => {
       try {
-        const existing = await this.ctx.workspaceRegistry.resolveByPath(request.path)
+        if (scope.kind === 'denied') {
+          throw new RemoteError('remote-access/denied', 'Workspace access denied', {
+            action: 'workspace/create', reason: 'no-allow',
+          })
+        }
+        const owner = scope.kind === 'uouowork-user' ? {
+          userId: scope.userId, tenantId: scope.tenantId, origin: scope.origin,
+        } : undefined
+        const existing = await ctx.workspaceRegistry.resolveByPath(request.path, owner)
         if (existing !== undefined) {
           return { workspace: workspaceView(existing), created: false }
         }
-        const workspace = await this.ctx.workspaceRegistry.create(request.path)
+        const workspace = await ctx.workspaceRegistry.create(request.path, undefined, owner)
         return { workspace: workspaceView(workspace), created: true }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error
+        if (error instanceof WorkspacePathOwnerConflictError) {
+          throw new RemoteError(
+            'workspace/path-owned',
+            'This directory is already assigned to another account or tenant. Choose a different folder.',
+            { path: request.path },
+            { cause: error },
+          )
+        }
         throw new RemoteError(
           'workspace/invalid-path',
           `cannot create a Workspace at "${request.path}": ${errorMessage(error)}`,
@@ -71,19 +88,21 @@ export class WorkspaceCommands {
 
   /**
    * Rename one Workspace after serializing title ownership checks.
+   * @param ctx - invocation-scoped Host context for the caller.
    * @param request - Workspace identity and proposed title.
    * @returns the updated Workspace projection.
    */
-  rename(request: WorkspaceRenameRequest): Promise<WorkspaceValue> {
+  rename(ctx: Context, request: WorkspaceRenameRequest): Promise<WorkspaceValue> {
+    const scope = workspaceCallerScope(ctx)
     const title = request.title.trim()
     if (title === '') {
       return Promise.reject(new RemoteError('gateway/bad-request', 'Workspace rename requires a non-blank title', {}))
     }
     return this.enqueue(async () => {
-      const workspace = this.requireWorkspace(request.workspaceId)
+      const workspace = this.requireWorkspace(ctx, request.workspaceId, scope)
       if (title !== workspace.title) {
-        if (this.ctx.workspaceRegistry.list().some(candidate =>
-          candidate.id !== workspace.id && candidate.title === title)) {
+        if (ctx.workspaceRegistry.list().some(candidate =>
+          candidate.id !== workspace.id && candidate.title === title && workspaceScopeAllows(scope, candidate))) {
           throw new RemoteError(
             'workspace/name-conflict',
             `Workspace name '${title}' is already in use`,
@@ -98,12 +117,15 @@ export class WorkspaceCommands {
 
   /**
    * Delete one Workspace registration without deleting its directory or Sessions.
+   * @param ctx - invocation-scoped Host context for the caller.
    * @param request - Workspace identity to remove.
    * @returns deletion confirmation.
    */
-  delete(request: WorkspaceDeleteRequest): Promise<WorkspaceDeleteValue> {
+  delete(ctx: Context, request: WorkspaceDeleteRequest): Promise<WorkspaceDeleteValue> {
+    const scope = workspaceCallerScope(ctx)
     return this.enqueue(async () => {
-      if (!await this.ctx.workspaceRegistry.delete(brandString<WorkspaceId>(request.workspaceId))) {
+      this.requireWorkspace(ctx, request.workspaceId, scope)
+      if (!await ctx.workspaceRegistry.delete(brandString<WorkspaceId>(request.workspaceId))) {
         throw workspaceNotFound(request.workspaceId)
       }
       return { deleted: true }
@@ -112,12 +134,16 @@ export class WorkspaceCommands {
 
   /**
    * Move one Workspace within the durable registry order.
+   * @param ctx - invocation-scoped Host context for the caller.
    * @param request - moved Workspace and optional anchor.
    * @returns the complete resulting Workspace order.
    */
-  async insertBefore(request: WorkspaceInsertBeforeRequest): Promise<WorkspaceOrderValue> {
+  async insertBefore(ctx: Context, request: WorkspaceInsertBeforeRequest): Promise<WorkspaceOrderValue> {
+    const scope = workspaceCallerScope(ctx)
+    this.requireWorkspace(ctx, request.workspaceId, scope)
+    if (request.beforeWorkspaceId !== undefined) this.requireWorkspace(ctx, request.beforeWorkspaceId, scope)
     try {
-      const workspaceIds = await this.ctx.workspaceRegistry.insertBefore(
+      const workspaceIds = await ctx.workspaceRegistry.insertBefore(
         brandString<WorkspaceId>(request.workspaceId),
         request.beforeWorkspaceId === undefined
           ? undefined
@@ -132,11 +158,15 @@ export class WorkspaceCommands {
 
   /**
    * Move one accounted Session within a Workspace's manual order.
+   * @param ctx - invocation-scoped Host context for the caller.
    * @param request - Workspace, Session, and optional anchor identities.
    * @returns the updated Workspace projection.
    */
-  async insertSessionBefore(request: WorkspaceInsertSessionBeforeRequest): Promise<WorkspaceValue> {
-    const workspace = this.requireWorkspace(request.workspaceId)
+  async insertSessionBefore(ctx: Context, request: WorkspaceInsertSessionBeforeRequest): Promise<WorkspaceValue> {
+    const scope = workspaceCallerScope(ctx)
+    const workspace = this.requireWorkspace(ctx, request.workspaceId, scope)
+    this.requireSession(ctx, request.sessionId)
+    if (request.beforeSessionId !== undefined) this.requireSession(ctx, request.beforeSessionId)
     try {
       await workspace.insertSessionBefore(request.sessionId, request.beforeSessionId)
     } catch (error) {
@@ -162,12 +192,14 @@ export class WorkspaceCommands {
    * `stopActivity` a Session with running work is refused as
    * `workspace/session-active` with the activity the registry's providers
    * reported; with it, the providers stop that work first.
+   * @param ctx - invocation-scoped Host context for the caller.
    * @param request - Session identity to archive and whether to stop its work.
    * @returns the complete resulting archive set.
    */
-  async archiveSession(request: WorkspaceArchiveSessionRequest): Promise<WorkspaceArchiveValue> {
+  async archiveSession(ctx: Context, request: WorkspaceArchiveSessionRequest): Promise<WorkspaceArchiveValue> {
+    this.requireSession(ctx, request.sessionId)
     try {
-      await this.ctx.workspaceRegistry.archiveSession(
+      await ctx.workspaceRegistry.archiveSession(
         request.sessionId,
         request.stopActivity === true ? { stopActivity: true } : {},
       )
@@ -185,22 +217,29 @@ export class WorkspaceCommands {
       }
       throw error
     }
-    return { archivedSessionIds: [...this.ctx.workspaceRegistry.archivedSessionIds] }
+    return { archivedSessionIds: [...ctx.workspaceRegistry.archivedSessionIds] }
   }
 
   /**
    * Archive every unarchived Session one Workspace accounts. When any of them
    * has running work the call is refused as `workspace/sessions-active`
    * without a write, naming every active Session.
+   * @param ctx - invocation-scoped Host context for the caller.
    * @param request - Workspace identity.
    * @returns the complete resulting archive set and the Sessions this call archived.
    */
   async archiveAllSessions(
+    ctx: Context,
     request: WorkspaceArchiveAllSessionsRequest,
   ): Promise<WorkspaceArchiveAllSessionsValue> {
+    const scope = workspaceCallerScope(ctx)
+    const workspace = this.requireWorkspace(ctx, request.workspaceId, scope)
+    if (!workspace.sessionIds.every(sessionId => ctx.remoteAccess.allows({ kind: 'session', id: sessionId }))) {
+      throw workspaceNotFound(request.workspaceId)
+    }
     let archived: readonly SessionId[] | undefined
     try {
-      archived = await this.ctx.workspaceRegistry.archiveAllSessions(
+      archived = await ctx.workspaceRegistry.archiveAllSessions(
         brandString<WorkspaceId>(request.workspaceId),
       )
     } catch (error) {
@@ -214,7 +253,7 @@ export class WorkspaceCommands {
     }
     if (archived === undefined) throw workspaceNotFound(request.workspaceId)
     return {
-      archivedSessionIds: [...this.ctx.workspaceRegistry.archivedSessionIds],
+      archivedSessionIds: [...ctx.workspaceRegistry.archivedSessionIds],
       newlyArchivedSessionIds: [...archived],
     }
   }
@@ -223,22 +262,26 @@ export class WorkspaceCommands {
    * Drop one Session from the registry-global archive set. An id that is not
    * archived is not an error: the call is idempotent, so a lost race with
    * another surface resolves as a no-op.
+   * @param ctx - invocation-scoped Host context for the caller.
    * @param request - Session identity to unarchive.
    * @returns the complete resulting archive set.
    */
-  async unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue> {
-    await this.ctx.workspaceRegistry.unarchiveSession(request.sessionId)
-    return { archivedSessionIds: [...this.ctx.workspaceRegistry.archivedSessionIds] }
+  async unarchiveSession(ctx: Context, request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue> {
+    this.requireSession(ctx, request.sessionId)
+    await ctx.workspaceRegistry.unarchiveSession(request.sessionId)
+    return { archivedSessionIds: [...ctx.workspaceRegistry.archivedSessionIds] }
   }
 
   /**
    * Add one known unarchived Session to the registry-global pin set.
+   * @param ctx - invocation-scoped Host context for the caller.
    * @param request - Session identity to pin.
    * @returns the complete resulting pin set, most recently pinned first.
    */
-  async pinSession(request: WorkspacePinSessionRequest): Promise<WorkspacePinValue> {
+  async pinSession(ctx: Context, request: WorkspacePinSessionRequest): Promise<WorkspacePinValue> {
+    this.requireSession(ctx, request.sessionId)
     try {
-      await this.ctx.workspaceRegistry.pinSession(request.sessionId)
+      await ctx.workspaceRegistry.pinSession(request.sessionId)
     } catch (error) {
       if (error instanceof WorkspaceUnknownSessionError) {
         throw new RemoteError('session/not-found', error.message, { sessionId: request.sessionId }, { cause: error })
@@ -248,25 +291,32 @@ export class WorkspaceCommands {
       }
       throw error
     }
-    return { pinnedSessionIds: [...this.ctx.workspaceRegistry.pinnedSessionIds] }
+    return { pinnedSessionIds: [...ctx.workspaceRegistry.pinnedSessionIds] }
   }
 
   /**
    * Drop one Session from the registry-global pin set. An id that is not
    * pinned is not an error: the call is idempotent, so a lost race with
    * another surface resolves as a no-op.
+   * @param ctx - invocation-scoped Host context for the caller.
    * @param request - Session identity to unpin.
    * @returns the complete resulting pin set, most recently pinned first.
    */
-  async unpinSession(request: WorkspaceUnpinSessionRequest): Promise<WorkspacePinValue> {
-    await this.ctx.workspaceRegistry.unpinSession(request.sessionId)
-    return { pinnedSessionIds: [...this.ctx.workspaceRegistry.pinnedSessionIds] }
+  async unpinSession(ctx: Context, request: WorkspaceUnpinSessionRequest): Promise<WorkspacePinValue> {
+    this.requireSession(ctx, request.sessionId)
+    await ctx.workspaceRegistry.unpinSession(request.sessionId)
+    return { pinnedSessionIds: [...ctx.workspaceRegistry.pinnedSessionIds] }
   }
 
-  private requireWorkspace(workspaceId: WorkspaceId): Workspace {
-    const workspace = this.ctx.workspaceRegistry.get(brandString<WorkspaceId>(workspaceId))
-    if (workspace === undefined) throw workspaceNotFound(workspaceId)
+  private requireWorkspace(ctx: Context, workspaceId: WorkspaceId, scope: WorkspaceCallerScope): Workspace {
+    const workspace = ctx.workspaceRegistry.get(brandString<WorkspaceId>(workspaceId))
+    if (workspace === undefined || !workspaceScopeAllows(scope, workspace)) throw workspaceNotFound(workspaceId)
     return workspace
+  }
+
+  private requireSession(ctx: Context, sessionId: SessionId): void {
+    if (ctx.remoteAccess.allows({ kind: 'session', id: sessionId })) return
+    throw new RemoteError('session/not-found', `Session "${sessionId}" not found`, { sessionId })
   }
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {

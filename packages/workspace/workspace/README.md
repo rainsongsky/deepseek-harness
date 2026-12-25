@@ -61,6 +61,8 @@ await project.setTitle('Renamed')
 ctx.workspaceRegistry.list() // shows the project, newest first
 ```
 
+`Workspace.ownerUserId`, `ownerTenantId`, and `ownerOrigin` are stored together for a Workspace registered by a verified Uouo Work account in one active tenant. They are absent on Host-owned rows and older tenantless records. The registry stores this ownership tuple on the same durable row as its path and Session accounting. The canonical directory path remains unique across the registry; account-and-tenant directory roots keep user Workspaces separate.
+
 <a id="first-use-workspace"></a>
 ### First-use Workspace
 
@@ -118,7 +120,7 @@ Archive admission is a capability seam over two Host events this package declare
 
 ### Durable shape
 
-The registry opens the `workspace` domain (version 2): a `workspaces` table keyed by `WorkspaceId` plus one global state holding `workspaceIds` (the authoritative display order), `archivedSessionIds`, `pinnedSessionIds`, the optional `defaultWorkspaceId` first-use identity, and the optional `pendingMutation` marker. Archive and pin sets contain Session id strings, default to empty, and carry no per-entry objects or timestamps; the pin array keeps the most recently pinned id first. Archiving clears the pin in the same global-state write without changing Workspace membership. Unarchive runs no session-existence probe, because dropping an id from the set cannot introduce an unknown one, while archive verifies the session before adding it.
+The registry opens the `workspace` domain (version 3, compatible with version 2): a `workspaces` table keyed by `WorkspaceId` plus one global state holding `workspaceIds` (the authoritative display order), `archivedSessionIds`, `pinnedSessionIds`, the optional `defaultWorkspaceId` first-use identity, and the optional `pendingMutation` marker. Workspace rows may include the account, tenant, and origin ownership tuple; rows without owner fields remain Host-owned, while older rows with only `ownerUserId` remain tenantless and are not exposed to tenant-scoped users. Archive and pin sets contain Session id strings, default to empty, and carry no per-entry objects or timestamps; the pin array keeps the most recently pinned id first. Archiving clears the pin in the same global-state write without changing Workspace membership. Unarchive runs no session-existence probe, because dropping an id from the set cannot introduce an unknown one, while archive verifies the session before adding it.
 
 ### Lifecycle
 

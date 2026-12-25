@@ -121,7 +121,7 @@ describe('Session Controller access', () => {
     for (const method of ['events', 'follow']) {
       const marker = remoteMethods(controller).find(marker => marker.method === method)
       expect(marker).toBeDefined()
-      expect(marker?.resources?.['session']).toBeUndefined()
+      expect(marker?.resources?.['session']).toBeTypeOf('function')
     }
     const resolve = (request: unknown) => resource.resolve({ args: { request }, parameters: [{ name: 'request', wire: 'request' }] })
     expect(resolve({ address: { kind: 'session', sessionId: SHARED } })).toBe(SHARED)
@@ -273,8 +273,8 @@ describe('Session Controller access', () => {
     ])
   })
 
-  it('keeps gateway permission checks while allowing an image referenced only by another Session', async () => {
-    const { ctx, hidden } = await harness()
+  it('requires Gateway permission and a reference in the authorized Session before reading an image', async () => {
+    const { ctx, shared, hidden } = await harness()
     await ctx.plugin(TypertGatewayService)
     const bindings = guestPolicy(ctx)
     const ref = {
@@ -295,6 +295,13 @@ describe('Session Controller access', () => {
       role: { name: 'test:attachment-reader', resource: 'session', actions: ['session/attachment'] },
       resource: { kind: 'session', id: SHARED },
     })
+    await expect(read(SHARED)).rejects.toMatchObject({
+      code: 'session/attachment-invalid', details: { reason: 'REFERENCE_NOT_IN_SESSION' },
+    })
+    expect(readImage).not.toHaveBeenCalled()
+    shared.session.append('user/message', createUserMessage({
+      content: [{ type: 'image', attachment: ref }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
     await expect(read(SHARED)).resolves.toEqual({ attachment: ref, data: 'AQI=' })
     expect(readImage).toHaveBeenCalledExactlyOnceWith(ref)
     await expect(read(PRIVATE)).rejects.toMatchObject({ code: 'remote-access/denied' })

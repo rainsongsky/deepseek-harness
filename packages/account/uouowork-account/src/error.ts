@@ -26,21 +26,25 @@ export type UouoAccountErrorCode =
   | 'UOUO_CREDENTIAL_STORAGE_FAILED'
   | 'UOUO_CALLBACK_UNAVAILABLE'
   | 'UOUO_BROWSER_IDENTITY_MISMATCH'
+  | 'UOUO_HOST_CHALLENGE_INVALID'
   | 'UOUO_CLOSED'
 
 /** Error with a stable code for account, tenant, and inference consumers. */
 export class UouoAccountError extends HarnessError {
   /** Delay requested by Uouo Work before another request, when supplied. */
   readonly retryAfterMs: number | undefined
+  /** Whether retrying the same Uouo Work request can succeed after a service-side failure. */
+  readonly transient: boolean
 
   /**
    * @param message - action-oriented failure summary without bearer or response data.
    * @param code - stable Uouo account failure category.
-   * @param options - optional cause for Host diagnostics or server-requested retry delay.
+   * @param options - optional cause, retry delay, and transient-failure classification.
    */
-  constructor(message: string, code: UouoAccountErrorCode, options?: ErrorOptions & { retryAfterMs?: number }) {
-    const { retryAfterMs, ...errorOptions } = options ?? {}
+  constructor(message: string, code: UouoAccountErrorCode, options?: ErrorOptions & { retryAfterMs?: number; transient?: boolean }) {
+    const { retryAfterMs, transient, ...errorOptions } = options ?? {}
     super(message, code, errorOptions)
     this.retryAfterMs = retryAfterMs
+    this.transient = transient === true
   }
 }

@@ -88,6 +88,11 @@ interface Config {
    * over plain HTTP.
    */
   tls?: TlsConfig
+  /**
+   * Optional second plain-HTTP listener on `127.0.0.1`, serving the same routes.
+   * Use it when a remote HTTPS listener also needs a local OAuth callback.
+   */
+  loopbackHttpPort?: number
   /** Response compression for socket-backed HTTP requests. @default 'none' */
   compression?: 'none' | 'gzip'
   /** Gzip DEFLATE level from 0 through 9. @default 1 */
@@ -350,7 +355,7 @@ Source: [`packages/host/device-hub/src/index.ts`](../../packages/host/device-hub
 
 ### `ctx.remoteConnection` — `RemoteConnection`
 
-Owner-authorized browser login through QR codes, private links, or pairing requests.
+Remote browser authentication with owner-authorized QR and pairing login.
 
 ```ts cordis-catalog
 /** Register a localized external login link for the anonymous browser page.
@@ -360,9 +365,17 @@ Owner-authorized browser login through QR codes, private links, or pairing reque
  */
 registerLoginProvider(provider: BrowserLoginProvider): () => void
 
-/** Issue the owner browser cookie after a provider validates its one-use login response.
+/** Register the Host-owned Peer constructor for one signed browser identity kind.
+ * @param kind - principal kind written into browser cookies by a verified login provider.
+ * @param createPeer - creates a Peer whose principal contains the verified subject.
+ * @returns a disposer that removes only this constructor registration.
+ * @throws when the kind is empty, too long, reserved for owner login, or already registered.
+ */
+registerPrincipalProvider(kind: string, createPeer: (subject: string) => PeerScope): () => void
+
+/** Issue a browser cookie after a provider validates its one-use login response and identity.
  * @param completion - callback request and response after external state and identity validation.
- * @returns true when the request Host can receive the signed browser cookie.
+ * @returns true when the registered principal kind and request Host can receive the signed browser cookie.
  */
 completeExternalBrowserLogin(completion: BrowserLoginCompletion): boolean
 
@@ -375,6 +388,7 @@ completeExternalBrowserLogin(completion: BrowserLoginCompletion): boolean
 
 /**
  * Authorize a new browser by generating a one-use login invitation; replaces any older invitation.
+ * Owner invitations sign in as the Host owner; tenant user invitations preserve that signed account identity.
  * @returns the invitation credential and its fixed expiry.
  */
 @Remote create(): RemoteLoginTicket

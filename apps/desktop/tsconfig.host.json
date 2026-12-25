@@ -27,7 +27,7 @@
       "path": "../../packages/account/deepseek-account"
     },
     {
-      "path": "../../packages/account/uouowork-account"
+      "path": "../../packages/account/uouowork-account/tsconfig.host.json"
     },
     {
       "path": "../../packages/api/gateway/tsconfig.host.json"

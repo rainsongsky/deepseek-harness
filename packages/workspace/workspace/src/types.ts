@@ -1,7 +1,8 @@
 /**
- * Public type vocabulary of the workspace entity: the `WorkspaceId` brand and
- * the `Workspace` consumer interface. Types only — the `WorkspaceId` factory
- * lives in `index.ts` (this file carries no runtime code).
+ * Public type vocabulary of the workspace entity: workspace and ownership ids,
+ * the account-and-tenant owner tuple, and the `Workspace` consumer interface.
+ * Types only — the `WorkspaceId` factory lives in `index.ts` (this file carries
+ * no runtime code).
  * @module @deepseek-ai/dsh-workspace/src/types
  */
 
@@ -14,6 +15,22 @@ import type { TypertResource } from '@deepseek-ai/dsh-typert-protocol'
  * normalization rewrites paths, and a reference anchor must stay stable.
  */
 export type WorkspaceId = Branded<'WorkspaceId'>
+
+/** Stable account identity recorded as the owner of a user-created Workspace. */
+export type WorkspaceOwnerId = Branded<'WorkspaceOwnerId'>
+
+/** Stable tenant identity recorded as the owner of a user-created Workspace. */
+export type WorkspaceOwnerTenantId = Branded<'WorkspaceOwnerTenantId'>
+
+/** Trusted account and tenant identity for one user-owned Workspace. */
+export interface WorkspaceOwner {
+  /** Account user identifier issued by the selected Uouo Work deployment. */
+  readonly userId: WorkspaceOwnerId
+  /** Tenant selected for this user at the time of the Workspace operation. */
+  readonly tenantId: WorkspaceOwnerTenantId
+  /** Canonical Uouo Work service origin that issued the account identity. */
+  readonly origin: string
+}
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertResourceMap {
@@ -69,6 +86,15 @@ export interface SessionActivity {
 export interface Workspace {
   /** Stable record id (generated uuid). */
   readonly id: WorkspaceId
+
+  /** Verified Uouo Work user who created this registration; absent on owner-created and legacy records. */
+  readonly ownerUserId?: WorkspaceOwnerId | undefined
+
+  /** Tenant selected by the verified user who created this registration; absent on Host-owned or tenantless legacy records. */
+  readonly ownerTenantId?: WorkspaceOwnerTenantId | undefined
+
+  /** Uouo Work origin that issued the user identity; absent on Host-owned or tenantless legacy records. */
+  readonly ownerOrigin?: string | undefined
 
   /**
    * Canonical directory path: the `fs.realpath` of the path given at create

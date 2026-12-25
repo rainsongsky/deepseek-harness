@@ -1,10 +1,12 @@
 /** Host file-upload service: streamed intake and Session-owned staged receipts. */
 
 import { randomUUID } from 'node:crypto'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-client-connection'
+import type {} from '@deepseek-ai/dsh-api-remote-access'
 import type { CommandFileReceiptResolver } from '@deepseek-ai/dsh-commands'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { Remote, RemoteError, remoteErrorOf, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -56,7 +58,7 @@ class PromptFileBindingGuard implements PromptFileBinding {
 
 /** Host service owning upload storage and receipts keyed by each receiving Agent's exact Session. */
 export class FileUploads extends TypertRemoteService {
-  static inject = ['agents', 'attachments', 'commands', 'connection']
+  static inject = ['agents', 'attachments', 'commands', 'connection', 'remoteAccess']
 
   private readonly stagedFiles = new WeakMap<Session, Map<FileUploadReceiptId, StagedFileUpload>>()
   // Inside a method called through `ctx.fileUploads`, Cordis returns a new proxy
@@ -81,6 +83,17 @@ export class FileUploads extends TypertRemoteService {
         path: FILE_UPLOAD_PATH,
         methods: ['POST'],
         requestBody: 'streaming',
+        authorize: (request, peer) => {
+          const sessionId = new URL(request.url).searchParams.get('sessionId')
+          if (sessionId === null || sessionId.length === 0) return true
+          const remoteAccess = ctx.get('remoteAccess')
+          if (remoteAccess === undefined) return false
+          return remoteAccess.decide({
+            principal: peer.principal,
+            action: 'session/uploadFileBinary',
+            resources: [{ kind: 'session', id: brandString<SessionId>(sessionId) }],
+          }).kind === 'allow'
+        },
         fetch: request => handleFileUploadHttp(this, request),
       }),
       'file-upload: streaming route',

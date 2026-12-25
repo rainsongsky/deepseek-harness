@@ -9,7 +9,7 @@ import { SourceError } from './source-error.ts'
 import { rethrowAfterCleanup } from './cleanup-failure.ts'
 import type { AutomationCandidate } from './source-types.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { RemoteError, TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
+import { principalOf, RemoteError, TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -199,6 +199,50 @@ function revisedAt(task: ScheduleTask, now: number): string {
   return new Date(Math.max(now, (task.updatedAt === undefined ? now : Date.parse(task.updatedAt) + 1))).toISOString()
 }
 
+/** Stored Uouo Work owner tuple of one task. */
+type ScheduleOwnerScope = NonNullable<ScheduleTask['owner']>
+
+/** Caller visibility scope resolved from the Remote principal or Host owner sign-in. */
+type ScheduleCallerScope =
+  | { readonly kind: 'all' }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'scoped'; readonly hostOwner: boolean; readonly owner: ScheduleOwnerScope }
+
+/** Account capability used to scope Schedule tasks to one Uouo Work user and tenant. */
+interface ScheduleAccountProvider {
+  activeOwnerScope(): { readonly userId: string; readonly tenantId: string | null; readonly origin: string } | undefined
+  activeTenantForUser(userId: string): { readonly tenantId: string; readonly origin: string } | undefined
+  sessionOwnerScope(sessionId: SessionId): ScheduleOwnerScope | undefined
+}
+
+function isScheduleAccountProvider(value: unknown): value is ScheduleAccountProvider {
+  return typeof value === 'object' && value !== null
+    && typeof Reflect.get(value, 'activeOwnerScope') === 'function'
+    && typeof Reflect.get(value, 'activeTenantForUser') === 'function'
+    && typeof Reflect.get(value, 'sessionOwnerScope') === 'function'
+}
+
+function accountSessionOwnerScope(account: unknown, sessionId: SessionId): ScheduleOwnerScope | undefined {
+  if (!isScheduleAccountProvider(account)) return undefined
+  const scope = account.sessionOwnerScope(sessionId)
+  if (scope === undefined || scope.userId.length === 0 || scope.tenantId.length === 0 || scope.origin.length === 0) {
+    return undefined
+  }
+  return scope
+}
+
+function taskOwner(task: ScheduleTask, account: unknown): ScheduleOwnerScope | undefined {
+  if (task.owner !== undefined) return task.owner
+  const sessionIds = task.target.kind === 'new'
+    ? task.involvedSessionIds
+    : [task.target.sessionId, ...task.involvedSessionIds]
+  for (const sessionId of new Set(sessionIds)) {
+    const owner = accountSessionOwnerScope(account, sessionId)
+    if (owner !== undefined) return owner
+  }
+  return undefined
+}
+
 /** Apply one atomic edit through the same timing evaluator as creation. */
 function revisedTask(
   current: ScheduleTask, patch: SchedulePatch, target: ScheduleTarget | undefined,
@@ -346,6 +390,7 @@ export class ScheduleService extends TypertRemoteService {
     // still targets refuses the archive, and an archiving stop deletes those
     // rows instead of letting them deliver into a closed Session.
     ctx.effect(() => {
+      const scopeChanged = ctx.on('workspace/access-scope-changed', () => { this.emitChanged() })
       const activity = ctx.on('workspace/session-activity', async ({ sessionId }, next) => {
         const active = activeSessionTasks(await this.getDomain(), sessionId)
         const rest = await next()
@@ -362,6 +407,7 @@ export class ScheduleService extends TypertRemoteService {
       return () => {
         stop()
         activity()
+        scopeChanged()
       }
     }, 'schedule.archiveAdmission()')
   }
@@ -436,8 +482,10 @@ export class ScheduleService extends TypertRemoteService {
       await this.validateTarget(target, signal)
       signal?.throwIfAborted()
       const createdAt = new Date(now).toISOString()
+      const owner = this.ownerForCreate(actorSessionId)
       const task = scheduleTaskSchema.parse({
-        record, target, involvedSessionIds: involved(actorSessionId, target, []), status: 'active',
+        record, ...(owner === undefined ? {} : { owner }),
+        target, involvedSessionIds: involved(actorSessionId, target, []), status: 'active',
         createdAt, updatedAt: createdAt,
         deliveryHistory: { records: [], earlierRecordsUnavailable: false, earlierRecordsPruned: false },
       })
@@ -452,11 +500,12 @@ export class ScheduleService extends TypertRemoteService {
   /**
    * Read one page of Host tasks without activating target Sessions.
    * @param request - Optional activity filter, page size, and offset.
+   * @param actorSessionId - Session of the acting Agent, or undefined for a human Remote caller.
    * @returns The requested page and total matching task count.
    */
-  async list(request: ScheduleListRequest = {}): Promise<ScheduleListResult> {
+  async list(request: ScheduleListRequest = {}, actorSessionId?: SessionId): Promise<ScheduleListResult> {
     const { limit, offset } = resolveListPage(request)
-    const items = (await this.entries())
+    const items = (await this.visibleEntries(actorSessionId))
       .filter(entry => request.active === undefined || (entry.status === 'active') === request.active)
     const page = items.slice(offset, offset + limit)
     return { items: page, shown: page.length, total: items.length, limit, offset }
@@ -482,18 +531,29 @@ export class ScheduleService extends TypertRemoteService {
    */
   @Remote('catalog')
   async catalog(): Promise<ScheduleCatalogEntry[]> {
-    return this.entries()
+    return this.visibleEntries()
+  }
+
+  /**
+   * Remote form of the shared {@link ScheduleService.view}.
+   * @param request - Task identity.
+   * @returns The task, or a non-mutating miss.
+   */
+  @Remote('view')
+  async remoteView(request: ScheduleViewRequest): Promise<ScheduleViewResult> {
+    return this.view(request)
   }
 
   /**
    * Read one task without activating its target Sessions.
    * @param request - Task identity.
+   * @param actorSessionId - Session of the acting Agent, or undefined for a human Remote caller.
    * @returns The task, or a non-mutating miss.
    */
-  @Remote('view')
-  async view(request: ScheduleViewRequest): Promise<ScheduleViewResult> {
+  async view(request: ScheduleViewRequest, actorSessionId?: SessionId): Promise<ScheduleViewResult> {
     const task = (await this.getDomain()).table('tasks').get(request.id)
-    return task === undefined ? { id: request.id, code: 'schedule_not_found' } : this.entry(task)
+    return task === undefined || !this.taskMatchesScope(task, this.callerScope(actorSessionId))
+      ? { id: request.id, code: 'schedule_not_found' } : this.entry(task)
   }
 
   /**
@@ -506,7 +566,7 @@ export class ScheduleService extends TypertRemoteService {
       throw new ScheduleInputError('invalid_rule', 'Delivery history limit must be a safe integer from 1 through 100.')
     }
     const task = (await this.getDomain()).table('tasks').get(request.id)
-    return task === undefined
+    return task === undefined || !this.taskMatchesScope(task, this.callerScope())
       ? { id: request.id, code: 'schedule_not_found' }
       : deliveryHistoryPage(task, request, this.limits.retention)
   }
@@ -536,7 +596,11 @@ export class ScheduleService extends TypertRemoteService {
    */
   @Remote('run')
   async run(request: ScheduleRunRequest, signal?: AbortSignal): Promise<ScheduleRunResult> {
-    await this.getDomain()
+    const domain = await this.getDomain()
+    const targetTask = domain.table('tasks').get(request.id)
+    if (targetTask === undefined || !this.taskMatchesScope(targetTask, this.callerScope())) {
+      return { id: request.id, code: 'schedule_not_found' }
+    }
     /* v8 ignore next -- initialization installs the runtime before the domain becomes readable. */
     if (this.runtime === undefined) throw new Error('Schedule runtime is unavailable')
     const result = await this.runtime.runNow(request.id, signal)
@@ -563,8 +627,9 @@ export class ScheduleService extends TypertRemoteService {
   async deleteInactive(): Promise<ScheduleDeleteInactiveResult> {
     return this.serialize<ScheduleDeleteInactiveResult>(async () => {
       const tasks = (await this.getDomain()).table('tasks')
+      const scope = this.callerScope()
       const ended = [...tasks.entries()]
-        .filter(([, task]) => task.status === 'ended')
+        .filter(([, task]) => task.status === 'ended' && this.taskMatchesScope(task, scope))
         .map(([id]) => id)
       return { deleted: await this.removeRows(ended, 'schedule ended-task removal failed', false) }
     })
@@ -610,7 +675,9 @@ export class ScheduleService extends TypertRemoteService {
       const tasks = (await this.getDomain()).table('tasks')
       signal?.throwIfAborted()
       const current = tasks.get(request.id)
-      if (current === undefined) return { id: request.id, code: 'schedule_not_found' }
+      if (current === undefined || !this.taskMatchesScope(current, this.callerScope(actorSessionId))) {
+        return { id: request.id, code: 'schedule_not_found' }
+      }
       if (request.expectedUpdatedAt !== undefined && request.expectedUpdatedAt !== (current.updatedAt ?? null)) {
         return { id: request.id, code: 'schedule_conflict' }
       }
@@ -725,9 +792,68 @@ export class ScheduleService extends TypertRemoteService {
     }
   }
 
-  /** Every stored task as a catalog entry, in {@link compareEntries} order. */
-  private async entries(): Promise<ScheduleCatalogEntry[]> {
-    return [...(await this.getDomain()).table('tasks').entries()].map(([, task]) => this.entry(task)).sort(compareEntries)
+  /** Every stored task visible to the caller as a catalog entry, in {@link compareEntries} order. */
+  private async visibleEntries(actorSessionId?: SessionId): Promise<ScheduleCatalogEntry[]> {
+    const scope = this.callerScope(actorSessionId)
+    return [...(await this.getDomain()).table('tasks').entries()]
+      .filter(([, task]) => this.taskMatchesScope(task, scope))
+      .map(([, task]) => this.entry(task))
+      .sort(compareEntries)
+  }
+
+  private ownerForCreate(actorSessionId?: SessionId): ScheduleOwnerScope | undefined {
+    const account: unknown = this.ctx.get('uouoAccount')
+    if (actorSessionId !== undefined) {
+      const bound = accountSessionOwnerScope(account, actorSessionId)
+      if (bound !== undefined) return bound
+    }
+    const scope = this.callerScope(actorSessionId)
+    if (scope.kind === 'none') {
+      throw new ScheduleInputError('invalid_rule', 'Select a Uouo Work tenant before creating a scheduled task.')
+    }
+    return scope.kind === 'scoped' ? scope.owner : undefined
+  }
+
+  private callerScope(actorSessionId?: SessionId): ScheduleCallerScope {
+    const account: unknown = this.ctx.get('uouoAccount')
+    if (actorSessionId !== undefined) {
+      const bound = accountSessionOwnerScope(account, actorSessionId)
+      if (bound !== undefined) return { kind: 'scoped', hostOwner: false, owner: bound }
+    }
+    const principal = principalOf(this.ctx.invocation)
+    if (principal === undefined) {
+      const owner = isScheduleAccountProvider(account) ? account.activeOwnerScope() : undefined
+      if (owner === undefined) return { kind: 'all' }
+      if (owner.tenantId === null || owner.userId.length === 0 || owner.origin.length === 0) return { kind: 'none' }
+      return {
+        kind: 'scoped', hostOwner: true,
+        owner: { userId: owner.userId, tenantId: owner.tenantId, origin: owner.origin },
+      }
+    }
+    const kind: unknown = Reflect.get(principal, 'kind')
+    const userId: unknown = Reflect.get(principal, 'userId')
+    if (kind !== 'uouowork-user' || typeof userId !== 'string' || userId.length === 0) return { kind: 'none' }
+    const tenant = isScheduleAccountProvider(account) ? account.activeTenantForUser(userId) : undefined
+    if (tenant === undefined || tenant.tenantId.length === 0 || tenant.origin.length === 0) return { kind: 'none' }
+    return {
+      kind: 'scoped', hostOwner: false,
+      owner: { userId, tenantId: tenant.tenantId, origin: tenant.origin },
+    }
+  }
+
+  private taskMatchesScope(task: ScheduleTask, scope: ScheduleCallerScope): boolean {
+    if (scope.kind === 'all') return true
+    if (scope.kind === 'none') return false
+    if (task.owner !== undefined) {
+      return task.owner.userId === scope.owner.userId
+        && task.owner.tenantId === scope.owner.tenantId
+        && task.owner.origin === scope.owner.origin
+    }
+    const owner = taskOwner(task, this.ctx.get('uouoAccount'))
+    if (scope.hostOwner) return owner === undefined || owner.tenantId === scope.owner.tenantId
+    return owner !== undefined && owner.userId === scope.owner.userId
+      && owner.tenantId === scope.owner.tenantId
+      && owner.origin === scope.owner.origin
   }
 
   private entry(task: ScheduleTask): ScheduleCatalogEntry {

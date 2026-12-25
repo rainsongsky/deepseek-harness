@@ -56,7 +56,7 @@ async function bench(prepare?: () => void) {
   prepare?.()
   let reference = runtime.sessions.retain(sessionId())
   await reference.ready
-  const hub = new InputHub(runtime.ctx, makeTranslate(zh, {}))
+  const hub = new InputHub(runtime.ctx, makeTranslate(zh, {}), runtime.sessions)
   await runtime.ctx.plugin(ConversationController, {
     input: hub,
     blocks: new ComposerBlockRegistry(),

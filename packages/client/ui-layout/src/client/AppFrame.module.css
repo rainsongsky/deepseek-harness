@@ -190,18 +190,6 @@
   border-left: none;
 }
 
-/* The topbar's leading seat is mounted when the macOS sidebar is collapsed.
-   Reserve room for its 28px opener, 8px gap, 28px New Session control, and
-   8px of air before the tenant and mode controls. */
-:global([data-platform='darwin']) .frame[data-sidebar-collapsed] {
-  --dsh-frame-leading-clearance: 72px;
-}
-
-/* Fullscreen keeps the same titlebar-independent topbar controls. */
-:global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-collapsed] {
-  --dsh-frame-leading-clearance: 72px;
-}
-
 /* The frame declares no window drag of its own: every chrome row owns the drag
    over its own box (ui-web base.css holds the one rule; the ui-theme app-region
    gate lists the rows). The ordering rule that replaces the old "band first"
@@ -209,8 +197,7 @@
    beside #root, which puts it after every drag row in document order. The Windows
    caption row above is the other platform's chrome and stays. */
 
-/* The seat itself: two 28px controls centered in the 52px app topbar. It sits
-   above column content and below frame overlays
+/* The optional leading seat sits above column content and below frame overlays
    (20) and the fullscreen right panel (40). The box subtracts itself from any
    window drag row beneath (Electron app-regions are geometry, not stacking). */
 .leadingSeat {
@@ -283,13 +270,7 @@
 }
 
 .frame[data-sidebar-drawer] {
-  --dsh-frame-leading-clearance: 84px;
   overflow: clip;
-}
-
-:global(html:not([data-platform])) .frame[data-sidebar-drawer] {
-  /* 12px seat offset + 28px opener + 8px gap; Desktop keeps room for two controls. */
-  --dsh-frame-leading-clearance: 48px;
 }
 
 .frame[data-sidebar-drawer] .mainPanel[data-global-panel] {
@@ -340,19 +321,6 @@
 .frame[data-sidebar-drawer]:not([data-sidebar-collapsed]) .drawerMask {
   opacity: 1;
   pointer-events: auto;
-}
-
-.frame[data-sidebar-drawer] .leadingSeat {
-  top: 11px;
-  left: 12px;
-}
-
-:global([data-platform='darwin']) .frame[data-sidebar-drawer] {
-  --dsh-frame-leading-clearance: 72px;
-}
-
-:global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-drawer] {
-  --dsh-frame-leading-clearance: 72px;
 }
 
 @media (prefers-reduced-motion: reduce) {

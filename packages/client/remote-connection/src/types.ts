@@ -57,13 +57,23 @@ export interface BrowserLoginOption {
   readonly label: Readonly<{ en: string; zh: string }>
 }
 
-/** Inputs for issuing the owner browser cookie after a trusted external login completes. */
+/** Stable claim signed into a browser cookie after Host-side identity verification. */
+export interface RemoteBrowserPrincipal {
+  /** Principal kind registered by the Host plugin that verified the identity. */
+  readonly kind: string
+  /** Stable identity within that principal kind. */
+  readonly subject: string
+}
+
+/** Inputs for issuing an authenticated browser cookie after a trusted external login completes. */
 export interface BrowserLoginCompletion {
   readonly request: { readonly headers: { readonly host?: string | undefined } }
   readonly response: {
     readonly headersSent: boolean
     setHeader(name: string, value: string): unknown
   }
+  /** Host-verified claim bound to the signed cookie and reconstructed as a Peer principal. */
+  readonly principal: RemoteBrowserPrincipal
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {

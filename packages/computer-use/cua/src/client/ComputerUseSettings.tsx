@@ -29,13 +29,18 @@ export function ComputerUseControl(props: PermissionPanelProps & {
   const [error, setError] = useState<string | null>(null)
   const save = useCallback(async (enabled: boolean) => {
     setError(null)
+    if (enabled && !props.desktopApp) {
+      setSetup(false)
+      setError(t('desktopOnly'))
+      return
+    }
     try {
       if (await setEnabled(enabled)) setSetup(enabled)
       else setError(t('inputNotSaved'))
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error))
     }
-  }, [setEnabled, t])
+  }, [props.desktopApp, setEnabled, t])
   const change = useCallback((enabled: boolean) => { void save(enabled) }, [save])
   const dismiss = useCallback(() => { setSetup(false) }, [])
   const show = useCallback(() => { setSetup(false); openDetails() }, [openDetails])

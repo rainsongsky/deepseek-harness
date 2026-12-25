@@ -220,7 +220,7 @@ it('renews the same Remote Peer on approved pairing when the browser still holds
   const original = admit(first)
   expect(original).toHaveProperty('peer')
   const renewed = await collect(first)
-  expect(renewed).toMatch(/^dsh-remote-.*=v3\./u)
+  expect(renewed).toMatch(/^dsh-remote-.*=v4\./u)
   expect(admit(renewed)).toEqual(original)
 })
 

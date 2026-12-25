@@ -560,7 +560,7 @@ describe('model-relative reference budgets', () => {
     expect(size).toBeLessThanOrEqual(expected)
     expect(size).toBeGreaterThan(expected - 4)
     if ('maxReferenceBytes' in config) expect(resolve).not.toHaveBeenCalled()
-    else expect(resolve).toHaveBeenCalledWith('seed', 'seed', undefined)
+    else expect(resolve).toHaveBeenCalledWith('seed', 'seed', undefined, 'target')
   })
 
   it('uses the fixed pre-step route independently of the stored header and Agent options', async () => {
@@ -576,12 +576,12 @@ describe('model-relative reference budgets', () => {
     const firstContext = first.messages[1]
     if (firstContext === undefined) throw new Error('expected reference context')
     expect(bytes({ content: [], additionalContext: firstContext })).toBe(160_000)
-    expect(resolve).toHaveBeenLastCalledWith('selected', 'large', signal)
+    expect(resolve).toHaveBeenLastCalledWith('selected', 'large', signal, 'target')
     resolve.mockResolvedValue({ provider: 'selected', id: 'small', name: 'small', context: { contextWindow: 8_000 } })
     const second = await enter('small')
     if (second.kind !== 'enter' || second.messages[1] === undefined) throw new Error('expected reference context')
     expect(bytes({ content: [], additionalContext: second.messages[1] })).toBe(65_536)
-    expect(resolve).toHaveBeenLastCalledWith('selected', 'small', signal)
+    expect(resolve).toHaveBeenLastCalledWith('selected', 'small', signal, 'target')
   })
 
   it('uses the floor for absent capacity or service and ignores diagnostic assemblies', async () => {

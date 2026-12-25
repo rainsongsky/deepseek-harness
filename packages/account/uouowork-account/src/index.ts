@@ -1,19 +1,29 @@
 /** Host-owned Uouo Work login, tenant selection, profile photos, and bearer-backed model calls. */
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-client-remote-connection'
-import { credentialKey } from '@deepseek-ai/dsh-credentials'
+import type {} from '@deepseek-ai/dsh-api-remote-access'
+import type {} from '@deepseek-ai/dsh-client-connection'
+import type {} from '@deepseek-ai/dsh-workspace'
+import type { WorkspaceOwnerId, WorkspaceOwnerTenantId } from '@deepseek-ai/dsh-workspace/types'
+import { credentialKey, credentialKeyId, credentialKeyScope } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-credentials'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { WebAuthRequest } from '@deepseek-ai/dsh-host-webserver'
 import type RemoteConnection from '@deepseek-ai/dsh-client-remote-connection'
 import type { BrowserLoginProvider } from '@deepseek-ai/dsh-client-remote-connection'
+import { principalOf } from '@deepseek-ai/dsh-typert-protocol'
+import type { RemoteAccessBinding } from '@deepseek-ai/dsh-api-remote-access'
+import type { PrincipalMap } from '@deepseek-ai/dsh-typert-protocol'
+import type { PeerScope } from '@deepseek-ai/dsh-client-connection'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
-import { TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
+import { RemoteError, TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
 import Schema from '@deepseek-ai/schemastery'
 import { z, type ZodType } from 'zod'
 import { UouoAccountError } from './error.ts'
@@ -22,27 +32,51 @@ import { LAST_LOGIN_EMAIL_KEY, loginHintDomainSpec, loginHintEmailSchema } from 
 import {
   authorizationToken, bearerHeaders, capabilityCatalogSchema, capabilityEnvelopeSchema, completionSchema,
   accountPreferencesEnvelopeSchema, accountPreferencesPatchSchema, avatarEnvelopeSchema, completionValue, encodeApiBody, exchangeSchema,
-  discardTaskMessageEventStream, errorName, isLoopback, modelCatalogSchema, parseCapabilityResult, platformErrorCode,
+  activeHostEnvelopeSchema, hostConnectionEnvelopeSchema, hostDirectoryEnvelopeSchema, hostLinkChallengeEnvelopeSchema,
+  officeSessionHandoffEnvelopeSchema,
+  DIRECT_EXECUTABLE_CAPABILITY_IDS, DIRECT_HARNESS_CONFIRMATION_CAPABILITY_IDS,
+  DIRECT_HUMAN_APPROVAL_CAPABILITY_IDS, DIRECT_WRITE_CAPABILITY_IDS,
+  discardTaskMessageEventStream, errorName, isLoopback, modelCatalogSchema, normalizeCapabilityId, parseCapabilityResult, platformErrorCode,
   supplyChainDecisionEnvelopeSchema, supplyChainFactsEnvelopeSchema, supplyChainRecordsEnvelopeSchema,
   supplyChainRecordCreateEnvelopeSchema,
   supplyChainTransferProposalEnvelopeSchema, supplyChainProcurementProposalEnvelopeSchema, taskHandoffEnvelopeSchema,
   supplyChainTransferExecutionEnvelopeSchema, supplyChainProcurementExecutionEnvelopeSchema,
   supplyChainExecutionReceiptEnvelopeSchema,
-  resolveOrigin, revokeSchema, sameSecret, taskMessageIdempotencyKey, tenantListSchema, writeCallback, writeSuccessfulCallback,
+  resolveOrigin, revokeSchema, sameSecret, taskMessageIdempotencyKey, tenantListSchema, writeCallback,
+  writeDesktopAuthorizationCallback, writeSuccessfulCallback,
+  type CallbackErrorPageOptions,
 } from './protocol.ts'
 import type {
-  UouoAccountSnapshot, UouoAccountUpdate, UouoCapability, UouoCapabilityCatalog, UouoCapabilityResult,
+  UouoAccountScopeId, UouoAccountSnapshot, UouoAccountUpdate, UouoCapability, UouoCapabilityCatalog, UouoCapabilityResult,
   UouoCompletion, UouoCompletionRequest, UouoLoginAttemptId, UouoLoginRequest, UouoModelCatalog,
   UouoAccountPreferences, UouoTenant, UouoTenantId, UouoUser, UouoUserId, UouoLogoutResult,
+  UouoHostConnection, UouoHostConnectionId, UouoHostDirectory, UouoHostLinkChallenge,
   UouoAgentTaskSummary, UouoTaskDomain, UouoSupplyChainDecisionSummary, UouoSupplyChainFacts,
   UouoSupplyChainRecordSummary, UouoSupplyChainTransferProposal, UouoSupplyChainTransferExecution,
   UouoSupplyChainProcurementProposal, UouoSupplyChainProcurementExecution, UouoSupplyChainExecutionReceipt,
+  UouoOfficeSessionHandoff,
 } from './types.ts'
 import { sessionTenantDomainSpec } from './session-tenants.ts'
 import type { UouoSessionTenantBinding } from './session-tenants.ts'
+import {
+  OWN_SESSION_ROLE, OWN_WORKSPACE_ROLE, OWNER_USER_ACCOUNT_SCOPE_ROLE, OWNER_USER_GLOBAL_ROLE,
+  USER_ACCOUNT_SCOPE_ROLE, USER_GLOBAL_ROLE,
+  USER_TENANT_GLOBAL_ROLE,
+  uouoworkAccountScopeId, workspaceBindingsForTenant,
+} from './access-roles.ts'
 
 export { UouoAccountError } from './error.ts'
 export type * from './types.ts'
+
+function avatarRemoteFailure(error: unknown, operation: 'read' | 'write'): RemoteError {
+  const accountError = error instanceof UouoAccountError ? error : undefined
+  const message = accountError?.message ?? (operation === 'read'
+    ? 'Uouo Work could not read the profile photo.'
+    : 'Uouo Work could not update the profile photo.')
+  return new RemoteError('uouowork-account/avatar-failed', message, {
+    operation, reason: accountError?.code ?? 'UOUO_API_FAILED',
+  }, { cause: error })
+}
 
 declare module '@deepseek-ai/cordis' {
   interface Context { uouoAccount: UouoWorkAccount }
@@ -58,8 +92,16 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface PrincipalMap {
+    /** Authenticated Uouo Work user represented by a signed browser cookie. */
+    'uouowork-user': { readonly kind: 'uouowork-user'; readonly userId: UouoUserId }
+  }
+}
+
 const CALLBACK_PATH = '/uouo/oauth/callback'
 const BROWSER_LOGIN_PATH = '/uouo/oauth/start'
+const CANCEL_PATH = '/uouo/oauth/cancel'
 const WEB_AGENT_QUERY_KEYS = ['dsh_client', 'dsh_surface', 'tenant_id'] as const
 const WEB_AGENT_TENANT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 const storedSessionSchema = z.object({
@@ -117,12 +159,19 @@ function retryAfterMs(value: string | null): number | undefined {
   return Number.isFinite(delay) && delay > 0 ? delay : undefined
 }
 
+/** Select the Uouo Work API defaults used by an unpackaged Desktop development Host. */
+const desktopDevelopment = process.env['DSH_DESKTOP_DEV_APP'] === '1'
+const defaultUouoOrigin = desktopDevelopment ? 'https://dev.uouo.work' : 'https://app.uouo.work'
+const defaultApiPathPrefix = desktopDevelopment ? '/platform-api' : ''
+
 /** Deployment origin and deadline for the Uouo Work Platform API. */
 export interface Config {
   /** HTTPS Uouo Work origin hosting the authorize page and API; defaults to production, while dev/test deployments use `https://dev.uouo.work`. */
   uouoOrigin?: string
   /** Advertised Web root used to build the OAuth callback URI; omitted for Desktop's loopback callback. */
   callbackBaseUrl?: string
+  /** Render the Desktop client handoff prompt after exchanging an OAuth code, even when `callbackBaseUrl` is set. */
+  desktopCallback?: boolean
   /** Path prefix for Platform API requests behind a local proxy; Office navigation uses the configured origin root. */
   apiPathPrefix?: string
   /** Permit HTTP only for a loopback development origin. */
@@ -135,9 +184,10 @@ export interface Config {
 
 /** Validated service configuration. */
 const Config = Schema.object({
-  uouoOrigin: Schema.string().default('https://app.uouo.work'),
+  uouoOrigin: Schema.string().default(defaultUouoOrigin),
   callbackBaseUrl: Schema.string(),
-  apiPathPrefix: Schema.string().pattern(/^(?:\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/u).default(''),
+  desktopCallback: Schema.boolean(),
+  apiPathPrefix: Schema.string().pattern(/^(?:\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/u).default(defaultApiPathPrefix),
   allowLoopbackHttp: Schema.boolean().default(false),
   requestTimeoutMs: Schema.number().min(1).max(120_000).default(30_000),
   modelCatalogCacheTtlMs: Schema.number().min(0).max(300_000).step(1).default(30_000),
@@ -148,24 +198,75 @@ interface LoginAttempt {
   readonly state: string
   readonly verifier: string
   readonly redirectUri: string
-  readonly purpose: 'account' | 'browser'
-  readonly browserUserId: UouoUserId | undefined
+  readonly purpose: 'account' | 'browser' | 'reauthentication'
+  readonly accountKey: string
   readonly browserReturnUrl: string | undefined
+  userId?: UouoUserId
   readonly controller: AbortController
   phase: 'waiting' | 'exchanging' | 'failed'
   message?: string
+}
+
+interface AccountState {
+  readonly key: string
+  readonly userId: UouoUserId | undefined
+  session: LoginSession | undefined
+  tenants: UouoTenant[]
+  activeTenantId: UouoTenantId | null
+  activeAttemptState: string | undefined
+  loginStartPending: boolean
+  readonly listeners: Set<() => void>
+  readonly activeCalls: Set<AbortController>
+  readonly modelCatalogCache: Map<UouoTenantId, CachedModelCatalog>
+  readonly modelCatalogRetryAt: Map<UouoTenantId, number>
+  readonly modelCatalogLoads: Map<UouoTenantId, Promise<UouoModelCatalog>>
+  preferenceWriteTail: Promise<void>
+  credentialWriteTail: Promise<void>
+  lifetime: AbortController
+  expiryTimer: NodeJS.Timeout | undefined
+  loginAt: number
+}
+
+const OWNER_ACCOUNT_KEY = 'owner'
+
+function createAccountState(key: string, userId: UouoUserId | undefined): AccountState {
+  return {
+    key, userId, session: undefined, tenants: [], activeTenantId: null, activeAttemptState: undefined,
+    loginStartPending: false, listeners: new Set(), activeCalls: new Set(), modelCatalogCache: new Map(),
+    modelCatalogRetryAt: new Map(), modelCatalogLoads: new Map(), preferenceWriteTail: Promise.resolve(),
+    credentialWriteTail: Promise.resolve(), lifetime: new AbortController(), expiryTimer: undefined, loginAt: 0,
+  }
+}
+
+function accountKeyForUser(userId: UouoUserId): string {
+  return `user:${userId}`
+}
+
+function userIdFromAccountKey(key: string): UouoUserId | undefined {
+  return key.startsWith('user:') ? brandString<UouoUserId>(key.slice('user:'.length)) : undefined
+}
+
+function loginHintKeyForUser(userId: UouoUserId): string {
+  return `user:${createHash('sha256').update(userId).digest('hex')}`
+}
+
+function sessionAccount<This extends UouoWorkAccount, Args extends [SessionId, ...unknown[]], Result>(
+  method: (this: This, ...args: Args) => Promise<Result>,
+  _context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Promise<Result>>,
+): (this: This, ...args: Args) => Promise<Result> {
+  return function (this: This, ...args: Args): Promise<Result> {
+    const [sessionId] = args
+    return this.withSessionAccount(sessionId, () => method.apply(this, args))
+  }
 }
 
 function hasLoginAttempt(attempt: LoginAttempt | undefined): boolean {
   return attempt !== undefined
 }
 
-function isActiveLoginAttempt(
-  current: LoginAttempt | undefined,
-  attempt: LoginAttempt,
-  closed: boolean,
-): boolean {
-  return current === attempt && !attempt.controller.signal.aborted && !closed
+/** Whether a live top-level Session has no conversation surface and can follow a newly selected tenant. */
+function isUnstartedTopLevelSession(session: Session): boolean {
+  return session.header.parentSession === undefined && session.surface.nodes.length === 0
 }
 
 interface LoginSession {
@@ -181,11 +282,12 @@ interface CachedModelCatalog {
 
 /**
  * Keeps the Platform bearer in Host memory and the Host credential store, synchronizes Matrix profile photos,
- * and binds task Sessions to the active tenant.
- * An unbound live Session is claimed for the active tenant when first used after sign-in.
+ * and binds task Sessions to a tenant. An unstarted top-level Session follows the active tenant until its first conversation content.
  */
 export class UouoWorkAccount extends TypertRemoteService {
-  static inject = ['agents', 'webServer', 'storageDomain', 'sessions', 'credentials']
+  static inject = [
+    'agents', 'webServer', 'storageDomain', 'sessions', 'credentials', 'remoteAccess', 'connection', 'workspaceRegistry',
+  ]
   static Config = Config
 
   private readonly origin: string
@@ -193,32 +295,147 @@ export class UouoWorkAccount extends TypertRemoteService {
   private readonly requestTimeout: number
   private readonly modelCatalogCacheTtl: number
   private readonly callbackBaseUrl: string | undefined
-  private readonly sessionCredentialKey: ReturnType<typeof credentialKey>
-  private attempt: LoginAttempt | undefined
-  private session: LoginSession | undefined
-  private tenants: UouoTenant[] = []
-  private activeTenantId: UouoTenantId | null = null
+  private readonly desktopCallback: boolean
+  private readonly ownerSessionCredentialKey: ReturnType<typeof credentialKey>
+  private readonly originKey: string
+  private readonly states = new Map<string, AccountState>()
+  private readonly accountScope = new AsyncLocalStorage<string>()
+  private readonly loginAttempts = new Map<string, LoginAttempt>()
+  private preferenceScope: { readonly userId: string; readonly tenantId: string | null; readonly origin: string } | undefined
+  private get sessionCredentialKey(): ReturnType<typeof credentialKey> { return this.credentialKeyForState(this.currentState()) }
+  private get attempt(): LoginAttempt | undefined {
+    const state = this.currentState()
+    return state.activeAttemptState === undefined ? undefined : this.loginAttempts.get(state.activeAttemptState)
+  }
+  private set attempt(attempt: LoginAttempt | undefined) {
+    const state = this.currentState()
+    if (attempt === undefined) {
+      if (state.activeAttemptState !== undefined) this.loginAttempts.delete(state.activeAttemptState)
+      state.activeAttemptState = undefined
+    } else {
+      state.activeAttemptState = attempt.state
+      this.loginAttempts.set(attempt.state, attempt)
+    }
+  }
+  private get session(): LoginSession | undefined { return this.currentState().session }
+  private set session(session: LoginSession | undefined) { this.currentState().session = session }
+  private get tenants(): UouoTenant[] { return this.currentState().tenants }
+  private set tenants(tenants: UouoTenant[]) { this.currentState().tenants = tenants }
+  private get activeTenantId(): UouoTenantId | null { return this.currentState().activeTenantId }
+  private set activeTenantId(tenantId: UouoTenantId | null) { this.currentState().activeTenantId = tenantId }
   private readonly sessionTenants = new Map<SessionId, UouoSessionTenantBinding>()
   private readonly bindingWrites = new Map<SessionId, Promise<void>>()
   private readonly unboundBindingClaims = new Map<SessionId, Promise<void>>()
   private readonly modelSelectionBindingClaims = new Map<SessionId, Promise<boolean>>()
   private readonly bindingFailures = new Set<SessionId>()
   private readonly bindingTableReady: Promise<KvTable<SessionId, UouoSessionTenantBinding>>
+  private readonly sessionCatalogReady: Promise<void>
   private readonly avatarTableReady: Promise<KvTable<UouoUserId, string> | null>
-  private readonly loginHintTableReady: Promise<KvTable<typeof LAST_LOGIN_EMAIL_KEY, string>>
-  private loginStartPending = false
+  private readonly loginHintTableReady: Promise<KvTable<string, string>>
   private remoteConnection: RemoteConnection | undefined
-  private readonly listeners = new Set<() => void>()
-  private readonly activeCalls = new Set<AbortController>()
-  private readonly modelCatalogCache = new Map<UouoTenantId, CachedModelCatalog>()
-  private readonly modelCatalogRetryAt = new Map<UouoTenantId, number>()
-  private readonly modelCatalogLoads = new Map<UouoTenantId, Promise<UouoModelCatalog>>()
-  private preferenceWriteTail: Promise<void> = Promise.resolve()
-  private credentialWriteTail: Promise<void> = Promise.resolve()
-  private lifetime = new AbortController()
-  private expiryTimer: NodeJS.Timeout | undefined
-  private loginAt = 0
+  private get loginStartPending(): boolean { return this.currentState().loginStartPending }
+  private set loginStartPending(value: boolean) { this.currentState().loginStartPending = value }
+  private get listeners(): Set<() => void> { return this.currentState().listeners }
+  private get activeCalls(): Set<AbortController> { return this.currentState().activeCalls }
+  private get modelCatalogCache(): Map<UouoTenantId, CachedModelCatalog> { return this.currentState().modelCatalogCache }
+  private get modelCatalogRetryAt(): Map<UouoTenantId, number> { return this.currentState().modelCatalogRetryAt }
+  private get modelCatalogLoads(): Map<UouoTenantId, Promise<UouoModelCatalog>> { return this.currentState().modelCatalogLoads }
+  private get preferenceWriteTail(): Promise<void> { return this.currentState().preferenceWriteTail }
+  private set preferenceWriteTail(value: Promise<void>) { this.currentState().preferenceWriteTail = value }
+  private get credentialWriteTail(): Promise<void> { return this.currentState().credentialWriteTail }
+  private set credentialWriteTail(value: Promise<void>) { this.currentState().credentialWriteTail = value }
+  private get lifetime(): AbortController { return this.currentState().lifetime }
+  private set lifetime(value: AbortController) { this.currentState().lifetime = value }
+  private get expiryTimer(): NodeJS.Timeout | undefined { return this.currentState().expiryTimer }
+  private set expiryTimer(value: NodeJS.Timeout | undefined) { this.currentState().expiryTimer = value }
+  private get loginAt(): number { return this.currentState().loginAt }
+  private set loginAt(value: number) { this.currentState().loginAt = value }
   private closed = false
+
+  /** Resolve the active tenant for one authenticated account without using caller-supplied tenant data.
+   * @param userId - verified Uouo Work account identifier from the Remote principal.
+   * @returns the current tenant and this account's issuing origin, or undefined when signed out or tenantless.
+   */
+  activeTenantForUser(userId: string): { readonly tenantId: UouoTenantId; readonly origin: string } | undefined {
+    const state = this.states.get(accountKeyForUser(brandString<UouoUserId>(userId)))
+    const tenantId = state?.activeTenantId
+    if (state?.session?.user.id !== userId || tenantId === null || tenantId === undefined
+      || !state.tenants.some(tenant => tenant.tenantId === tenantId)) return undefined
+    return { tenantId, origin: this.origin }
+  }
+
+  /**
+   * Resolve the legacy tenant of ownerless Host Workspaces for one active tenant.
+   * @param tenantId - active Uouo tenant id.
+   * @returns Workspace ids whose earliest bound Session belongs to the tenant.
+   */
+  ownerLegacyWorkspaceIds(tenantId: string): readonly string[] {
+    return this.ctx.workspaceRegistry.list()
+      .filter(workspace => workspace.ownerUserId === undefined && workspace.ownerTenantId === undefined
+        && workspace.ownerOrigin === undefined
+        && this.legacyOwnerWorkspaceTenantOf(workspace.sessionIds) === tenantId)
+      .map(workspace => workspace.id as string)
+  }
+
+  /**
+   * Resolve the stored owning Uouo account and tenant of one bound Session.
+   * @param sessionId - Session identity.
+   * @returns stored owner tuple, or undefined when the Session has no tenant binding.
+   */
+  sessionOwnerScope(sessionId: SessionId): { readonly userId: string; readonly tenantId: string; readonly origin: string } | undefined {
+    const binding = this.sessionTenants.get(sessionId)
+    if (binding === undefined || binding.userId.length === 0
+      || binding.tenantId.length === 0 || binding.origin.length === 0) return undefined
+    return { userId: binding.userId, tenantId: binding.tenantId, origin: binding.origin }
+  }
+
+  private legacyOwnerWorkspaceTenantOf(sessionIds: readonly SessionId[]): string | undefined {
+    let earliest: UouoSessionTenantBinding | undefined
+    for (const sessionId of sessionIds) {
+      const binding = this.sessionTenants.get(sessionId)
+      if (binding?.tenantId === undefined) continue
+      if (earliest === undefined || binding.createdAt < earliest.createdAt) earliest = binding
+    }
+    return earliest?.tenantId
+  }
+
+  /**
+   * Resolve the signed-in Host owner account's Uouo identity and active tenant.
+   * @returns the signed-in user, active tenant or null when tenantless, and issuing origin; undefined before any Uouo sign-in.
+   */
+  activeOwnerScope(): { readonly userId: UouoUserId; readonly tenantId: UouoTenantId | null; readonly origin: string } | undefined {
+    const state = this.states.get(OWNER_ACCOUNT_KEY)
+    if (state?.session === undefined) return undefined
+    const tenantId = state.activeTenantId
+    const active = tenantId !== null && state.tenants.some(tenant => tenant.tenantId === tenantId) ? tenantId : null
+    return { userId: state.session.user.id, tenantId: active, origin: this.origin }
+  }
+
+  /**
+   * Resolve the account and tenant of the most recent account-scope transition for scoped preferences.
+   * @returns the last active user, tenant or null, and issuing origin; undefined before any sign-in selects a tenant.
+   */
+  activeSettingsScope(): { readonly userId: string; readonly tenantId: string | null; readonly origin: string } | undefined {
+    return this.preferenceScope
+  }
+
+  /** Whether the Host call acts for the signed-in Host owner account, including its Uouo browser login. */
+  private legacyOwnerAccount(): boolean {
+    const principal = principalOf(this.ctx.invocation)
+    const owner = this.activeOwnerScope()
+    if (owner === undefined || owner.origin !== this.origin) return false
+    if (principal === undefined) {
+      if (this.currentOwnerKind() === 'owner') return true
+      const userId = this.currentState().userId
+      return userId !== undefined && owner.userId === userId
+    }
+    return principal.kind === 'uouowork-user' && owner.userId === principal.userId
+  }
+
+  /** Whether one Session belongs to the legacy Host Workspace accessible to the current owner identity. */
+  private legacyOwnerSessionFor(sessionId: SessionId): boolean {
+    return this.legacyOwnerAccount() && this.isLegacyOwnerWorkspaceSession(sessionId)
+  }
 
   /** @param ctx - Host context providing the local callback server. @param config - Uouo Work deployment options. */
   constructor(ctx: Context, config: Config = {}) {
@@ -229,10 +446,13 @@ export class UouoWorkAccount extends TypertRemoteService {
     this.requestTimeout = resolved.requestTimeoutMs
     this.modelCatalogCacheTtl = resolved.modelCatalogCacheTtlMs
     this.callbackBaseUrl = resolved.callbackBaseUrl
-    const originKey = createHash('sha256').update(this.origin).digest('hex')
-    this.sessionCredentialKey = credentialKey('uouowork-account', `session-${originKey}`)
+    this.desktopCallback = resolved.desktopCallback ?? resolved.callbackBaseUrl === undefined
+    this.originKey = createHash('sha256').update(this.origin).digest('hex')
+    this.ownerSessionCredentialKey = credentialKey('uouowork-account', `session-${this.originKey}`)
+    this.states.set(OWNER_ACCOUNT_KEY, createAccountState(OWNER_ACCOUNT_KEY, undefined))
     const bindingDomainReady = ctx.storageDomain.open(sessionTenantDomainSpec)
     this.bindingTableReady = bindingDomainReady.then(domain => domain.table('sessions'))
+    this.sessionCatalogReady = Promise.resolve().then(() => this.restoreStoredSession())
     ctx.effect(async () => {
       const domain = await bindingDomainReady
       return async () => { await domain.close() }
@@ -260,35 +480,300 @@ export class UouoWorkAccount extends TypertRemoteService {
       kind: 'exact', path: CALLBACK_PATH, auth: 'anonymous',
       handler: (request, response) => this.handleCallback(request, response),
     }), 'uouowork-account: OAuth callback')
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact', path: CANCEL_PATH, auth: 'anonymous',
+      handler: (request, response) => { void this.handleCancel(request, response) },
+    }), 'uouowork-account: OAuth cancel')
     // The one-time callback is the only cross-site top-level navigation admitted by this service.
     ctx.on('webserver/authorize', (request, policy) => {
       if (policy !== 'anonymous') return
       if (request.url.pathname === CALLBACK_PATH) return this.admitOAuthCallback(request)
       if (request.url.pathname === BROWSER_LOGIN_PATH) return this.admitBrowserLoginStart(request)
     }, { global: true, prepend: true })
-    ctx.inject(['remoteConnection', 'webServer'], (remoteCtx) => {
+    ctx.inject(['remoteConnection', 'webServer', 'connection'], (remoteCtx) => {
       this.remoteConnection = remoteCtx.remoteConnection
       remoteCtx.effect(() => {
         const unregisterProvider = remoteCtx.remoteConnection.registerLoginProvider(browserLoginProvider)
+        const unregisterPrincipal = remoteCtx.remoteConnection.registerPrincipalProvider('uouowork-user', (subject): PeerScope => {
+          if (subject.length === 0) throw this.signedOutError()
+          const userId = brandString<UouoUserId>(subject)
+          return remoteCtx.connection.createPeer({ principal: { kind: 'uouowork-user', userId } })
+        })
         const unregisterRoute = remoteCtx.webServer.register({
           kind: 'exact', path: BROWSER_LOGIN_PATH, auth: 'anonymous',
           handler: (request, response) => { void this.handleBrowserLoginStart(request, response) },
         })
         return () => {
           unregisterRoute()
+          unregisterPrincipal()
           unregisterProvider()
           if (this.remoteConnection === remoteCtx.remoteConnection) this.remoteConnection = undefined
         }
       }, 'uouowork-account: browser login entry')
     })
+    ctx.effect(() => ctx.remoteAccess.registerPolicy('uouowork-user', {
+      bindings: principal => this.bindingsForUser(principal),
+      requiredResources: principal => this.requiredResourcesForUser(principal.userId),
+    }), 'uouowork-account: per-user and tenant Remote access')
     ctx.on('session/created', (session) =>{  this.bindNewSession(session) })
     ctx.on('session/disposed', (session) =>{  this.releaseSessionBinding(session) })
-    ctx.effect(() => this.restoreStoredSession().then(() => () => {
+    const withAccountKey = this.withAccountKey.bind(this)
+    const sessionVisibleInActiveTenant = this.sessionVisibleInActiveTenant.bind(this)
+    ctx.effect(() => ctx.on('api-session/list-visible', function (this: unknown, sessionId: SessionId, next: () => boolean) {
+      // The waterfall dispatches with the calling Context as `this`; the listener's
+      // lexical `this` would otherwise be the registration Context (no Remote principal).
+      const caller = this as Context | null
+      let invocation: Parameters<typeof principalOf>[0]
+      try {
+        invocation = caller?.invocation
+      } catch {
+        invocation = undefined
+      }
+      const principal = principalOf(invocation)
+      const accountKey = principal?.kind === 'uouowork-user'
+        ? accountKeyForUser(principal.userId)
+        : OWNER_ACCOUNT_KEY
+      return withAccountKey(accountKey, () => sessionVisibleInActiveTenant(sessionId)) ? next() : false
+    }), 'uouowork-account: tenant-scoped Session catalog')
+    ctx.effect(() => this.sessionCatalogReady.then(() => () => {
       this.closed = true
-      this.cancelAttempt()
-      this.clearLocalSession()
-      this.changed()
+      for (const attempt of [...this.loginAttempts.values()]) this.cancelAttempt(attempt)
+      for (const state of this.states.values()) {
+        this.withAccountKey(state.key, () => {
+          this.clearLocalSession()
+          this.changed()
+        })
+      }
     }), 'uouowork-account: session lifetime')
+  }
+
+  /**
+   * Wait for restored account credentials and durable Session bindings before building account-scoped catalogs.
+   * @returns completion of initial account and Session ownership restoration.
+   */
+  waitForSessionCatalogReady(): Promise<void> {
+    return this.sessionCatalogReady
+  }
+
+  private currentAccountKey(): string {
+    const scoped = this.accountScope.getStore()
+    if (scoped !== undefined) return scoped
+    const principal = principalOf(this.ctx.invocation)
+    if (principal === undefined) return OWNER_ACCOUNT_KEY
+    if (principal.kind === 'uouowork-user') return accountKeyForUser(principal.userId)
+    throw new UouoAccountError('This Remote identity cannot use a Uouo Work account.', 'UOUO_SIGN_IN_REQUIRED')
+  }
+
+  private currentState(): AccountState {
+    const key = this.currentAccountKey()
+    let state = this.states.get(key)
+    if (state === undefined) {
+      const userId = userIdFromAccountKey(key)
+      if (userId === undefined) throw new UouoAccountError('This Remote identity cannot use a Uouo Work account.', 'UOUO_SIGN_IN_REQUIRED')
+      state = createAccountState(key, userId)
+      this.states.set(key, state)
+    }
+    return state
+  }
+
+  private withAccountKey<T>(key: string, run: () => T): T {
+    return this.accountScope.run(key, run)
+  }
+
+  /** Run a Session operation under the owner recorded by its durable tenant binding.
+   * @param sessionId - Session whose stored owner and tenant select the account.
+   * @param run - operation that reads the selected account state.
+   * @returns the operation result after it settles under that account.
+   * @throws when the Session binding, account grant, or deployment origin does not match.
+   */
+  async withSessionAccount<T>(sessionId: SessionId, run: () => Promise<T>): Promise<T> {
+    const binding = await this.storedBindingFor(sessionId)
+    const principal = principalOf(this.ctx.invocation)
+    if (binding === undefined && this.ctx.invocation === undefined) throw this.unboundSessionError()
+    let key: string
+    const legacyOwnerSession = this.legacyOwnerSessionFor(sessionId)
+    if (principal === undefined) {
+      key = binding === undefined
+        ? (legacyOwnerSession ? OWNER_ACCOUNT_KEY : this.currentAccountKey())
+        : binding.ownerKind === undefined || binding.ownerKind === 'owner'
+          ? OWNER_ACCOUNT_KEY : accountKeyForUser(binding.userId)
+    } else if (principal.kind === 'uouowork-user') {
+      key = accountKeyForUser(principal.userId)
+    } else {
+      throw this.unboundSessionError()
+    }
+    const session = this.withAccountKey(key, () => this.currentState().session)
+    if (session === undefined) throw this.signedOutError()
+    if (binding !== undefined && !legacyOwnerSession) {
+      const ownerSession = key === OWNER_ACCOUNT_KEY
+      if (!(ownerSession
+        ? binding.ownerKind === undefined || binding.ownerKind === 'owner' || binding.ownerKind === 'uouowork-user'
+        : binding.ownerKind === 'uouowork-user')
+        || binding.userId !== session.user.id || binding.origin !== this.origin) {
+        throw this.unboundSessionError()
+      }
+    } else if (binding === undefined) {
+      const live = this.ctx.sessions.get(sessionId)
+      if (live === undefined || live.header.createdAt <= this.withAccountKey(key, () => this.currentState().loginAt)) {
+        throw this.unboundSessionError()
+      }
+    }
+    return this.withAccountKey(key, run)
+  }
+
+  /**
+   * Bind a new top-level Session to the principal on the current Host call.
+   * @param sessionId - live Session just created by the calling Host handler.
+   * @returns resolution after the binding is durable. An owner Session remains unbound when no Uouo account or tenant is selected.
+   * @throws when a Uouo user has no active account or tenant, the Session is not new and top-level,
+   * or an existing binding belongs to another account.
+   */
+  async bindSessionForCurrentAccount(sessionId: SessionId): Promise<void> {
+    const invocation = this.ctx.invocation
+    const principal = principalOf(invocation)
+    let key: string
+    if (principal === undefined) {
+      if (invocation !== undefined && invocation.peer.principal.kind !== 'owner') throw this.unboundSessionError()
+      key = OWNER_ACCOUNT_KEY
+    } else if (principal.kind === 'uouowork-user') {
+      key = accountKeyForUser(principal.userId)
+    } else {
+      throw this.unboundSessionError()
+    }
+    try {
+      await this.withAccountKey(key, async () => {
+        const session = this.ctx.sessions.get(sessionId)
+        if (session === undefined) throw this.unboundSessionError()
+        const binding = await this.storedBindingFor(sessionId)
+        if (binding !== undefined) {
+          if (!this.bindingMatchesCurrentAccount(binding, this.isLegacyOwnerWorkspaceSession(sessionId))) {
+            throw this.unboundSessionError()
+          }
+          this.sessionTenants.set(sessionId, binding)
+          if (binding.ownerKind === 'uouowork-user') {
+            this.invalidateUserAccess(binding.userId)
+            this.notifyWorkspaceAccessScopeChanged()
+          }
+          return
+        }
+        if (session.header.parentSession !== undefined) throw this.unboundSessionError()
+        if (this.session === undefined && this.currentOwnerKind() === 'owner') return
+        const account = this.requireSession()
+        const tenantId = this.activeTenantId
+        if (tenantId === null) {
+          if (this.currentOwnerKind() === 'owner') return
+          throw new UouoAccountError('Select a Uouo Work tenant before creating a tenant-bound Session.', 'UOUO_TENANT_UNAVAILABLE')
+        }
+        this.persistSessionBinding(session, {
+          userId: account.user.id,
+          ownerKind: this.currentOwnerKind(),
+          tenantId,
+          origin: this.origin,
+          createdAt: session.header.createdAt,
+        })
+        await this.awaitBindingWrite(sessionId)
+      })
+    } catch (error: unknown) {
+      if (error instanceof UouoAccountError && error.code === 'UOUO_SESSION_UNBOUND') {
+        throw new RemoteError('session/account-unbound', error.message, {}, { cause: error })
+      }
+      throw error
+    }
+  }
+
+  private credentialKeyForState(state: AccountState): ReturnType<typeof credentialKey> {
+    if (state.userId === undefined) return this.ownerSessionCredentialKey
+    const userKey = createHash('sha256').update(state.userId).digest('hex')
+    return credentialKey('uouowork-account', `session-${this.originKey}-${userKey}`)
+  }
+
+  private bindingsForUser(principal: PrincipalMap['uouowork-user']): readonly RemoteAccessBinding[] {
+    const bindings: RemoteAccessBinding[] = [{ role: USER_GLOBAL_ROLE, resource: { kind: 'global' } }]
+    const tenant = this.activeTenantForUser(principal.userId)
+    if (tenant === undefined) return bindings
+    bindings.push({ role: USER_TENANT_GLOBAL_ROLE, resource: { kind: 'global' } })
+    bindings.push({
+      role: USER_ACCOUNT_SCOPE_ROLE,
+      resource: { kind: 'uouoworkAccountScope', id: uouoworkAccountScopeId(principal.userId, tenant.tenantId, tenant.origin) },
+    })
+    bindings.push(...workspaceBindingsForTenant(
+      this.ctx.workspaceRegistry.list(),
+      brandString<WorkspaceOwnerId>(principal.userId),
+      brandString<WorkspaceOwnerTenantId>(tenant.tenantId),
+      tenant.origin,
+    ))
+    const seenSessions = new Set<string>()
+    const owner = this.activeOwnerScope()
+    if (owner !== undefined && owner.userId === principal.userId && owner.origin === tenant.origin) {
+      bindings.push({ role: OWNER_USER_GLOBAL_ROLE, resource: { kind: 'global' } })
+      bindings.push({
+        role: OWNER_USER_ACCOUNT_SCOPE_ROLE,
+        resource: {
+          kind: 'uouoworkAccountScope',
+          id: uouoworkAccountScopeId(principal.userId, tenant.tenantId, tenant.origin),
+        },
+      })
+      const legacyIds = new Set(this.ownerLegacyWorkspaceIds(tenant.tenantId))
+      for (const workspace of this.ctx.workspaceRegistry.list()) {
+        if (!legacyIds.has(workspace.id)) continue
+        bindings.push({ role: OWN_WORKSPACE_ROLE, resource: { kind: 'workspace', id: workspace.id } })
+        for (const sessionId of workspace.sessionIds) {
+          if (seenSessions.has(sessionId)) continue
+          const binding = this.sessionTenants.get(sessionId)
+          if (binding !== undefined && binding.tenantId !== tenant.tenantId) continue
+          seenSessions.add(sessionId)
+          bindings.push({ role: OWN_SESSION_ROLE, resource: { kind: 'session', id: sessionId } })
+        }
+      }
+    }
+    for (const [sessionId, binding] of this.sessionTenants) {
+      if (seenSessions.has(sessionId)) continue
+      if (binding.ownerKind === 'uouowork-user' && binding.userId === principal.userId
+        && binding.origin === tenant.origin && binding.tenantId === tenant.tenantId) {
+        bindings.push({ role: OWN_SESSION_ROLE, resource: { kind: 'session', id: sessionId } })
+      }
+    }
+    return bindings
+  }
+
+  /** Require the active tenant's verified account scope for every call and forwarded event. */
+  private requiredResourcesForUser(userId: UouoUserId): readonly { readonly kind: 'uouoworkAccountScope'; readonly id: UouoAccountScopeId }[] {
+    const tenant = this.activeTenantForUser(userId)
+    return tenant === undefined ? [] : [{
+      kind: 'uouoworkAccountScope',
+      id: uouoworkAccountScopeId(userId, tenant.tenantId, tenant.origin),
+    }]
+  }
+
+  private invalidateUserAccess(userId: UouoUserId): void {
+    this.ctx.remoteAccess.invalidate({ kind: 'uouowork-user', userId })
+  }
+
+  /** Replace a follower's filtered Workspace baseline after its Session access changed. */
+  private notifyWorkspaceAccessScopeChanged(): void {
+    try {
+      this.ctx.emit('workspace/access-scope-changed')
+    } catch (error) {
+      this.ctx.logger.warn(`uouowork-account: Workspace access refresh failed (${errorName(error)})`)
+    }
+  }
+
+  private currentOwnerKind(): UouoSessionTenantBinding['ownerKind'] {
+    return this.currentState().userId === undefined ? 'owner' : 'uouowork-user'
+  }
+
+  private bindingMatchesCurrentAccount(binding: UouoSessionTenantBinding, legacyOwnerSession = false): boolean {
+    const state = this.currentState()
+    if (legacyOwnerSession && state.session !== undefined) return true
+    if (binding.userId !== state.session?.user.id || binding.origin !== this.origin) return false
+    if (this.currentOwnerKind() === 'owner') {
+      return binding.ownerKind === undefined || binding.ownerKind === 'owner' || binding.ownerKind === 'uouowork-user'
+    }
+    return binding.ownerKind === 'uouowork-user'
+  }
+
+  private isAttemptActive(attempt: LoginAttempt): boolean {
+    return this.loginAttempts.get(attempt.state) === attempt && !attempt.controller.signal.aborted && !this.closed
   }
 
   /**
@@ -308,15 +793,20 @@ export class UouoWorkAccount extends TypertRemoteService {
    */
   @Remote
   async getAvatar(userId: UouoUserId): Promise<string | null> {
-    const session = this.requireSession()
-    if (session.user.id !== userId) throw this.signedOutError()
-    await this.clearLegacyAvatarOverride(session.user.id)
-    const response = await this.requestJson('/api/v1/harness/avatar', {
-      headers: bearerHeaders(session.token),
-      signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.requestTimeout)]),
-    }, avatarEnvelopeSchema)
-    if (this.session !== session) throw this.signedOutError()
-    return response.data.avatar
+    try {
+      const session = this.requireSession()
+      if (session.user.id !== userId) throw this.signedOutError()
+      await this.clearLegacyAvatarOverride(session.user.id)
+      const response = await this.requestJson('/api/v1/harness/avatar', {
+        headers: bearerHeaders(session.token),
+        signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.requestTimeout)]),
+      }, avatarEnvelopeSchema)
+      if (this.session !== session) throw this.signedOutError()
+      return response.data.avatar
+    } catch (error) {
+      this.ctx.logger.warn(`uouowork-account: profile avatar read failed (${errorName(error)})`)
+      throw avatarRemoteFailure(error, 'read')
+    }
   }
 
   /**
@@ -328,22 +818,27 @@ export class UouoWorkAccount extends TypertRemoteService {
    */
   @Remote
   async setAvatar(userId: UouoUserId, value: string | null): Promise<string | null> {
-    const session = this.requireSession()
-    if (session.user.id !== userId) throw this.signedOutError()
-    const parsed = value === null ? null : avatarDataUrlSchema.safeParse(value)
-    if (parsed !== null && !parsed.success) {
-      throw new UouoAccountError('The profile image must be a bounded PNG, JPEG, or WebP data URL.', 'UOUO_AVATAR_INVALID')
+    try {
+      const session = this.requireSession()
+      if (session.user.id !== userId) throw this.signedOutError()
+      const parsed = value === null ? null : avatarDataUrlSchema.safeParse(value)
+      if (parsed !== null && !parsed.success) {
+        throw new UouoAccountError('The profile image must be a bounded PNG, JPEG, or WebP data URL.', 'UOUO_AVATAR_INVALID')
+      }
+      const avatar = parsed === null ? null : parsed.data
+      const response = await this.requestJson('/api/v1/harness/avatar', {
+        method: 'PUT',
+        headers: { ...bearerHeaders(session.token), 'content-type': 'application/json' },
+        body: JSON.stringify({ image: avatar }),
+        signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.requestTimeout)]),
+      }, avatarEnvelopeSchema)
+      if (this.session !== session) throw this.signedOutError()
+      await this.clearLegacyAvatarOverride(session.user.id)
+      return response.data.avatar
+    } catch (error) {
+      this.ctx.logger.warn(`uouowork-account: profile avatar update failed (${errorName(error)})`)
+      throw avatarRemoteFailure(error, 'write')
     }
-    const avatar = parsed === null ? null : parsed.data
-    const response = await this.requestJson('/api/v1/harness/avatar', {
-      method: 'PUT',
-      headers: { ...bearerHeaders(session.token), 'content-type': 'application/json' },
-      body: JSON.stringify({ image: avatar }),
-      signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.requestTimeout)]),
-    }, avatarEnvelopeSchema)
-    if (this.session !== session) throw this.signedOutError()
-    await this.clearLegacyAvatarOverride(session.user.id)
-    return response.data.avatar
   }
 
   /**
@@ -396,12 +891,163 @@ export class UouoWorkAccount extends TypertRemoteService {
   }
 
   /**
+   * Read the linked DSH Hosts for one active tenant membership.
+   * @param userId - expected signed-in Uouo Work account identifier.
+   * @param tenantId - active tenant whose linked Hosts are listed.
+   * @returns linked endpoints and the account's selected Host for that tenant.
+   */
+  @Remote
+  async listHostConnections(userId: UouoUserId, tenantId: UouoTenantId): Promise<UouoHostDirectory> {
+    const session = this.requireSession()
+    if (session.user.id !== userId) throw this.signedOutError()
+    this.requireHostTenant(tenantId)
+    const query = new URLSearchParams({ tenant_id: tenantId })
+    const response = await this.requestJson(`/api/v1/harness/hosts?${query}`, {
+      headers: bearerHeaders(session.token), signal: this.lifetime.signal,
+    }, hostDirectoryEnvelopeSchema)
+    if (this.session !== session) throw this.signedOutError()
+    return response.data
+  }
+
+  /**
+   * Rename an existing Host connection without changing its endpoint or execution location.
+   * @param userId - expected signed-in Uouo Work account identifier.
+   * @param tenantId - active tenant that owns the link.
+   * @param hostId - existing account-and-tenant Host connection.
+   * @param name - new display name.
+   * @returns saved Host connection without credentials.
+   */
+  @Remote
+  async renameHostConnection(userId: UouoUserId, tenantId: UouoTenantId,
+    hostId: UouoHostConnectionId, name: string): Promise<UouoHostConnection> {
+    const session = this.requireSession()
+    if (session.user.id !== userId) throw this.signedOutError()
+    this.requireHostTenant(tenantId)
+    const response = await this.requestJson(`/api/v1/harness/hosts/${hostId}`, {
+      method: 'PATCH', headers: { ...bearerHeaders(session.token), 'content-type': 'application/json' },
+      body: encodeApiBody({ tenant_id: tenantId, name }), signal: this.lifetime.signal,
+    }, hostConnectionEnvelopeSchema)
+    if (this.session !== session) throw this.signedOutError()
+    return response.data
+  }
+
+  /**
+   * Create a one-time request that a candidate Host can consume after password reauthentication.
+   * @param userId - expected signed-in Uouo Work account identifier.
+   * @param tenantId - active tenant that owns the pending link.
+   * @param input - requested Host name, origin and execution location.
+   * @returns a short-lived opaque token to pass to the candidate Host in a URL fragment.
+   */
+  @Remote
+  async createHostLinkChallenge(userId: UouoUserId, tenantId: UouoTenantId,
+    input: { readonly name: string; readonly endpoint: string; readonly kind: 'cloud' | 'desktop' }): Promise<UouoHostLinkChallenge> {
+    const session = this.requireSession()
+    if (session.user.id !== userId) throw this.signedOutError()
+    this.requireHostTenant(tenantId)
+    const response = await this.requestJson('/api/v1/harness/hosts/challenges', {
+      method: 'POST', headers: { ...bearerHeaders(session.token), 'content-type': 'application/json' },
+      body: encodeApiBody({ tenant_id: tenantId, name: input.name, endpoint: input.endpoint, kind: input.kind }),
+      signal: this.lifetime.signal,
+    }, hostLinkChallengeEnvelopeSchema)
+    if (this.session !== session) throw this.signedOutError()
+    return response.data
+  }
+
+  /**
+   * Complete a pending Host link using the fresh Harness session created by password reauthentication.
+   * @param userId - expected signed-in Uouo Work account identifier.
+   * @param tenantId - tenant to verify and associate with the candidate Host.
+   * @param token - opaque, short-lived token issued by createHostLinkChallenge.
+   * @returns the Host connection that the account may now select.
+   */
+  @Remote
+  async completeHostLinkChallenge(userId: UouoUserId, tenantId: UouoTenantId, token: string): Promise<UouoHostConnection> {
+    const session = this.requireSession()
+    if (session.user.id !== userId) throw this.signedOutError()
+    this.requireHostTenant(tenantId)
+    if (!/^[A-Za-z0-9_-]{43}$/u.test(token)) {
+      throw new UouoAccountError('The Host authentication request is invalid or expired.', 'UOUO_HOST_CHALLENGE_INVALID')
+    }
+    const response = await this.requestJson('/api/v1/harness/hosts/challenges/complete', {
+      method: 'POST', headers: { ...bearerHeaders(session.token), 'content-type': 'application/json' },
+      body: encodeApiBody({ tenant_id: tenantId, token }), signal: this.lifetime.signal,
+    }, hostConnectionEnvelopeSchema)
+    if (this.session !== session) throw this.signedOutError()
+    return response.data
+  }
+
+  /**
+   * Select one linked Host as the account's active Host for the tenant.
+   * @param userId - expected signed-in Uouo Work account identifier.
+   * @param tenantId - tenant that owns the selected link.
+   * @param hostId - Host connection returned by listHostConnections.
+   * @returns the selected account-level Host ID.
+   */
+  @Remote
+  async selectHostConnection(userId: UouoUserId, tenantId: UouoTenantId,
+    hostId: UouoHostConnectionId): Promise<UouoHostConnectionId> {
+    const session = this.requireSession()
+    if (session.user.id !== userId) throw this.signedOutError()
+    this.requireHostTenant(tenantId)
+    const query = new URLSearchParams({ tenant_id: tenantId })
+    const response = await this.requestJson(`/api/v1/harness/hosts/${hostId}/active?${query}`, {
+      method: 'PUT', headers: { ...bearerHeaders(session.token), 'content-type': 'application/json' },
+      body: '{}', signal: this.lifetime.signal,
+    }, activeHostEnvelopeSchema)
+    if (this.session !== session) throw this.signedOutError()
+    return brandString<UouoHostConnectionId>(response.data.activeHostId)
+  }
+
+  /**
+   * Unlink a Host from one tenant without deleting its data.
+   * @param userId - expected signed-in Uouo Work account identifier.
+   * @param tenantId - tenant that owns the link.
+   * @param hostId - Host connection returned by listHostConnections.
+   * @returns void after the registry confirms removal.
+   */
+  @Remote
+  async unlinkHostConnection(userId: UouoUserId, tenantId: UouoTenantId, hostId: UouoHostConnectionId): Promise<void> {
+    const session = this.requireSession()
+    if (session.user.id !== userId) throw this.signedOutError()
+    this.requireHostTenant(tenantId)
+    const query = new URLSearchParams({ tenant_id: tenantId })
+    const response = await this.requestJson(`/api/v1/harness/hosts/${hostId}?${query}`, {
+      method: 'DELETE', headers: bearerHeaders(session.token), signal: this.lifetime.signal,
+    }, z.object({ success: z.literal(true), data: z.object({ removed: z.literal(true) }).strict() }).strict())
+    if (this.session !== session || !response.data.removed) throw this.signedOutError()
+  }
+
+  private requireHostTenant(tenantId: UouoTenantId): void {
+    if (!this.tenants.some(tenant => tenant.tenantId === tenantId)) {
+      throw new UouoAccountError('Choose an active tenant before managing Host connections.', 'UOUO_TENANT_UNAVAILABLE')
+    }
+  }
+
+  /**
    * Return the validated Uouo origin for Office mode navigation.
    * @returns the configured HTTPS or enabled loopback origin used by Desktop and Web clients.
    */
   @Remote
   getServiceOrigin(): string {
+    this.currentState()
     return this.origin
+  }
+
+  /** Create a two-minute, one-use grant so Desktop Office can establish the matching Uouo Work login.
+   * @returns an opaque ticket and verifier; the Matrix credential stays encrypted on Uouo Work.
+   * @throws when no tenant is active, the Harness session has no Matrix delegation, or the API is unavailable.
+   */
+  @Remote
+  async createOfficeSessionHandoff(): Promise<UouoOfficeSessionHandoff> {
+    const session = this.requireSession()
+    const tenantId = this.activeTenantId
+    if (tenantId === null) throw new UouoAccountError('Select a tenant before opening Office mode.', 'UOUO_TENANT_UNAVAILABLE')
+    const result = await this.requestJson('/api/v1/auth/harness/office-handoff', {
+      method: 'POST', headers: bearerHeaders(session.token), body: JSON.stringify({ tenant_id: tenantId }),
+      signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.requestTimeout)]),
+    }, officeSessionHandoffEnvelopeSchema)
+    if (this.session !== session || this.activeTenantId !== tenantId) throw this.signedOutError()
+    return result.data
   }
 
   /**
@@ -442,41 +1088,66 @@ export class UouoWorkAccount extends TypertRemoteService {
     return this.beginLogin(tenantId, 'account')
   }
 
-  private async beginLogin(tenantId: UouoTenantId | undefined, purpose: 'account' | 'browser'): Promise<UouoLoginRequest> {
+  /** Start an explicit Uouo Work password reauthentication for a Host link.
+   * @param tenantId - tenant that the new authorization must select.
+   * @returns PKCE authorize URL, attempt ID, and exact callback URI.
+   * @throws when the account is signed out, the tenant is unavailable, or another login is pending.
+   */
+  @Remote
+  async startHostLinkReauthentication(tenantId: UouoTenantId): Promise<UouoLoginRequest> {
+    const session = this.requireSession()
+    if (!this.tenants.some(tenant => tenant.tenantId === tenantId)) {
+      throw new UouoAccountError('Choose an active tenant before reauthenticating a Host link.', 'UOUO_TENANT_UNAVAILABLE')
+    }
+    if (this.session !== session) throw this.signedOutError()
+    return this.beginLogin(tenantId, 'reauthentication')
+  }
+
+  private async beginLogin(tenantId: UouoTenantId | undefined, purpose: 'account' | 'browser' | 'reauthentication'): Promise<UouoLoginRequest> {
     this.ensureOpen()
     if (purpose === 'account' && this.session !== undefined) {
       throw new UouoAccountError('Sign out before starting another Uouo Work login.', 'UOUO_LOGIN_IN_PROGRESS')
     }
-    if (purpose === 'browser' && this.attempt?.purpose === 'browser') this.cancelAttempt()
-    if (this.attempt?.phase === 'failed') this.cancelAttempt()
-    if (this.attempt !== undefined || this.loginStartPending) throw new UouoAccountError('A Uouo Work login is already waiting for browser approval.', 'UOUO_LOGIN_IN_PROGRESS')
-    this.loginStartPending = true
+    if (purpose === 'reauthentication' && this.session === undefined) {
+      throw new UouoAccountError('Sign in before reauthenticating a Host link.', 'UOUO_SIGN_IN_REQUIRED')
+    }
+    if (this.attempt?.phase === 'failed') this.cancelAttempt(this.attempt)
+    if (purpose !== 'browser' && (this.attempt !== undefined || this.loginStartPending)) {
+      throw new UouoAccountError('A Uouo Work login is already waiting for browser approval.', 'UOUO_LOGIN_IN_PROGRESS')
+    }
+    if (purpose !== 'browser') this.loginStartPending = true
     try {
-      const rememberedEmail = await this.loadLastLoginEmail()
+      const rememberedEmail = purpose === 'browser' ? undefined : await this.loadLastLoginEmail()
       this.ensureOpen()
-      if ((purpose === 'account' && this.session !== undefined) || hasLoginAttempt(this.attempt)) {
+      if (purpose === 'account' && (this.session !== undefined || hasLoginAttempt(this.attempt))) {
         throw new UouoAccountError('A Uouo Work login is already waiting for browser approval.', 'UOUO_LOGIN_IN_PROGRESS')
       }
+      if (purpose === 'reauthentication' && (this.session === undefined || hasLoginAttempt(this.attempt))) {
+        throw new UouoAccountError('The current Uouo Work session changed before reauthentication started.', 'UOUO_LOGIN_IN_PROGRESS')
+      }
       const redirectUri = this.callbackUri()
-      const browserReturnUrl = purpose === 'browser' ? this.browserReturnUrl(redirectUri, tenantId) : undefined
+      const browserReturnUrl = purpose === 'browser' ? this.browserReturnUrl(redirectUri) : undefined
       const state = randomBytes(32).toString('base64url')
       const verifier = randomBytes(32).toString('base64url')
       const challenge = createHash('sha256').update(verifier).digest('base64url')
       const id = brandString<UouoLoginAttemptId>(randomUUID())
-      this.attempt = {
-        id, state, verifier, redirectUri, purpose, browserUserId: purpose === 'browser' ? this.session?.user.id : undefined,
+      const attempt: LoginAttempt = {
+        id, state, verifier, redirectUri, purpose, accountKey: this.currentAccountKey(),
         browserReturnUrl, controller: new AbortController(), phase: 'waiting',
       }
+      this.loginAttempts.set(state, attempt)
+      this.currentState().activeAttemptState = state
       const authorize = new URL('/harness/authorize', this.origin)
       authorize.searchParams.set('redirect_uri', redirectUri)
       authorize.searchParams.set('state', state)
       authorize.searchParams.set('code_challenge', challenge)
       if (tenantId !== undefined) authorize.searchParams.set('tenant_id', tenantId)
       if (rememberedEmail !== undefined) authorize.searchParams.set('email', rememberedEmail)
+      if (purpose === 'reauthentication') authorize.searchParams.set('prompt', 'login')
       this.changed()
       return { attemptId: id, authorizeUrl: authorize.href, redirectUri }
     } finally {
-      this.loginStartPending = false
+      if (purpose !== 'browser') this.loginStartPending = false
     }
   }
 
@@ -486,8 +1157,9 @@ export class UouoWorkAccount extends TypertRemoteService {
    */
   @Remote
   cancelLogin(attemptId: UouoLoginAttemptId): void {
-    if (this.attempt?.id !== attemptId) return
-    this.cancelAttempt()
+    const attempt = this.attempt
+    if (attempt?.id !== attemptId) return
+    this.cancelAttempt(attempt)
     this.changed()
   }
 
@@ -531,6 +1203,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @returns capabilities and skills for that Session's tenant.
    * @throws when the Session has no active-user tenant binding.
    */
+  @sessionAccount
   async listCapabilitiesForSession(sessionId: SessionId): Promise<UouoCapabilityCatalog> {
     const session = this.requireSession()
     const tenantId = await this.getTenantForSession(sessionId)
@@ -587,12 +1260,13 @@ export class UouoWorkAccount extends TypertRemoteService {
   }
 
   /**
-   * Resolve a durable tenant binding for one live Session.
-   * Missing historical bindings and origin changes migrate to the current account origin and active tenant.
+   * Resolve a durable tenant binding for one live Session. An unstarted top-level Session follows the active tenant;
+   * a Session with conversation content keeps its tenant unless its binding is unavailable or belongs to an older account or origin.
    * @param sessionId - Session identity stamped on an LLM request.
-   * @returns tenant captured at creation, migrated from a stale binding, or bound on first use.
+   * @returns the Session tenant after applying active-tenant and stale-binding rules.
    * @throws when the Session belongs to another user or the account is signed out.
    */
+  @sessionAccount
   async getTenantForSession(sessionId: SessionId): Promise<UouoTenantId> {
     const session = this.requireSession()
     const liveSession = this.ctx.sessions.get(sessionId)
@@ -613,18 +1287,25 @@ export class UouoWorkAccount extends TypertRemoteService {
       await this.bindUnboundSession(session, liveSession)
       binding = await this.storedBindingFor(sessionId)
     }
-    if (binding === undefined || liveSession.header.createdAt !== binding.createdAt) {
+    const currentSession = this.ctx.sessions.get(sessionId)
+    if (binding === undefined || currentSession === undefined || currentSession.header.createdAt !== binding.createdAt) {
       throw this.unboundSessionError()
     }
+    const legacyOwnerSession = this.legacyOwnerSessionFor(sessionId)
+    if (!this.bindingMatchesCurrentAccount(binding, legacyOwnerSession)) throw this.unboundSessionError()
     const boundTenantId = binding.tenantId
     if (!this.tenants.some(tenant => tenant.tenantId === boundTenantId)) {
-      await this.rebindSessionToActiveTenant(session, liveSession)
-    } else if (binding.userId !== session.user.id || binding.origin !== this.origin) {
-      await this.rebindSessionToTenant(session, liveSession, boundTenantId)
+      await this.rebindSessionToActiveTenant(session, currentSession)
+    } else if ((legacyOwnerSession || isUnstartedTopLevelSession(currentSession))
+      && this.activeTenantId !== null && this.activeTenantId !== boundTenantId) {
+      await this.rebindSessionToActiveTenant(session, currentSession)
+    } else if (binding.origin !== this.origin) {
+      await this.rebindSessionToTenant(session, currentSession, boundTenantId)
     } else {
       this.sessionTenants.set(sessionId, binding)
       return binding.tenantId
     }
+    if (this.session !== session) throw this.signedOutError()
     binding = await this.storedBindingFor(sessionId)
     if (binding === undefined) throw this.unboundSessionError()
     this.sessionTenants.set(sessionId, binding)
@@ -644,12 +1325,13 @@ export class UouoWorkAccount extends TypertRemoteService {
   }
 
   /**
-   * Read the model catalog for the immutable tenant assigned to one Session.
-   * @param sessionId - live Session whose tenant was captured at creation.
+   * Read the model catalog for the tenant currently resolved for one Session.
+   * @param sessionId - live Session whose resolved tenant supplies the catalog.
    * @param signal - optional cancellation for this catalog request.
    * @returns server models belonging to that Session's tenant.
    * @throws when the Session has no active-user tenant binding.
    */
+  @sessionAccount
   async listModelsForSession(sessionId: SessionId, signal?: AbortSignal): Promise<UouoModelCatalog> {
     const session = this.requireSession()
     const tenantId = await this.getTenantForSession(sessionId)
@@ -658,6 +1340,7 @@ export class UouoWorkAccount extends TypertRemoteService {
 
   /**
    * Read the latest models for a model picker, using the Session's active tenant binding or the current active tenant's catalog.
+   * An unstarted top-level live Session follows the active tenant after a tenant switch.
    * Bindings from an earlier deployment origin or account identity remain usable while their tenant is active;
    * unbound or inactive historical bindings read the active tenant catalog.
    * @param sessionId - Session whose model picker is open; it does not need to be live.
@@ -665,6 +1348,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @returns models for the Session tenant, or the active tenant for an unbound or unusable historical binding.
    * @throws when the account, tenant, or model catalog is unavailable.
    */
+  @sessionAccount
   async listModelsForSelection(sessionId: SessionId, signal?: AbortSignal): Promise<UouoModelCatalog> {
     const session = this.requireSession()
     const tenantId = await this.resolveModelSelectionTenant(sessionId, session)
@@ -674,12 +1358,14 @@ export class UouoWorkAccount extends TypertRemoteService {
 
   /**
    * Verify a selected model against the Session tenant and bind an unbound live Session to the active tenant.
-   * Existing same-user bindings remain fixed; the model must still be present in the Session tenant catalog.
+   * Top-level Sessions without conversation content follow the active tenant; Sessions with conversation content keep
+   * their existing tenant.
    * @param sessionId - live Session whose user selected a Uouo Work model.
    * @param modelId - selected catalog model id or the tenant-default alias.
    * @returns whether the Session received a new durable tenant binding.
    * @throws when the selected model is unavailable, the Session belongs to another user, or the binding cannot be stored.
    */
+  @sessionAccount
   async bindSessionForModelSelection(sessionId: SessionId, modelId: string): Promise<boolean> {
     const account = this.requireSession()
     const liveSession = this.ctx.sessions.get(sessionId)
@@ -710,7 +1396,14 @@ export class UouoWorkAccount extends TypertRemoteService {
   ): Promise<boolean> {
     const existingTenantId = await this.resolveModelSelectionTenant(sessionId, account)
     if (existingTenantId !== undefined) {
-      await this.requireSelectableModel(account, existingTenantId, modelId)
+      const unstarted = isUnstartedTopLevelSession(liveSession)
+      const tenantId = unstarted
+        ? await this.getTenantForSession(sessionId)
+        : existingTenantId
+      await this.requireSelectableModel(account, tenantId, modelId)
+      if (unstarted && this.activeTenantId !== tenantId) {
+        throw new UouoAccountError('The active tenant changed. Choose the model again for the current tenant.', 'UOUO_TENANT_UNAVAILABLE')
+      }
       return false
     }
 
@@ -720,6 +1413,10 @@ export class UouoWorkAccount extends TypertRemoteService {
     if (stored !== undefined && liveSession.header.createdAt !== stored.createdAt) {
       throw this.unboundSessionError()
     }
+    if (stored !== undefined && !this.bindingMatchesCurrentAccount(stored, this.isLegacyOwnerWorkspaceSession(sessionId))) {
+      throw this.unboundSessionError()
+    }
+    if (stored === undefined && liveSession.header.createdAt <= this.loginAt) throw this.unboundSessionError()
     const tenantId = this.activeTenantId
     if (tenantId === null) {
       throw new UouoAccountError('Select a Uouo Work tenant before choosing a model.', 'UOUO_TENANT_UNAVAILABLE')
@@ -739,6 +1436,7 @@ export class UouoWorkAccount extends TypertRemoteService {
     }
     this.persistSessionBinding(liveSession, {
       userId: account.user.id,
+      ownerKind: this.currentOwnerKind(),
       tenantId,
       origin: this.origin,
       createdAt: liveSession.header.createdAt,
@@ -768,6 +1466,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @param signal - LLM request cancellation.
    * @returns complete response and tool calls from the tenant model endpoint.
    */
+  @sessionAccount
   async completeForSession(
     sessionId: SessionId,
     modelId: string,
@@ -813,14 +1512,15 @@ export class UouoWorkAccount extends TypertRemoteService {
   }
 
   /**
-   * Invoke one approved read-only capability using the Session's immutable tenant binding.
+   * Invoke one directly executable Uouo Work Skill capability using the Session's immutable tenant binding.
    * @param sessionId - originating Session; it is never rebound after tenant switching.
    * @param capabilityId - capability id from the tenant catalog.
    * @param input - JSON object validated by the registered capability schema on the server.
    * @param signal - caller cancellation.
-   * @returns a typed result for one of the first-party read-only catalog capabilities.
-   * @throws when the Session is unbound, the capability requires approval, or the API fails.
+   * @returns a typed or generic validated result for one of the direct catalog capabilities.
+   * @throws when the Session is unbound, the capability requires an Agent Task flow, or the API fails.
    */
+  @sessionAccount
   async invokeCapabilityForSession(
     sessionId: SessionId,
     capabilityId: string,
@@ -833,17 +1533,18 @@ export class UouoWorkAccount extends TypertRemoteService {
       this.lifetime.signal, ...(signal === undefined ? [] : [signal]),
     ]))
     if (this.session !== session) throw this.signedOutError()
-    const capability = catalog.capabilities.find(item => item.id === capabilityId)
+    const requestedInternalCapabilityId = normalizeCapabilityId(capabilityId)
+    const capability = catalog.capabilities.find(item => item.id === capabilityId
+      || normalizeCapabilityId(item.id) === requestedInternalCapabilityId)
     if (capability === undefined) {
       throw new UouoAccountError('This capability is not available in the tenant catalog.', 'UOUO_CAPABILITY_NOT_IMPLEMENTED')
     }
-    if (capability.sideEffect !== 'read_only' || capability.confirmationPolicy !== 'none' || capability.requiresConfirmation) {
+    if (!DIRECT_EXECUTABLE_CAPABILITY_IDS.has(requestedInternalCapabilityId)) {
       throw new UouoAccountError('This capability requires an Agent confirmation flow and cannot be invoked directly.', 'UOUO_CAPABILITY_REQUIRES_AGENT_CONFIRMATION')
     }
-    if (!isImplementedReadOnlyCapability(capability)) {
-      throw new UouoAccountError('This read-only capability does not have a Host result adapter yet.', 'UOUO_CAPABILITY_NOT_IMPLEMENTED')
+    if (!isDirectExecutableCapability(capability)) {
+      throw new UouoAccountError('This capability is not currently executable for this tenant.', 'UOUO_CAPABILITY_NOT_IMPLEMENTED')
     }
-    const body = encodeApiBody({ request_id: randomUUID(), session_id: sessionId, input })
     const controller = new AbortController()
     this.activeCalls.add(controller)
     const combined = AbortSignal.any([
@@ -851,13 +1552,29 @@ export class UouoWorkAccount extends TypertRemoteService {
       ...(signal === undefined ? [] : [signal]),
     ])
     try {
+      const confirmationId = DIRECT_HARNESS_CONFIRMATION_CAPABILITY_IDS.has(requestedInternalCapabilityId)
+        ? (await this.requestJson(
+          `/api/v1/harness/tenants/${encodeURIComponent(tenantId)}/capabilities/${encodeURIComponent(capability.id)}/confirmations`,
+          {
+            method: 'POST',
+            headers: { ...bearerHeaders(session.token), 'content-type': 'application/json' },
+            signal: combined,
+            body: encodeApiBody({ request_id: randomUUID(), session_id: sessionId, input, approve: true }),
+          },
+          z.object({ success: z.literal(true), data: z.object({ confirmation_id: z.string().uuid() }) }),
+        )).data.confirmation_id
+        : undefined
+      if (this.session !== session) throw this.signedOutError()
       const envelope = await this.requestJson(
-        `/api/v1/harness/tenants/${encodeURIComponent(tenantId)}/capabilities/${encodeURIComponent(capabilityId)}/execute`,
+        `/api/v1/harness/tenants/${encodeURIComponent(tenantId)}/capabilities/${encodeURIComponent(capability.id)}/execute`,
         {
           method: 'POST',
           headers: { ...bearerHeaders(session.token), 'content-type': 'application/json' },
           signal: combined,
-          body,
+          body: encodeApiBody({
+            request_id: randomUUID(), session_id: sessionId, input,
+            ...(confirmationId === undefined ? {} : { confirmation_id: confirmationId }),
+          }),
         }, capabilityEnvelopeSchema,
       )
       if (this.session !== session) throw this.signedOutError()
@@ -874,6 +1591,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @param signal - optional cancellation for the Platform request.
    * @returns the server-owned Task summary.
    */
+  @sessionAccount
   async handoffTaskForSession(
     sessionId: SessionId,
     input: { requestId: string; domain: UouoTaskDomain; title?: string; goal: string },
@@ -912,6 +1630,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @param signal - optional cancellation for the Platform request.
    * @returns the server-owned Task summary.
    */
+  @sessionAccount
   async getTaskForSession(sessionId: SessionId, taskId: string, signal?: AbortSignal): Promise<UouoAgentTaskSummary> {
     const session = this.requireSession()
     const tenantId = await this.getTenantForSession(sessionId)
@@ -941,6 +1660,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @param signal - optional cancellation for the Platform request.
    * @returns validated scenario facts or plan with freshness, approval, and execution summaries when present.
    */
+  @sessionAccount
   async getSupplyChainFactsForSession(
     sessionId: SessionId,
     taskId: string,
@@ -1004,6 +1724,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @param signal - caller cancellation.
    * @returns a bounded proposal summary that still requires Uouo Work review.
    */
+  @sessionAccount
   async proposeSupplyChainDecisionForSession(
     sessionId: SessionId,
     taskId: string,
@@ -1046,6 +1767,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @param signal - caller cancellation.
    * @returns a bounded facts and calculation summary that still requires Uouo Work review.
    */
+  @sessionAccount
   async planSupplyChainTransferForSession(
     sessionId: SessionId,
     taskId: string,
@@ -1116,6 +1838,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @param signal - caller cancellation.
    * @returns bounded execution status without the underlying planning event.
    */
+  @sessionAccount
   async executeSupplyChainTransferForSession(
     sessionId: SessionId,
     taskId: string,
@@ -1232,6 +1955,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @param signal - caller cancellation.
    * @returns bounded receipt summary awaiting Uouo Work review; this method does not perform the reported action.
    */
+  @sessionAccount
   async reportSupplyChainExecutionReceiptForSession(
     sessionId: SessionId,
     taskId: string,
@@ -1284,6 +2008,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @param signal - caller cancellation.
    * @returns a bounded proposal that still requires review in Uouo Work.
    */
+  @sessionAccount
   async planSupplyChainProcurementForSession(
     sessionId: SessionId,
     taskId: string,
@@ -1327,6 +2052,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @param signal - optional cancellation for the Platform request.
    * @returns task-scoped records without workflow or execution event contents.
    */
+  @sessionAccount
   async listSupplyChainRecordsForSession(
     sessionId: SessionId,
     taskId: string,
@@ -1362,6 +2088,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @param signal - optional cancellation for the Platform request.
    * @returns safe record summary and whether this request created it.
    */
+  @sessionAccount
   async createSupplyChainRecordForSession(
     sessionId: SessionId,
     taskId: string,
@@ -1412,6 +2139,7 @@ export class UouoWorkAccount extends TypertRemoteService {
    * @param signal - optional cancellation for the Platform request.
    * @returns the server-owned Task summary after the event stream opens.
    */
+  @sessionAccount
   async sendTaskMessageForSession(
     sessionId: SessionId,
     input: { taskId: string; requestId: string; message: string },
@@ -1585,14 +2313,59 @@ export class UouoWorkAccount extends TypertRemoteService {
     }
   }
 
+  /**
+   * 取消当前所有 pending 的 OAuth attempt（用于 Desktop 端模式切换时清理残留）。
+   */
+  private async handleCancel(_request: IncomingMessage, response: ServerResponse): Promise<void> {
+    for (const attempt of [...this.loginAttempts.values()]) {
+      this.cancelAttempt(attempt)
+    }
+    this.changed()
+    response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+    response.end(JSON.stringify({ ok: true }))
+  }
+
+  /** Resolve Host-owned navigation targets for a failed OAuth callback page.
+   * @param attempt - pending or failed login attempt whose browser return URL should be reused, when known.
+   * @param allowRetry - whether to offer a fresh browser sign-in entry alongside returning to the app.
+   * @returns return/retry links; both are omitted when no trusted Host origin can be derived.
+   */
+  private callbackErrorOptions(attempt?: LoginAttempt, allowRetry = true): CallbackErrorPageOptions {
+    let returnUrl: string | undefined
+    if (attempt?.browserReturnUrl !== undefined) returnUrl = attempt.browserReturnUrl
+    else if (attempt !== undefined) {
+      try { returnUrl = callbackReturnUrl(attempt.redirectUri) } catch { returnUrl = undefined }
+    }
+    let origin: string | undefined
+    try { origin = new URL(this.callbackBaseUrl ?? this.ctx.webServer.getOrigin()).origin } catch { origin = undefined }
+    if (returnUrl === undefined && origin !== undefined) returnUrl = `${origin}/`
+    const browserFlow = attempt === undefined || attempt.browserReturnUrl !== undefined
+    const retryUrl = allowRetry && browserFlow && origin !== undefined
+      ? `${origin}${BROWSER_LOGIN_PATH}?dsh_client=1&dsh_surface=web` : undefined
+    return {
+      ...(returnUrl === undefined ? {} : { returnUrl }),
+      ...(retryUrl === undefined ? {} : { retryUrl }),
+    }
+  }
+
   private async handleCallback(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const attempt = this.attempt
-    if (request.method !== 'GET' || attempt === undefined || attempt.phase !== 'waiting') {
-      writeCallback(response, 400, 'No Uouo Work login is waiting.'); return
+    if (request.method !== 'GET') {
+      writeCallback(response, 400, 'No Uouo Work login is waiting.', this.callbackErrorOptions()); return
     }
     let callback: URL
-    try { callback = new URL(request.url ?? '/', attempt.redirectUri) }
-    catch {  writeCallback(response, 400, 'The login callback is invalid.'); return }
+    try { callback = new URL(request.url ?? '/', this.callbackUri()) }
+    catch {  writeCallback(response, 400, 'The login callback is invalid.', this.callbackErrorOptions()); return }
+    const state = callback.searchParams.get('state')
+    const attempt = state === null ? undefined : this.loginAttempts.get(state)
+    if (attempt === undefined || attempt.phase !== 'waiting') {
+      writeCallback(response, 400, 'No Uouo Work login is waiting.', this.callbackErrorOptions(attempt)); return
+    }
+    await this.withAccountKey(attempt.accountKey, async () => this.handleCallbackForAttempt(request, response, callback, attempt))
+  }
+
+  private async handleCallbackForAttempt(
+    request: IncomingMessage, response: ServerResponse, callback: URL, attempt: LoginAttempt,
+  ): Promise<void> {
     const redirect = new URL(attempt.redirectUri)
     const requestHost = request.headers.host?.toLowerCase()
     const authority = callback.protocol === redirect.protocol && callback.origin === redirect.origin
@@ -1600,45 +2373,64 @@ export class UouoWorkAccount extends TypertRemoteService {
       && callback.searchParams.getAll('state').length === 1
     const state = callback.searchParams.get('state')
     if (callback.pathname !== CALLBACK_PATH || !authority || !sameSecret(state, attempt.state)) {
-      writeCallback(response, 400, 'The login callback could not be verified.'); return
+      writeCallback(response, 400, 'The login callback could not be verified.', this.callbackErrorOptions(attempt)); return
     }
     const code = callback.searchParams.get('code')
     if (code === null || code.length === 0 || code.length > 4096
       || callback.searchParams.getAll('code').length !== 1 || callback.searchParams.has('error')) {
       attempt.phase = 'failed'
       attempt.message = 'Uouo Work did not complete this login.'
+      if (attempt.purpose === 'browser') this.removeAttempt(attempt)
       this.changed()
-      writeCallback(response, 400, attempt.message); return
+      writeCallback(response, 400, attempt.message, this.callbackErrorOptions(attempt)); return
     }
     attempt.phase = 'exchanging'
     this.changed()
     if (attempt.purpose === 'browser') {
       try {
         const completed = await this.exchangeCode(attempt, code)
-        if (!completed || this.remoteConnection === undefined || attempt.browserReturnUrl === undefined
-          || !this.remoteConnection.completeExternalBrowserLogin({ request, response })) {
-          writeCallback(response, 503, 'Uouo Work login could not be completed. Return to the Harness and try again.'); return
+        const remoteConnection = this.remoteConnection
+        const browserReturnUrl = attempt.browserReturnUrl
+        const userId = attempt.userId
+        if (!completed || remoteConnection === undefined || browserReturnUrl === undefined || userId === undefined) {
+          writeCallback(response, 503, 'Uouo Work login could not be completed. Return to the Harness and try again.', this.callbackErrorOptions(attempt)); return
+        }
+        if (!remoteConnection.completeExternalBrowserLogin({
+          principal: { kind: 'uouowork-user', subject: userId }, request, response,
+        })) {
+          writeCallback(response, 503, 'Uouo Work login could not be completed. Return to the Harness and try again.', this.callbackErrorOptions(attempt)); return
         }
         response.writeHead(303, {
-          'cache-control': 'no-store', 'location': attempt.browserReturnUrl, 'referrer-policy': 'no-referrer',
+          'cache-control': 'no-store', 'location': browserReturnUrl, 'referrer-policy': 'no-referrer',
         })
         response.end()
       } catch (error) {
         this.failAttempt(attempt, error)
-        writeCallback(response, 400, 'Uouo Work login could not be completed. Return to the Harness and try again.')
+        this.cancelAttempt(attempt)
+        writeCallback(response, 400, 'Uouo Work login could not be completed. Return to the Harness and try again.', this.callbackErrorOptions(attempt))
       }
       return
     }
-    if (this.callbackBaseUrl === undefined) {
-      writeCallback(response, 200, 'Uouo Work login received. You can close this window.')
-    } else {
-      writeSuccessfulCallback(response, callbackReturnUrl(attempt.redirectUri))
+    if (this.desktopCallback) {
+      try {
+        if (!await this.exchangeCode(attempt, code)) {
+          writeCallback(response, 503, 'Uouo Work login could not be completed. Return to Desktop and try again.', this.callbackErrorOptions(attempt))
+          return
+        }
+        writeDesktopAuthorizationCallback(response)
+      } catch (error) {
+        this.failAttempt(attempt, error)
+        writeCallback(response, 503, 'Uouo Work login could not be completed. Return to Desktop and try again.', this.callbackErrorOptions(attempt))
+      }
+      return
     }
+    writeSuccessfulCallback(response, callbackReturnUrl(attempt.redirectUri))
     void this.exchangeCode(attempt, code).catch((error: unknown) => { this.failAttempt(attempt, error) })
   }
 
   private admitOAuthCallback(request: WebAuthRequest): { readonly kind: 'allow' } | undefined {
-    const attempt = this.attempt
+    const state = request.url.searchParams.get('state')
+    const attempt = state === null ? undefined : this.loginAttempts.get(state)
     if (attempt === undefined || attempt.phase !== 'waiting' || request.method !== 'GET'
       || request.transport !== 'http'
       || request.url.pathname !== CALLBACK_PATH || header(request, 'sec-fetch-site') !== 'cross-site'
@@ -1663,30 +2455,22 @@ export class UouoWorkAccount extends TypertRemoteService {
     const site = header(request, 'sec-fetch-site')
     const origin = header(request, 'origin')
     if (site === 'same-origin' && (origin === undefined || origin === callback.origin)) return { kind: 'allow' }
-    if (site === 'cross-site' && launch && (origin === undefined || origin === this.origin)) return { kind: 'allow' }
+    if ((site === 'same-site' || site === 'cross-site') && launch && (origin === undefined || origin === this.origin)) {
+      return { kind: 'allow' }
+    }
     return
   }
 
   private async handleBrowserLoginStart(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    if (request.method !== 'GET') {  writeCallback(response, 405, 'Use a browser navigation to start Uouo Work login.'); return }
+    if (request.method !== 'GET') {  writeCallback(response, 405, 'Use a browser navigation to start Uouo Work login.', this.callbackErrorOptions(undefined, false)); return }
     let url: URL
     try { url = new URL(request.url ?? '/', this.callbackUri()) }
-    catch (_invalidUrl) {  writeCallback(response, 400, 'The Uouo Work login request is invalid.'); return }
+    catch (_invalidUrl) {  writeCallback(response, 400, 'The Uouo Work login request is invalid.', this.callbackErrorOptions(undefined, false)); return }
     if (url.pathname !== BROWSER_LOGIN_PATH || (url.search !== '' && !webAgentLaunch(url))) {
-      writeCallback(response, 400, 'The Uouo Work login request is invalid.'); return
+      writeCallback(response, 400, 'The Uouo Work login request is invalid.', this.callbackErrorOptions(undefined, false)); return
     }
     try {
       const tenantId = requestedWebAgentTenant(url)
-      const session = this.session
-      if (session !== undefined) {
-        try {
-          await this.completeStoredBrowserLogin(request, response, tenantId, session)
-          return
-        } catch (error) {
-          if (this.session !== undefined) throw error
-          this.ctx.logger.warn(`uouowork-account: stored session expired during Agent handoff (${errorName(error)})`)
-        }
-      }
       const login = await this.beginLogin(tenantId, 'browser')
       response.writeHead(303, {
         'cache-control': 'no-store', 'location': login.authorizeUrl, 'referrer-policy': 'no-referrer',
@@ -1694,39 +2478,8 @@ export class UouoWorkAccount extends TypertRemoteService {
       response.end()
     } catch (error) {
       this.ctx.logger.warn(`uouowork-account: browser sign-in could not start (${errorName(error)})`)
-      writeCallback(response, 409, 'Uouo Work sign-in could not be started. Return to the Harness and try again.')
+      writeCallback(response, 409, 'Uouo Work sign-in could not be started. Return to the Harness and try again.', this.callbackErrorOptions(undefined, false))
     }
-  }
-
-  private async completeStoredBrowserLogin(
-    request: IncomingMessage, response: ServerResponse, tenantId: UouoTenantId | undefined, session: LoginSession,
-  ): Promise<void> {
-    const tenants = await this.fetchTenants(session.token, this.lifetime.signal)
-    if (this.session !== session) throw this.signedOutError()
-    await this.restoreSessionBindings(tenants)
-    if (this.session !== session) throw this.signedOutError()
-    if (tenantId !== undefined && !tenants.some(tenant => tenant.tenantId === tenantId)) {
-      throw new UouoAccountError('The requested tenant is not an active membership.', 'UOUO_TENANT_UNAVAILABLE')
-    }
-    const activeTenantId = tenantId ?? (
-      this.activeTenantId !== null && tenants.some(tenant => tenant.tenantId === this.activeTenantId)
-        ? this.activeTenantId : tenants[0]?.tenantId ?? null
-    )
-    await this.persistCurrentSession(session, tenants, activeTenantId)
-    if (this.session !== session) throw this.signedOutError()
-    this.tenants = tenants
-    this.selectTenant(activeTenantId)
-    this.changed()
-
-    if (this.remoteConnection === undefined || !this.remoteConnection.completeExternalBrowserLogin({ request, response })) {
-      writeCallback(response, 503, 'Uouo Work login could not be completed. Return to the Harness and try again.'); return
-    }
-    response.writeHead(303, {
-      'cache-control': 'no-store',
-      'location': this.browserReturnUrl(this.callbackUri(), tenantId),
-      'referrer-policy': 'no-referrer',
-    })
-    response.end()
   }
 
   private async exchangeCode(attempt: LoginAttempt, code: string): Promise<boolean> {
@@ -1742,7 +2495,7 @@ export class UouoWorkAccount extends TypertRemoteService {
       await this.revokeAbandonedToken(token)
       throw new UouoAccountError('Uouo Work returned an expired Platform session.', 'UOUO_RESPONSE_INVALID')
     }
-    if (!isActiveLoginAttempt(this.attempt, attempt, this.closed)) {
+    if (!this.isAttemptActive(attempt)) {
       await this.revokeAbandonedToken(token)
       return false
     }
@@ -1755,7 +2508,7 @@ export class UouoWorkAccount extends TypertRemoteService {
       await this.revokeAbandonedToken(token)
       throw error
     }
-    if (this.attempt !== attempt || attempt.controller.signal.aborted || this.closed) {
+    if (!this.isAttemptActive(attempt)) {
       await this.revokeAbandonedToken(token)
       return false
     }
@@ -1769,60 +2522,65 @@ export class UouoWorkAccount extends TypertRemoteService {
       await this.revokeAbandonedToken(token)
       throw new UouoAccountError('Uouo Work authorized a tenant that is not an active membership.', 'UOUO_RESPONSE_INVALID')
     }
-    if (attempt.purpose === 'browser' && attempt.browserUserId !== undefined) {
-      const currentSession = this.session
-      if (currentSession?.user.id !== attempt.browserUserId || user.id !== attempt.browserUserId) {
+    const browserUserId = userIdFromAccountKey(attempt.accountKey)
+    if (attempt.purpose !== 'browser' && browserUserId !== undefined && browserUserId !== user.id) {
+      await this.revokeAbandonedToken(token)
+      throw new UouoAccountError(
+        'The OAuth user does not match this browser identity. Start a new browser login to use another account.',
+        'UOUO_BROWSER_IDENTITY_MISMATCH',
+      )
+    }
+    const targetKey = attempt.purpose === 'browser' ? accountKeyForUser(user.id) : attempt.accountKey
+    attempt.userId = user.id
+    const committed = await this.withAccountKey(targetKey, async () => {
+      try {
+        await this.restoreSessionBindings()
+      } catch (error) {
         await this.revokeAbandonedToken(token)
-        throw new UouoAccountError('This browser must sign in with the Uouo Work account already connected to this Host.', 'UOUO_BROWSER_IDENTITY_MISMATCH')
+        throw error
       }
-      await this.revokeAbandonedToken(token)
-      if (!isActiveLoginAttempt(this.attempt, attempt, this.closed)) return false
-      this.attempt = undefined
+      if (!this.isAttemptActive(attempt)) {
+        await this.revokeAbandonedToken(token)
+        return false
+      }
+      if (expiresAt <= Date.now()) {
+        await this.revokeAbandonedToken(token)
+        throw new UouoAccountError('Uouo Work returned an expired Platform session.', 'UOUO_RESPONSE_INVALID')
+      }
+      const session: LoginSession = { token, expiresAt, user }
+      try {
+        await this.writeSessionCredential(session, tenants, selectedTenantId)
+      } catch (error) {
+        await this.revokeAbandonedToken(token)
+        throw error
+      }
+      if (!this.isAttemptActive(attempt)) {
+        await this.clearStoredSession(token).catch((error: unknown) => {
+          this.ctx.logger.error(`uouowork-account: cancelled session credential could not be removed (${errorName(error)})`)
+        })
+        await this.revokeAbandonedToken(token)
+        return false
+      }
+      const previousSession = this.session
+      this.clearLocalSession()
+      this.lifetime = new AbortController()
+      this.loginAt = Date.now()
+      this.session = session
+      this.tenants = tenants
+      this.selectTenant(selectedTenantId)
+      this.scheduleExpiry(this.session)
       this.changed()
+      await this.rememberLastLoginEmail(user.email)
+      if (previousSession !== undefined && previousSession.token !== token) await this.revokeAbandonedToken(previousSession.token)
       return true
-    }
-    if (attempt.purpose === 'browser' && this.session !== undefined && this.session.user.id !== user.id) {
-      await this.revokeAbandonedToken(token)
-      throw new UouoAccountError('This browser must sign in with the Uouo Work account already connected to this Host.', 'UOUO_BROWSER_IDENTITY_MISMATCH')
-    }
-    try {
-      await this.restoreSessionBindings(tenants)
-    } catch (error) {
-      await this.revokeAbandonedToken(token)
-      throw error
-    }
-    if (!isActiveLoginAttempt(this.attempt, attempt, this.closed)) {
-      await this.revokeAbandonedToken(token)
-      return false
-    }
-    if (expiresAt <= Date.now()) {
-      await this.revokeAbandonedToken(token)
-      throw new UouoAccountError('Uouo Work returned an expired Platform session.', 'UOUO_RESPONSE_INVALID')
-    }
-    const session: LoginSession = { token, expiresAt, user }
-    try {
-      await this.writeSessionCredential(session, tenants, selectedTenantId)
-    } catch (error) {
-      await this.revokeAbandonedToken(token)
-      throw error
-    }
-    if (!isActiveLoginAttempt(this.attempt, attempt, this.closed)) {
-      await this.clearStoredSession(token).catch((error: unknown) => {
-        this.ctx.logger.error(`uouowork-account: cancelled session credential could not be removed (${errorName(error)})`)
+    })
+    if (committed) {
+      this.withAccountKey(attempt.accountKey, () => {
+        this.removeAttempt(attempt)
+        this.changed()
       })
-      await this.revokeAbandonedToken(token)
-      return false
     }
-    this.lifetime = new AbortController()
-    this.loginAt = Date.now()
-    this.session = session
-    this.tenants = tenants
-    this.selectTenant(selectedTenantId)
-    this.attempt = undefined
-    this.scheduleExpiry(this.session)
-    this.changed()
-    await this.rememberLastLoginEmail(user.email)
-    return true
+    return committed
   }
 
   private async revokeToken(token: string): Promise<void> {
@@ -1851,7 +2609,7 @@ export class UouoWorkAccount extends TypertRemoteService {
   }
 
   private failAttempt(attempt: LoginAttempt, error: unknown): void {
-    if (this.attempt !== attempt || attempt.controller.signal.aborted || this.closed) return
+    if (!this.isAttemptActive(attempt)) return
     attempt.phase = 'failed'
     attempt.message = error instanceof UouoAccountError
       ? error.message : 'Uouo Work could not finish login. Try again.'
@@ -1860,21 +2618,16 @@ export class UouoWorkAccount extends TypertRemoteService {
   }
 
   private bindNewSession(session: Session): void {
-    if (this.session === undefined || this.activeTenantId === null) return
     const parent = session.header.parentSession
     const inherited = parent === undefined ? undefined : this.sessionTenants.get(parent)
     if (inherited !== undefined) {
-      this.persistSessionBinding(session, { ...inherited, createdAt: session.header.createdAt })
+      this.withAccountKey(inherited.ownerKind === 'owner' ? OWNER_ACCOUNT_KEY : accountKeyForUser(inherited.userId), () => {
+        if (this.session === undefined || this.activeTenantId === null || !this.bindingMatchesCurrentAccount(inherited)) return
+        this.persistSessionBinding(session, { ...inherited, createdAt: session.header.createdAt })
+      })
       return
     }
-    if (parent === undefined && session.header.createdAt > this.loginAt) {
-      this.persistSessionBinding(session, {
-        userId: this.session.user.id,
-        tenantId: this.activeTenantId,
-        origin: this.origin,
-        createdAt: session.header.createdAt,
-      })
-    }
+    // Top-level creation is bound explicitly by its Remote command, where the request principal is still available.
   }
 
   /** Read one Session's durable binding from memory or the binding table. */
@@ -1885,6 +2638,43 @@ export class UouoWorkAccount extends TypertRemoteService {
     } catch (error) {
       throw new UouoAccountError('Session tenant storage is unavailable. Retry after storage is restored.', 'UOUO_SESSION_BINDING_FAILED', { cause: error })
     }
+  }
+
+  /** Restrict the Host Session catalog to bindings owned by the active Uouo account and tenant. */
+  private sessionVisibleInActiveTenant(sessionId: SessionId): boolean {
+    const account = this.session
+    const tenantId = this.activeTenantId
+    if (this.legacyOwnerAccount()) {
+      const legacyTenant = this.legacyOwnerWorkspaceTenantOfSession(sessionId)
+      if (legacyTenant !== undefined) {
+        if (tenantId === null || legacyTenant !== tenantId) return false
+        const binding = this.sessionTenants.get(sessionId)
+        return binding === undefined || binding.tenantId === tenantId
+      }
+    }
+    if (account === undefined || tenantId === null) return this.currentOwnerKind() === 'owner'
+    const binding = this.sessionTenants.get(sessionId)
+    return binding !== undefined
+      && binding.userId === account.user.id
+      && (this.currentOwnerKind() === 'owner'
+        ? binding.ownerKind === undefined || binding.ownerKind === 'owner' || binding.ownerKind === 'uouowork-user'
+        : binding.ownerKind === 'uouowork-user')
+      && binding.origin === this.origin
+      && binding.tenantId === tenantId
+  }
+
+  /** Whether one Session belongs to a legacy Host-owned Workspace created before account scoping. */
+  private isLegacyOwnerWorkspaceSession(sessionId: SessionId): boolean {
+    return this.legacyOwnerWorkspaceTenantOfSession(sessionId) !== undefined
+  }
+
+  private legacyOwnerWorkspaceTenantOfSession(sessionId: SessionId): string | undefined {
+    for (const workspace of this.ctx.workspaceRegistry.list()) {
+      if (workspace.ownerUserId !== undefined || workspace.ownerTenantId !== undefined
+        || workspace.ownerOrigin !== undefined || !workspace.sessionIds.includes(sessionId)) continue
+      return this.legacyOwnerWorkspaceTenantOf(workspace.sessionIds)
+    }
+    return undefined
   }
 
   /** Wait for the latest durable binding write of one Session to settle. */
@@ -1903,6 +2693,7 @@ export class UouoWorkAccount extends TypertRemoteService {
 
   /** Claim an unbound live Session for the current account and active tenant. */
   private async bindUnboundSession(account: LoginSession, session: Session): Promise<void> {
+    if (session.header.parentSession !== undefined || session.header.createdAt <= this.loginAt) throw this.unboundSessionError()
     const tenantId = this.activeTenantId
     if (tenantId === null) throw new UouoAccountError('Select a Uouo Work tenant before choosing a model.', 'UOUO_TENANT_UNAVAILABLE')
     const pending = this.unboundBindingClaims.get(session.id)
@@ -1917,6 +2708,7 @@ export class UouoWorkAccount extends TypertRemoteService {
       if (this.ctx.sessions.get(session.id) !== session) return
       this.persistSessionBinding(session, {
         userId: account.user.id,
+        ownerKind: this.currentOwnerKind(),
         tenantId,
         origin: this.origin,
         createdAt: session.header.createdAt,
@@ -1935,6 +2727,7 @@ export class UouoWorkAccount extends TypertRemoteService {
   private async rebindSessionToTenant(account: LoginSession, session: Session, tenantId: UouoTenantId): Promise<void> {
     this.persistSessionBinding(session, {
       userId: account.user.id,
+      ownerKind: this.currentOwnerKind(),
       tenantId,
       origin: this.origin,
       createdAt: session.header.createdAt,
@@ -1978,6 +2771,9 @@ export class UouoWorkAccount extends TypertRemoteService {
     if (this.session !== account) throw this.signedOutError()
     const binding = await this.storedBindingFor(sessionId)
     if (this.session !== account) throw this.signedOutError()
+    if (binding !== undefined && !this.bindingMatchesCurrentAccount(binding, this.legacyOwnerSessionFor(sessionId))) {
+      throw this.unboundSessionError()
+    }
     if (binding === undefined || !this.tenants.some(tenant => tenant.tenantId === binding.tenantId)) return undefined
     return binding.tenantId
   }
@@ -1999,25 +2795,18 @@ export class UouoWorkAccount extends TypertRemoteService {
     }
   }
 
-  /** Reload persisted bindings while retaining valid in-memory claims made during the read. */
-  private async restoreSessionBindings(tenants: readonly UouoTenant[]): Promise<void> {
+  /** Load every owner's durable binding without rewriting another owner's Session history. */
+  private async restoreSessionBindings(): Promise<void> {
     try {
       await Promise.all([...this.bindingWrites.values()].map(write => write.then(() => undefined, () => undefined)))
       const table = await this.bindingTableReady
-      const memberships = new Set(tenants.map(tenant => tenant.tenantId))
-      const restored = new Map<SessionId, UouoSessionTenantBinding>()
       for (const [sessionId, binding] of table.entries()) {
-        if (memberships.has(binding.tenantId)) restored.set(sessionId, binding)
+        if (!this.sessionTenants.has(sessionId)) this.sessionTenants.set(sessionId, binding)
       }
-      // An unbound Session can be claimed while a restored account refreshes memberships.
-      // Keep that in-memory claim if its durable write was not in the refresh snapshot.
       for (const [sessionId, binding] of this.sessionTenants) {
-        if (!restored.has(sessionId) && memberships.has(binding.tenantId)) {
-          restored.set(sessionId, binding)
-        }
+        if (table.get(sessionId) === undefined && !this.bindingWrites.has(sessionId)) this.sessionTenants.delete(sessionId)
+        else if (binding.origin === this.origin) this.invalidateUserAccess(binding.userId)
       }
-      this.sessionTenants.clear()
-      for (const [sessionId, binding] of restored) this.sessionTenants.set(sessionId, binding)
     } catch (error) {
       throw new UouoAccountError('Session tenant storage could not be loaded. Retry after storage is restored.', 'UOUO_SESSION_BINDING_FAILED', { cause: error })
     }
@@ -2026,6 +2815,10 @@ export class UouoWorkAccount extends TypertRemoteService {
   private persistSessionBinding(session: Session, binding: UouoSessionTenantBinding): void {
     this.bindingFailures.delete(session.id)
     this.sessionTenants.set(session.id, binding)
+    if (binding.ownerKind === 'uouowork-user') {
+      this.invalidateUserAccess(binding.userId)
+      this.notifyWorkspaceAccessScopeChanged()
+    }
     const write = this.bindingTableReady.then(table => table.put(session.id, binding))
     this.bindingWrites.set(session.id, write)
     void write.then(() => {
@@ -2034,6 +2827,10 @@ export class UouoWorkAccount extends TypertRemoteService {
       if (this.ctx.sessions.get(session.id) === session) {
         this.bindingFailures.add(session.id)
         this.sessionTenants.delete(session.id)
+        if (binding.ownerKind === 'uouowork-user') {
+          this.invalidateUserAccess(binding.userId)
+          this.notifyWorkspaceAccessScopeChanged()
+        }
       }
       if (this.bindingWrites.get(session.id) === write) this.bindingWrites.delete(session.id)
       this.ctx.logger.error(`uouowork-account: Session tenant binding could not be persisted (${errorName(error)})`)
@@ -2041,7 +2838,6 @@ export class UouoWorkAccount extends TypertRemoteService {
   }
 
   private releaseSessionBinding(session: Session): void {
-    this.sessionTenants.delete(session.id)
     this.bindingFailures.delete(session.id)
   }
 
@@ -2062,11 +2858,10 @@ export class UouoWorkAccount extends TypertRemoteService {
     return new URL(CALLBACK_PATH.slice(1), origin).href
   }
 
-  private browserReturnUrl(redirectUri: string, tenantId: UouoTenantId | undefined): string {
+  private browserReturnUrl(redirectUri: string): string {
     const url = new URL(callbackReturnUrl(redirectUri))
     url.searchParams.set('dsh_client', '1')
     url.searchParams.set('dsh_surface', 'web')
-    if (tenantId !== undefined) url.searchParams.set('tenant_id', tenantId)
     return url.href
   }
 
@@ -2085,7 +2880,7 @@ export class UouoWorkAccount extends TypertRemoteService {
       response = await fetch(new URL(`${this.apiPathPrefix}${path}`, this.origin), { ...init, redirect: 'error' })
     } catch (error) {
       if (init.signal?.aborted) throw init.signal.reason ?? error
-      throw new UouoAccountError(`Uouo Work request failed at ${path}.`, 'UOUO_API_FAILED', { cause: error })
+      throw new UouoAccountError(`Uouo Work request failed at ${path}.`, 'UOUO_API_FAILED', { cause: error, transient: true })
     }
     if (response.status === 401 && path !== '/api/v1/auth/harness/exchange') {
       const token = authorizationToken(init.headers)
@@ -2121,10 +2916,13 @@ export class UouoWorkAccount extends TypertRemoteService {
         throw new UouoAccountError(
           `Uouo Work could not load this tenant model catalog (HTTP 503${detail}). ${nextStep}`,
           'UOUO_API_FAILED',
+          { transient: true },
         )
       }
       const detail = responseCode === undefined ? '' : ` (${responseCode})`
-      throw new UouoAccountError(`Uouo Work returned HTTP ${response.status}${detail} at ${path}.`, 'UOUO_API_FAILED')
+      throw new UouoAccountError(`Uouo Work returned HTTP ${response.status}${detail} at ${path}.`, 'UOUO_API_FAILED', {
+        transient: response.status >= 500 || response.status === 408,
+      })
     }
     let payload: unknown
     try { payload = await response.json() }
@@ -2151,14 +2949,17 @@ export class UouoWorkAccount extends TypertRemoteService {
   }
 
   private expireSession(token: string): void {
-    if (this.session?.token !== token) return
-    this.cancelAttempt()
-    this.clearLocalSession()
-    void this.clearStoredSession(token).catch((error: unknown) => {
-      this.ctx.logger.error(`uouowork-account: expired session credential could not be removed (${errorName(error)})`)
+    const state = [...this.states.values()].find(candidate => candidate.session?.token === token)
+    if (state === undefined) return
+    this.withAccountKey(state.key, () => {
+      this.cancelAttempt()
+      this.clearLocalSession()
+      void this.clearStoredSession(token).catch((error: unknown) => {
+        this.ctx.logger.error(`uouowork-account: expired session credential could not be removed (${errorName(error)})`)
+      })
+      this.changed()
+      this.emitSignedOut()
     })
-    this.changed()
-    this.emitSignedOut()
   }
 
   private emitSignedOut(): void {
@@ -2172,6 +2973,17 @@ export class UouoWorkAccount extends TypertRemoteService {
   private selectTenant(tenantId: UouoTenantId | null): void {
     if (this.activeTenantId === tenantId) return
     this.activeTenantId = tenantId
+    const state = this.currentState()
+    const userId = state.userId
+    this.preferenceScope = state.session === undefined || tenantId === null
+      ? undefined
+      : {
+        userId: state.session.user.id,
+        tenantId: state.tenants.some(tenant => tenant.tenantId === tenantId) ? tenantId : null,
+        origin: this.origin,
+      }
+    if (userId !== undefined) this.invalidateUserAccess(userId)
+    this.notifyWorkspaceAccessScopeChanged()
     try {
       this.ctx.emit('uouo-account/tenant-changed', tenantId)
     } catch (error) {
@@ -2189,21 +3001,47 @@ export class UouoWorkAccount extends TypertRemoteService {
     this.clearModelCatalogState()
     this.tenants = []
     this.selectTenant(null)
-    this.sessionTenants.clear()
     this.loginAt = 0
   }
 
-  /** Restore a valid account grant before Remote snapshots are served. */
+  /** Restore the local Desktop grant and every separately keyed Uouo user grant. */
   private async restoreStoredSession(): Promise<void> {
-    const record = await this.ctx.credentials.readRecord(this.sessionCredentialKey)
+    await this.restoreCredentialSession(OWNER_ACCOUNT_KEY, this.ownerSessionCredentialKey)
+    const userPrefix = `session-${this.originKey}-`
+    const entries = await this.ctx.credentials.listRecords()
+    for (const entry of entries) {
+      if (credentialKeyScope(entry.key) !== 'uouowork-account' || entry.kind !== 'grant') continue
+      const id = credentialKeyId(entry.key)
+      if (!id.startsWith(userPrefix) || id === `session-${this.originKey}`) continue
+      await this.restoreCredentialSession(undefined, entry.key)
+    }
+    await this.restoreSessionBindings()
+  }
+
+  private async restoreCredentialSession(
+    accountKey: string | undefined, key: ReturnType<typeof credentialKey>,
+  ): Promise<void> {
+    const record = await this.ctx.credentials.readRecord(key)
     if (record === undefined) return
     const parsed = record.kind === 'grant' ? storedSessionSchema.safeParse(record.payload) : undefined
-    if (parsed === undefined || !parsed.success || parsed.data.origin !== this.origin || parsed.data.expiresAt <= Date.now()) {
-      await this.ctx.credentials.deleteRecord(this.sessionCredentialKey)
+    const valid = parsed !== undefined && parsed.success && parsed.data.origin === this.origin && parsed.data.expiresAt > Date.now()
+    if (!valid) {
+      await this.ctx.credentials.deleteRecord(key)
       this.ctx.logger.warn('uouowork-account: a stored Uouo session was invalid or expired and has been removed')
       return
     }
     const stored = parsed.data
+    const userId = brandString<UouoUserId>(stored.user.id)
+    const targetKey = accountKey ?? accountKeyForUser(userId)
+    const expectedKey = this.credentialKeyForState(createAccountState(targetKey, userIdFromAccountKey(targetKey)))
+    if (expectedKey !== key || (targetKey === OWNER_ACCOUNT_KEY && accountKey !== OWNER_ACCOUNT_KEY)) {
+      this.ctx.logger.warn('uouowork-account: a stored Uouo grant did not match its account-specific record and was ignored')
+      return
+    }
+    if (targetKey !== OWNER_ACCOUNT_KEY && userIdFromAccountKey(targetKey) !== userId) {
+      this.ctx.logger.warn('uouowork-account: a stored Uouo grant user did not match its account-specific record and was ignored')
+      return
+    }
     const session: LoginSession = {
       token: stored.token,
       expiresAt: stored.expiresAt,
@@ -2214,20 +3052,22 @@ export class UouoWorkAccount extends TypertRemoteService {
         ...(stored.user.matrixUsername === undefined ? {} : { matrixUsername: stored.user.matrixUsername }),
       },
     }
-    this.lifetime = new AbortController()
-    this.session = session
-    this.tenants = stored.tenants.map(tenant => ({
-      tenantId: brandString<UouoTenantId>(tenant.tenantId),
-      name: tenant.name,
-      status: 'active',
-      ...(tenant.tenantSlug === undefined ? {} : { tenantSlug: tenant.tenantSlug }),
-      ...(tenant.role === undefined ? {} : { role: tenant.role }),
-    }))
-    this.activeTenantId = stored.activeTenantId === null ? null : brandString<UouoTenantId>(stored.activeTenantId)
-    this.loginAt = Date.now()
-    this.scheduleExpiry(session)
-    this.changed()
-    void this.refreshRestoredTenants(session)
+    this.withAccountKey(targetKey, () => {
+      this.lifetime = new AbortController()
+      this.session = session
+      this.tenants = stored.tenants.map(tenant => ({
+        tenantId: brandString<UouoTenantId>(tenant.tenantId),
+        name: tenant.name,
+        status: 'active',
+        ...(tenant.tenantSlug === undefined ? {} : { tenantSlug: tenant.tenantSlug }),
+        ...(tenant.role === undefined ? {} : { role: tenant.role }),
+      }))
+      this.activeTenantId = stored.activeTenantId === null ? null : brandString<UouoTenantId>(stored.activeTenantId)
+      this.loginAt = Date.now()
+      this.scheduleExpiry(session)
+      this.changed()
+      void this.refreshRestoredTenants(session)
+    })
   }
 
   /** Refresh cached memberships without making a temporary API outage look like sign-out. */
@@ -2235,7 +3075,7 @@ export class UouoWorkAccount extends TypertRemoteService {
     try {
       const tenants = await this.fetchTenants(session.token, this.lifetime.signal)
       if (this.session !== session) return
-      await this.restoreSessionBindings(tenants)
+      await this.restoreSessionBindings()
       if (this.session !== session) return
       this.tenants = tenants
       if (this.activeTenantId === null || !tenants.some(item => item.tenantId === this.activeTenantId)) {
@@ -2330,10 +3170,18 @@ export class UouoWorkAccount extends TypertRemoteService {
     }
   }
 
-  private cancelAttempt(): void {
-    const attempt = this.attempt
-    this.attempt = undefined
-    attempt?.controller.abort()
+  private cancelAttempt(attempt: LoginAttempt | undefined = this.attempt): void {
+    if (attempt === undefined) return
+    this.removeAttempt(attempt)
+    attempt.controller.abort()
+  }
+
+  private removeAttempt(attempt: LoginAttempt): void {
+    this.loginAttempts.delete(attempt.state)
+    this.withAccountKey(attempt.accountKey, () => {
+      const state = this.currentState()
+      if (state.activeAttemptState === attempt.state) state.activeAttemptState = undefined
+    })
   }
 
   private requireSession(): LoginSession {
@@ -2357,7 +3205,7 @@ export class UouoWorkAccount extends TypertRemoteService {
 
   private async loadLastLoginEmail(): Promise<string | undefined> {
     try {
-      return  (await this.loginHintTableReady).get(LAST_LOGIN_EMAIL_KEY)
+      return (await this.loginHintTableReady).get(this.loginHintKey())
     } catch (error) {
       this.ctx.logger.warn(`uouowork-account: last login email could not be read (${errorName(error)})`)
       return undefined
@@ -2371,10 +3219,15 @@ export class UouoWorkAccount extends TypertRemoteService {
       return
     }
     try {
-      await (await this.loginHintTableReady).put(LAST_LOGIN_EMAIL_KEY, parsed.data)
+      await (await this.loginHintTableReady).put(this.loginHintKey(), parsed.data)
     } catch (error) {
       this.ctx.logger.warn(`uouowork-account: last login email could not be saved (${errorName(error)})`)
     }
+  }
+
+  private loginHintKey(): string {
+    const userId = this.currentState().userId
+    return userId === undefined ? LAST_LOGIN_EMAIL_KEY : loginHintKeyForUser(userId)
   }
 
   private unboundSessionError(): UouoAccountError {
@@ -2382,14 +3235,15 @@ export class UouoWorkAccount extends TypertRemoteService {
   }
 
   private snapshot(): UouoAccountSnapshot {
+    const attempt = this.attempt
     return {
       status: this.session === undefined ? 'signed-out' : 'signed-in',
       user: this.session?.user ?? null,
       tenants: this.tenants.map(tenant => ({ ...tenant })),
       activeTenantId: this.activeTenantId,
-      attempt: this.attempt === undefined ? null : {
-        id: this.attempt.id, phase: this.attempt.phase,
-        ...(this.attempt.message === undefined ? {} : { message: this.attempt.message }),
+      attempt: attempt === undefined ? null : {
+        id: attempt.id, phase: attempt.phase,
+        ...(attempt.message === undefined ? {} : { message: attempt.message }),
       },
     }
   }
@@ -2407,17 +3261,14 @@ function header(request: WebAuthRequest, name: string): string | undefined {
 /** Default service export for Cordis. */
 export default UouoWorkAccount
 
-const READ_ONLY_CAPABILITY_IDS = new Set([
-  'product.search', 'product.external.search', 'customer.external.search', 'supplier.external.search',
-  'business.schedules.search',
-  'calendar.conflicts.read',
-  'business.partners.search',
-  'business.workflows.search',
-  'business.products.search',
-])
-
-function isImplementedReadOnlyCapability(capability: UouoCapability): boolean {
-  return READ_ONLY_CAPABILITY_IDS.has(capability.id) && capability.executable
+function isDirectExecutableCapability(capability: UouoCapability): boolean {
+  if (!capability.executable || !DIRECT_EXECUTABLE_CAPABILITY_IDS.has(capability.id)) return false
+  return capability.sideEffect === 'read_only'
+    ? capability.confirmationPolicy === 'none' && !capability.requiresConfirmation
+    : DIRECT_WRITE_CAPABILITY_IDS.has(capability.id)
+      && (capability.confirmationPolicy === 'user_confirmation'
+        || capability.confirmationPolicy === 'always_user_confirmation'
+        || (capability.confirmationPolicy === 'human_approval' && DIRECT_HUMAN_APPROVAL_CAPABILITY_IDS.has(capability.id)))
 }
 
 function taskSummary(data: z.infer<typeof taskHandoffEnvelopeSchema>['data']): UouoAgentTaskSummary {

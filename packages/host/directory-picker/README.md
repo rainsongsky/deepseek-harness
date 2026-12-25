@@ -37,7 +37,7 @@ The [native backend](../directory-picker-native/README.md) is the right choice w
 
 ### What rows carry
 
-`DirectoryEntry` rows expose the absolute `path` and a host-owned `hidden` flag (dot-prefixed on POSIX) so display policy stays client-side; clients never join path segments themselves. `DirectoryListing.crumbs` is the ancestor chain from the filesystem root to the listed directory — every crumb is a jump target, and the root crumb is labeled by its full path.
+`DirectoryEntry` rows expose the absolute `path` and a host-owned `hidden` flag (dot-prefixed on POSIX) so display policy stays client-side; clients never join path segments themselves. The browse backend reports `DirectoryListing.crumbs` from the filesystem root; a Remote consumer may trim that chain to an authorized root before returning it to a caller.
 
 -----
 
@@ -98,7 +98,7 @@ None; this package neither assembles nor sends a provider request.
 
 These limits define when the seam contract leaves a decision to a future consumer. They are current package constraints, not a task backlog.
 
-- **No multi-root support** — the browse contract exposes one ancestry chain per listing; per-deployment root scoping (and Windows drive-root enumeration above a drive) waits for a consumer that needs it, per the DirectoryPicker Agent Note.
+- **No multi-root support** — the browse contract exposes one ancestry chain per listing and has no root policy of its own. Remote consumers enforce caller-specific path restrictions; Workspace Controller confines verified Uouo Work users to their account root. Windows drive-root enumeration above a drive remains unsupported.
 
 <a id="dev-note"></a>
 ### Dev Note

@@ -1,6 +1,7 @@
 DeepSeek Harness
 DeepSeek Harness
-Welcome to DeepSeek Harness
-Build potential. Explore intelligence.
+Choose where Agent runs
+This DesktopRun Agent on this computerDesktop Agent
+CloudRun Agent in the cloudCloud Agent
 Sign in
 Add API Key

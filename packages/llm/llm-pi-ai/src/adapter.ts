@@ -73,8 +73,8 @@ interface PiAiSnapshot {
 
 /** Constructor options for {@link PiAiAdapter}: the two resolution hooks the plugin owns. */
 export interface PiAiAdapterOptions {
-  /** Current validated profiles by provider route; called once per operation. */
-  profiles: () => ReadonlyMap<string, ResolvedPiAiProviderProfile>
+  /** Current validated profiles by provider route, optionally scoped to one Session; called once per operation. */
+  profiles: (sessionId?: GenerateOptions['sessionId']) => ReadonlyMap<string, ResolvedPiAiProviderProfile>
   /**
    * Resolve the credential for one already-resolved profile; called once per
    * stream call and frozen for that call, and by `listModels`, which offers no
@@ -84,7 +84,11 @@ export interface PiAiAdapterOptions {
    * credential at all, because a named reference that misses throws `LlmError`
    * `MISSING_CREDENTIAL` rather than falling back.
    */
-  resolveApiKey: (provider: string, profile: ResolvedPiAiProviderProfile) => Promise<string | undefined>
+  resolveApiKey: (
+    provider: string,
+    profile: ResolvedPiAiProviderProfile,
+    sessionId?: GenerateOptions['sessionId'],
+  ) => Promise<string | undefined>
   /**
    * How every collection this adapter builds resolves auth the request-level
    * `apiKey` override does not cover. Required rather than optional: a
@@ -279,7 +283,7 @@ function requestHeaders(
  * restart; model descriptors come from the collection those profiles built.
  */
 export class PiAiAdapter extends LlmAdapter {
-  private snapshot: PiAiSnapshot | undefined
+  private readonly snapshots = new WeakMap<ReadonlyMap<string, ResolvedPiAiProviderProfile>, PiAiSnapshot>()
 
   constructor(private readonly config: PiAiAdapterOptions) {
     super()
@@ -321,15 +325,17 @@ export class PiAiAdapter extends LlmAdapter {
    * brand-new collection, leaving any snapshot an operation already captured
    * untouched for as long as that operation holds it.
    */
-  private current(): PiAiSnapshot {
-    const profiles = this.config.profiles()
-    if (this.snapshot?.profiles === profiles) return this.snapshot
+  private current(sessionId?: GenerateOptions['sessionId']): PiAiSnapshot {
+    const profiles = this.config.profiles(sessionId)
+    const existing = this.snapshots.get(profiles)
+    if (existing !== undefined) return existing
     const models: MutableModels = createModels(this.config.auth)
     for (const profile of profiles.values()) {
       if (profile.piProvider !== undefined) models.setProvider(profile.piProvider)
     }
-    this.snapshot = { profiles, models }
-    return this.snapshot
+    const snapshot: PiAiSnapshot = { profiles, models }
+    this.snapshots.set(profiles, snapshot)
+    return snapshot
   }
 
   /** The profile for one route within one snapshot, or the not-owned failure. */
@@ -365,11 +371,11 @@ export class PiAiAdapter extends LlmAdapter {
     return this.current().profiles.get(provider)?.retryPolicy
   }
 
-  override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+  override listModels(provider: string, sessionId?: GenerateOptions['sessionId']): Promise<readonly LlmModelInfo[]> {
     return Promise.resolve().then(async () => {
-      const snapshot = this.current()
+      const snapshot = this.current(sessionId)
       const profile = this.profileOf(snapshot, provider)
-      try { await this.config.resolveApiKey(provider, profile) }
+      try { await this.config.resolveApiKey(provider, profile, sessionId) }
       catch (error) {
         // A route whose named key does not resolve cannot serve a request, so it offers no models until the key is stored.
         if (error instanceof LlmError && error.code === 'MISSING_CREDENTIAL') return []
@@ -388,9 +394,10 @@ export class PiAiAdapter extends LlmAdapter {
     provider: string,
     model: string,
     _signal?: AbortSignal,
+    sessionId?: GenerateOptions['sessionId'],
   ): Promise<LlmResolvedModelInfo> {
     return Promise.resolve().then(() => {
-      const snapshot = this.current()
+      const snapshot = this.current(sessionId)
       return this.modelInfo(snapshot, provider, model)
     })
   }
@@ -418,8 +425,10 @@ export class PiAiAdapter extends LlmAdapter {
     }
   }
 
-  override prepareCall(provider: string, model: string, _signal?: AbortSignal): Promise<PreparedAdapterCall> {
-    const snapshot = this.current()
+  override prepareCall(
+    provider: string, model: string, _signal?: AbortSignal, sessionId?: GenerateOptions['sessionId'],
+  ): Promise<PreparedAdapterCall> {
+    const snapshot = this.current(sessionId)
     return Promise.resolve({
       model: this.modelInfo(snapshot, provider, model),
       stream: options => this.streamWithSnapshot(options, snapshot),
@@ -427,7 +436,7 @@ export class PiAiAdapter extends LlmAdapter {
   }
 
   stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    return this.streamWithSnapshot(options, this.current())
+    return this.streamWithSnapshot(options, this.current(options.sessionId))
   }
 
   private async * streamWithSnapshot(
@@ -458,7 +467,7 @@ export class PiAiAdapter extends LlmAdapter {
       model,
       options.reasoningEffort ?? profile.reasoning,
     )
-    const apiKey = await this.config.resolveApiKey(options.provider, profile)
+    const apiKey = await this.config.resolveApiKey(options.provider, profile, options.sessionId)
 
     const consumer = new AbortController()
     const upstream = options.signal === undefined

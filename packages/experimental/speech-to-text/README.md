@@ -43,6 +43,8 @@ Providers publish readiness as `SpeechPreparationState`; `unavailable` with `sig
 
 `defaultProvider` and `language` are volatile Config fields: `configure()` writes the supplied fields into this plugin's profile entry through the `settings` service, and the running instance reads the updated values without remounting; composition defaults apply until an override is saved. Settings addresses the entry by its configured id (`entry.options.id`), without the Loader's Include path. `configure()` fails without `settings` or a profile entry, and rejects, before saving, a language no registered provider lists. Providers advertise accepted language hints through `languages`; `resolve()` validates the selected hint before transcription. Provider-owned preparation is observed through complete `SpeechSnapshot` values; closing an observer never cancels preparation.
 
+The authenticated Web Remote reads and writes these preferences under a Settings scope derived from the verified Uouo origin, user, and active tenant. Provider registration and preparation readiness remain Host-shared state; only the account and tenant that started a preparation task may cancel it, while the Host owner may cancel any task.
+
 The `./wave` helper validates canonical 16 kHz mono PCM16 WAV for the Remote consumer and the native recognition process. Both reject inconsistent headers and lengths before decoding samples.
 
 </details>

@@ -14,8 +14,19 @@ import { ClientSessions } from '../src/client/sessions/service.ts'
 import type { SessionListValue } from '../src/types.ts'
 
 const SELF = '@deepseek-ai/dsh-api-session-controller'
-const ROSTER = webApp.closure([SELF])
-const it = createClientTest({ roster: ROSTER })
+const UI_RENDERER = '@deepseek-ai/dsh-client-ui-renderer'
+const PLAN = {
+  roster: webApp.closure([SELF]),
+  provide: {
+    [UI_RENDERER]: {
+      apply(ctx: import('@deepseek-ai/cordis').Context): void {
+        ctx.provide('slots', { provideRoot: () => () => {} } as never)
+      },
+    },
+  },
+}
+const it = createClientTest(PLAN)
+const deniedIt = createClientTest(PLAN, { access: () => false })
 const EVENTS = '$events'
 const CONTROL = 'session/control'
 const BASELINE = { type: 'baseline', value: { projections: {} } }
@@ -44,6 +55,15 @@ function baselines(accept: MockInstance): number {
 }
 
 describe('Session Controller Client apply', () => {
+  deniedIt('waits for Session access before opening catalog and control requests', async ({ mock, start }) => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await start()
+
+    expect(mock.log.streams(CONTROL)).toHaveLength(0)
+    expect(mock.log.requests('session/list')).toHaveLength(0)
+    expect(logged).not.toHaveBeenCalled()
+  })
+
   it('routes Remote events from the $events stream into the object layer and runs handleConnected once per generation', async ({ mock, start }) => {
     const connected = vi.spyOn(ClientSessions.prototype, 'handleConnected')
     const error = vi.spyOn(ClientSessions.prototype, 'handleSessionError')

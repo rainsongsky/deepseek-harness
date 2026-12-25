@@ -7,10 +7,12 @@ import type { ConnectionTrustRequest, PeerScope } from '@deepseek-ai/dsh-client-
 import type { DeviceLogin, LogoutMode } from '@deepseek-ai/dsh-device-hub/types'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { REMOTE_LOGIN_ISSUER, type RemoteBrowserAuth, type RemoteBrowserIdentity } from './remote-auth.ts'
+import type { RemoteBrowserPrincipal } from './types.ts'
 import { openRemoteCredentials } from './remote-credentials.ts'
 
 interface Admission {
   readonly fingerprint: string
+  readonly principal?: RemoteBrowserPrincipal
   expiresAt: number
   device: DeviceLogin
 }
@@ -31,8 +33,10 @@ interface LogoutConfig {
 
 /** Issues a Cookie after a QR invitation or pairing approval authorizes the browser. */
 export type IssueRemoteCookie = (
-  request: ConnectionTrustRequest, device?: RemoteBrowserIdentity,
+  request: ConnectionTrustRequest, device?: RemoteBrowserIdentity, principal?: RemoteBrowserPrincipal,
 ) => Promise<string | undefined>
+
+type ResolvePeer = (principal?: RemoteBrowserPrincipal) => PeerScope | undefined
 
 function mergeDevice(previous: DeviceLogin, current: DeviceLogin): DeviceLogin {
   const device = { ...current }
@@ -55,10 +59,13 @@ function mergeDevice(previous: DeviceLogin, current: DeviceLogin): DeviceLogin {
  * @param ctx - Remote plugin activation that owns the session Peers.
  * @param auth - signer for this listener's QR and pairing Cookies.
  * @param config - device logout policy and maximum wait for a revoked login to close.
+ * @param resolvePeer - creates the owner Peer or the registered Peer for a signed principal.
+ * @param hasPrincipalProvider - reports whether the signed principal kind is currently registered.
  * @returns the Cookie issuer, or undefined when the activation has stopped.
  */
 export async function registerRemoteSessions(
   ctx: Context, auth: RemoteBrowserAuth, config: LogoutConfig,
+  resolvePeer: ResolvePeer, hasPrincipalProvider: (principal: RemoteBrowserPrincipal) => boolean,
 ): Promise<IssueRemoteCookie | undefined> {
   const active = new Map<string, Login>()
   const owners = new WeakMap<PeerScope, Login>()
@@ -133,8 +140,13 @@ export async function registerRemoteSessions(
     }
   }
 
-  function open(admission: Admission): Login {
-    const peer = ctx.connection.createPeer({ principal: { kind: 'owner' } })
+  function open(admission: Admission): Login | undefined {
+    const peer = resolvePeer(admission.principal)
+    if (peer === undefined) return undefined
+    if (admission.principal !== undefined && peer.principal.kind !== admission.principal.kind) {
+      void peer.dispose().catch((cause: unknown) => { ctx.logger.warn('Remote principal provider returned a Peer with the wrong kind', cause) })
+      return undefined
+    }
     const login: Login = { ...admission, peer, users: new Map(), upgrades: new Map() }
     active.set(login.fingerprint, login)
     owners.set(peer, login)
@@ -153,10 +165,15 @@ export async function registerRemoteSessions(
     if (stopped()) return undefined
     const session = auth.authenticate(request, ctx.webServer.protocol === 'https:')
     if (!session) return
+    if (session.principal !== undefined && !hasPrincipalProvider(session.principal)) return
     const { fingerprint, expiresAt, device } = session
     const knownId = credentials.admit(fingerprint, device.id, expiresAt, session.renewed)
     if (knownId === undefined) return
-    return { fingerprint, expiresAt, device: knownId === device.id ? device : { ...device, lastKnownDeviceId: knownId } }
+    return {
+      fingerprint, expiresAt,
+      ...(session.principal === undefined ? {} : { principal: session.principal }),
+      device: knownId === device.id ? device : { ...device, lastKnownDeviceId: knownId },
+    }
   }
   ctx.connection.authentication.register({
     authenticate(request) {
@@ -164,6 +181,7 @@ export async function registerRemoteSessions(
       if (!session) return undefined
       const existing = active.get(session.fingerprint)
       const login = existing ?? open(session)
+      if (login === undefined || (existing && !isDeepStrictEqual(existing.principal, session.principal))) return undefined
       try {
         const previous = login.device
         const device = existing ? mergeDevice(previous, session.device) : session.device
@@ -217,15 +235,15 @@ export async function registerRemoteSessions(
       onLogoutFailed(failure) { ctx.logger.warn('Remote device logout failed', failure) },
     })
   })
-  return async (request, device) => {
+  return async (request, device, principal) => {
     const secure = ctx.webServer.protocol === 'https:'
     const previous = auth.authenticate(request, secure)
-    if (previous) {
+    if (principal === undefined && previous !== undefined && previous.principal === undefined) {
       const renewal = auth.renewSessionCookie(previous)
       if (await credentials.renew(previous.fingerprint, previous.device.id, previous.expiresAt, renewal.expiresAt, previous.renewed)) {
         return renewal.cookie
       }
     }
-    return auth.createSessionCookie(request, secure, device)
+    return auth.createSessionCookie(request, secure, device, principal)
   }
 }

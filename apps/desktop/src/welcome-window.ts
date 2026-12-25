@@ -1,9 +1,10 @@
-import type { UouoLoginAttemptId } from '@deepseek-ai/dsh-uouowork-account/types'
+import type { UouoHostConnectionId, UouoLoginAttemptId } from '@deepseek-ai/dsh-uouowork-account/types'
 /** Native welcome window and its presentation-only renderer. */
 
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, ipcMain, type BrowserWindowConstructorOptions, type IpcMainInvokeEvent } from 'electron'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import type { DesktopLocale } from './locale.ts'
 import { WELCOME_IPC, type WelcomeOperations } from './welcome-api.ts'
 
@@ -68,6 +69,8 @@ export async function openWelcomeWindow(locale: DesktopLocale, operations: Welco
     for (const channel of [
       WELCOME_IPC.analyticsEnabled, WELCOME_IPC.analytics, WELCOME_IPC.takeNotice, WELCOME_IPC.saveApiKey,
       WELCOME_IPC.skip, WELCOME_IPC.start, WELCOME_IPC.cancel, WELCOME_IPC.copyLink,
+      WELCOME_IPC.getAccountState, WELCOME_IPC.getHostDirectory, WELCOME_IPC.getLocalAgentTarget,
+      WELCOME_IPC.openLocalAgent, WELCOME_IPC.openCloudAgent, WELCOME_IPC.openAgentHost,
     ]) {
       ipcMain.removeHandler(channel)
     }
@@ -104,6 +107,16 @@ export async function openWelcomeWindow(locale: DesktopLocale, operations: Welco
     await operations.skip()
   })
   ipcMain.handle(WELCOME_IPC.start, async (event) => { assertSender(event); return operations.startSignIn() })
+  ipcMain.handle(WELCOME_IPC.getAccountState, async (event) => { assertSender(event); return operations.getAccountState() })
+  ipcMain.handle(WELCOME_IPC.getHostDirectory, async (event) => { assertSender(event); return operations.getHostDirectory() })
+  ipcMain.handle(WELCOME_IPC.getLocalAgentTarget, async (event) => { assertSender(event); return operations.getLocalAgentTarget() })
+  ipcMain.handle(WELCOME_IPC.openLocalAgent, async (event) => { assertSender(event); await operations.openLocalAgent() })
+  ipcMain.handle(WELCOME_IPC.openCloudAgent, async (event) => { assertSender(event); await operations.openCloudAgent() })
+  ipcMain.handle(WELCOME_IPC.openAgentHost, async (event, hostId: unknown) => {
+    assertSender(event)
+    if (typeof hostId !== 'string' || hostId.length === 0) throw new Error('desktop welcome: invalid Host selection')
+    await operations.openAgentHost(brandString<UouoHostConnectionId>(hostId))
+  })
   ipcMain.handle(WELCOME_IPC.cancel, async (event, id: unknown) => {
     assertSender(event)
     if (typeof id !== 'string') throw new Error('desktop welcome: invalid attempt')

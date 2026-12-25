@@ -2,7 +2,7 @@
 
 English | [中文](workspace.zh.md)
 
-A workspace is the persistent record of a directory the user works in: a stable id over a canonical path, a display title, and the ordered account of sessions that belong to it. The subsystem is one package ([dsh-workspace](../../packages/workspace/workspace), `ctx.workspaceRegistry`) — an optional host-side capability, not part of the agent-loop spine, and adds no model-visible surface of its own (no tools, no prompt text, no session events); the optional [listing tools](../../packages/session-query/tool-session-list) expose Workspace IDs, titles, and paths to models that are granted them. It stores its records through the [storage domain form](storage.md) and validates session membership against [`SessionHeader.cwd`](persistence.md#sessionheader--metadata-beside-the-log), so `storageDomain` and `sessionPersistence` are mandatory startup dependencies: an unavailable persistence peer leaves the plugin pending rather than being mistaken for an empty history. Design record: [domain KV storage Agent Note](../../.agents/notes/implemented/architecture/2026-07-24-domain-kv-storage-and-workspace.md); bootstrap and GUI ordering: [Workspace UI product-flow Agent Note](../../.agents/notes/archived/feature/2026-07-25-workspace-ui-product-flow.md).
+A workspace is the persistent record of a directory the user works in: a stable id over a canonical path, a display title, an optional verified account and tenant owner, and the ordered account of sessions that belong to it. The subsystem is one package ([dsh-workspace](../../packages/workspace/workspace), `ctx.workspaceRegistry`) — an optional host-side capability, not part of the agent-loop spine, and adds no model-visible surface of its own (no tools, no prompt text, no session events); the optional [listing tools](../../packages/session-query/tool-session-list) expose Workspace IDs, titles, and paths to models that are granted them. It stores its records through the [storage domain form](storage.md) and validates session membership against [`SessionHeader.cwd`](persistence.md#sessionheader--metadata-beside-the-log), so `storageDomain` and `sessionPersistence` are mandatory startup dependencies: an unavailable persistence peer leaves the plugin pending rather than being mistaken for an empty history. The Workspace Controller stores user-owned Workspaces under a root keyed by verified account origin, user ID, and active tenant, and filters Remote projections and mutations by the complete ownership tuple; legacy records without owner fields remain Host-owned, while older records with only a user owner remain tenantless and are not exposed to tenant-scoped users. Design record: [domain KV storage Agent Note](../../.agents/notes/implemented/architecture/2026-07-24-domain-kv-storage-and-workspace.md); bootstrap and GUI ordering: [Workspace UI product-flow Agent Note](../../.agents/notes/archived/feature/2026-07-25-workspace-ui-product-flow.md).
 
 Source: [`packages/workspace/workspace/src/types.ts`](../../packages/workspace/workspace/src/types.ts)
 
@@ -16,7 +16,29 @@ Source: [`packages/workspace/workspace/src/types.ts`](../../packages/workspace/w
 type WorkspaceId = Branded<'WorkspaceId'>
 ```
 
-`WorkspaceId` is a [branded id](core.md#branded-ids). Path identity is separate: `realpathNormalize` (`fs.realpath`; trailing slashes, `..`, and symlinks resolved) is the one uniqueness canon — workspace paths are stored canonicalized, uniqueness is string equality of canonical paths (a symlink to an owned directory collides), and attach-time session cwd checks go through the same canon.
+```ts type-equiv
+/** Stable account identity recorded as the owner of a user-created Workspace. */
+type WorkspaceOwnerId = Branded<'WorkspaceOwnerId'>
+```
+
+```ts type-equiv
+/** Stable tenant identity recorded as the owner of a user-created Workspace. */
+type WorkspaceOwnerTenantId = Branded<'WorkspaceOwnerTenantId'>
+```
+
+```ts type-equiv
+/** Trusted account and tenant identity for one user-owned Workspace. */
+interface WorkspaceOwner {
+  /** Account user identifier issued by the selected Uouo Work deployment. */
+  readonly userId: WorkspaceOwnerId
+  /** Tenant selected for this user at the time of the Workspace operation. */
+  readonly tenantId: WorkspaceOwnerTenantId
+  /** Canonical Uouo Work service origin that issued the account identity. */
+  readonly origin: string
+}
+```
+
+`WorkspaceId`, `WorkspaceOwnerId`, and `WorkspaceOwnerTenantId` are [branded ids](core.md#branded-ids). A user-owned Workspace records its account, Uouo Work origin, and active tenant together. Path identity is separate: `realpathNormalize` (`fs.realpath`; trailing slashes, `..`, and symlinks resolved) is the one uniqueness canon — workspace paths are stored canonicalized, uniqueness is string equality of canonical paths (a symlink to an owned directory collides), and attach-time session cwd checks go through the same canon.
 
 ## The workspace entity
 
@@ -33,6 +55,15 @@ Consumers see only the `Workspace` interface; the implementation stays package-p
 interface Workspace {
   /** Stable record id (generated uuid). */
   readonly id: WorkspaceId
+
+  /** Verified Uouo Work user who created this registration; absent on owner-created and legacy records. */
+  readonly ownerUserId?: WorkspaceOwnerId | undefined
+
+  /** Tenant selected by the verified user who created this registration; absent on Host-owned or tenantless legacy records. */
+  readonly ownerTenantId?: WorkspaceOwnerTenantId | undefined
+
+  /** Uouo Work origin that issued the user identity; absent on Host-owned or tenantless legacy records. */
+  readonly ownerOrigin?: string | undefined
 
   /**
    * Canonical directory path: the `fs.realpath` of the path given at create
@@ -127,7 +158,7 @@ Ownership truth is the record's ordered `sessionIds`, never derived from session
 
 ## The registry: `ctx.workspaceRegistry`
 
-`WorkspaceRegistry` ([signatures](#ctxworkspaceregistry--workspaceregistry)) owns registration and resolution. `create(path, title?)` requires a fully qualified path, canonicalizes it, rejects a nonexistent path (the original `ENOENT`) or a non-directory, returns the existing entity unchanged when the canonical path is already owned, and otherwise creates a record with `title ?? defaultWorkspaceTitle(path)` prepended to the durable registry order (different canonical paths may share a display title, and a path with no final segment uses its root spelling). `get(id)` and the ordered `list()` are synchronous cache reads; `resolveByPath(path)` applies the same fully qualified realpath canon without creating. `delete(id)` removes only the registration, order entry, and session account — the directory, user files, live sessions, and persisted logs are never touched, so those sessions become Ungrouped ([reference](../../packages/workspace/workspace/README.md)); unknown ids return `false`. Create and delete persist a pending-mutation marker before their two writes (record + order) can diverge; startup resolves exactly the marked mutation — by deleting the marked table row, which completes an interrupted delete and rolls back an interrupted create (the registration is re-creatable, so rollback is the safe direction) — and an unmarked order/table mismatch fails loud as corruption.
+`WorkspaceRegistry` ([signatures](#ctxworkspaceregistry--workspaceregistry)) owns registration and resolution. `create(path, title?, owner?: WorkspaceOwner)` requires a fully qualified path, canonicalizes it, rejects a nonexistent path (the original `ENOENT`) or a non-directory, returns the existing entity unchanged for the same canonical path and owner, rejects a canonical path registered to another owner, and otherwise creates a record with `title ?? defaultWorkspaceTitle(path)` prepended to the durable registry order (different canonical paths may share a display title, and a path with no final segment uses its root spelling). `get(id)` and the ordered `list()` are synchronous cache reads; `resolveByPath(path, owner?: WorkspaceOwner)` applies the same fully qualified realpath canon and owner check without creating. `delete(id)` removes only the registration, order entry, and session account — the directory, user files, live sessions, and persisted logs are never touched, so those sessions become Ungrouped ([reference](../../packages/workspace/workspace/README.md)); unknown ids return `false`. Create and delete persist a pending-mutation marker before their two writes (record + order) can diverge; startup resolves exactly the marked mutation — by deleting the marked table row, which completes an interrupted delete and rolls back an interrupted create (the registration is re-creatable, so rollback is the safe direction) — and an unmarked order/table mismatch fails loud as corruption.
 
 Sessions get their cwd at create time from whoever creates them, not from this registry — the API gateway resolves a new session's cwd from the chosen workspace's `path` (falling back to an explicit or default cwd), creates the session so the cwd lands in its immutable [`SessionHeader`](persistence.md#sessionheader--metadata-beside-the-log), then calls `attachSession`, which re-validates that stored header cwd against the workspace path. On the first successful start, the registry bootstraps history from persisted headers alone (`id`, `cwd`, `createdAt` — never event bodies), grouping sessions with a valid canonical cwd into per-directory workspaces, newest first; the initialized marker is written last so an interrupted bootstrap resumes safely. The bootstrap is one-time: cwd-less legacy sessions stay Ungrouped, and sessions created afterwards join a workspace only through `attachSession`.
 
@@ -262,18 +293,18 @@ Host service backing the generated `ctx.remote.directoryPicker` namespace. The s
 
 /**
  * List one directory level for a Remote caller's in-app browser.
- * @param path - absolute directory to list; absent lists the home directory.
+ * @param path - absolute directory to list; absent selects the Host home for the owner or the active tenant root for a verified Uouo Work user.
  * @param signal - caller lifetime; abort stops the backend's scan instead of
  *   letting it outlive a disconnected caller.
- * @returns the level's listing with its ancestry.
+ * @returns the level's listing; a verified Uouo Work user's ancestry starts at that account's active tenant root.
  */
 @Remote('list') async list(path: string | undefined, signal: AbortSignal): Promise<DirectoryListing>
 
 /**
  * Create one child directory for a Remote caller's in-app browser.
- * @param path - absolute existing parent directory.
+ * @param path - absolute existing parent directory; a verified Uouo Work user must name a directory below their active tenant root.
  * @param name - single non-blank path segment.
- * @returns the created directory's absolute path.
+ * @returns the created directory's absolute path, below the active tenant root for a verified Uouo Work user.
  */
 @Remote('createDirectory') async createDirectory(path: string, name: string): Promise<string>
 ```
@@ -421,7 +452,7 @@ Host service backing the generated `ctx.remote.workspace` namespace.
  * @param request - directory path to register.
  * @returns the Workspace and whether this call created it.
  */
-@Remote('create') create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue>
+@Remote('create') async create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue>
 
 /**
  * Initialize or reuse the default Workspace during first-use startup. The
@@ -445,7 +476,7 @@ Host service backing the generated `ctx.remote.workspace` namespace.
  * @param request - Workspace identity to remove.
  * @returns deletion confirmation.
  */
-@Remote('delete') delete(request: WorkspaceDeleteRequest): Promise<WorkspaceDeleteValue>
+@Remote('delete') async delete(request: WorkspaceDeleteRequest): Promise<WorkspaceDeleteValue>
 
 /**
  * Move one Workspace within the registry display order.
@@ -615,14 +646,16 @@ Durable workspace registry. Startup waits for `sessionPersistence`, builds one c
  * Create or reuse a workspace for an existing directory. The fully qualified
  * path is canonicalized through `fs.realpath`; a relative, nonexistent, or
  * non-directory path rejects. Repeated calls for the same canonical path
- * return the existing entity without changing its title.
+ * and account/tenant owner return the existing entity without changing its
+ * title; a path registered to another owner rejects.
  * A newly created workspace is prepended to the durable registry order.
  * Different canonical paths may share a display title.
  * @param path - Existing directory to own, in a fully qualified path spelling.
  * @param title - Display title used only when a new record is created.
+ * @param owner - Verified account, origin, and active tenant for a user-owned Workspace; omit for Host ownership.
  * @returns the existing or newly durable workspace.
  */
-async create(path: string, title?: string): Promise<Workspace>
+async create(path: string, title?: string, owner?: WorkspaceOwner): Promise<Workspace>
 
 /**
  * Initialize the default Workspace only while both the registry and Session
@@ -738,13 +771,14 @@ pinSession(sessionId: SessionId): Promise<void>
 unpinSession(sessionId: SessionId): Promise<void>
 
 /**
- * Resolve by canonical directory path without creating or mutating a
- * workspace. A missing path rejects during `realpath`; an existing unowned
- * directory returns `undefined`.
+ * Resolve by canonical directory path and account/tenant owner without creating or mutating
+ * a workspace. A missing path rejects during `realpath`; a path without a
+ * matching owner returns `undefined`.
  * @param path - Existing directory path in a fully qualified spelling.
+ * @param owner - Expected account, origin, and tenant identity; omit to resolve a Host-owned Workspace.
  * @returns the workspace owning the canonical path, when one exists.
  */
-async resolveByPath(path: string): Promise<Workspace | undefined>
+async resolveByPath(path: string, owner?: WorkspaceOwner): Promise<Workspace | undefined>
 ```
 
 Types: [SessionId](core.md)
@@ -754,6 +788,19 @@ Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/w
 <a id="workspace-events"></a>
 
 ### `workspace/*` events
+
+<a id="workspaceaccess-scope-changed--emit"></a>
+
+#### `workspace/access-scope-changed` — emit
+
+A caller's Workspace authorization scope changed; active follow streams must replace their filtered baseline. @mode emit
+
+```ts cordis-catalog
+/** A caller's Workspace authorization scope changed; active follow streams must replace their filtered baseline. @mode emit */
+'workspace/access-scope-changed'(): void
+```
+
+Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)
 
 <a id="workspacesession-activity--waterfall"></a>
 

@@ -202,9 +202,10 @@ async create( request: ScheduleCreateRequest, actorSessionId?: SessionId, signal
 /**
  * Read one page of Host tasks without activating target Sessions.
  * @param request - Optional activity filter, page size, and offset.
+ * @param actorSessionId - Session of the acting Agent, or undefined for a human Remote caller.
  * @returns The requested page and total matching task count.
  */
-async list(request: ScheduleListRequest = {}): Promise<ScheduleListResult>
+async list(request: ScheduleListRequest = {}, actorSessionId?: SessionId): Promise<ScheduleListResult>
 
 /**
  * Remote form of the shared Host-wide list.
@@ -220,11 +221,19 @@ async list(request: ScheduleListRequest = {}): Promise<ScheduleListResult>
 @Remote('catalog') async catalog(): Promise<ScheduleCatalogEntry[]>
 
 /**
- * Read one task without activating its target Sessions.
+ * Remote form of the shared {@link ScheduleService.view}.
  * @param request - Task identity.
  * @returns The task, or a non-mutating miss.
  */
-@Remote('view') async view(request: ScheduleViewRequest): Promise<ScheduleViewResult>
+@Remote('view') async remoteView(request: ScheduleViewRequest): Promise<ScheduleViewResult>
+
+/**
+ * Read one task without activating its target Sessions.
+ * @param request - Task identity.
+ * @param actorSessionId - Session of the acting Agent, or undefined for a human Remote caller.
+ * @returns The task, or a non-mutating miss.
+ */
+async view(request: ScheduleViewRequest, actorSessionId?: SessionId): Promise<ScheduleViewResult>
 
 /**
  * Read one page of saved deliveries without activating or reading a target Session.

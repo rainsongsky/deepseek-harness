@@ -10,12 +10,12 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
 import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type {
-  AttachmentAdmissionPart,
+  AttachmentAdmissionPart, ImageAttachmentRef,
 } from '@deepseek-ai/dsh-attachment'
 import type { FileUploadReceiptId, StagedAttachment } from '@deepseek-ai/dsh-client-file-upload/types'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
 import {
-  type ReasoningEffortId, createUserMessage, freezeMessage,
+  type ContentBlock, type ReasoningEffortId, createUserMessage, freezeMessage,
 } from '@deepseek-ai/dsh-llm'
 import type { MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
@@ -449,11 +449,29 @@ export class SessionCommandController {
   }
 
   /**
-   * Read one durable image using the supplied reference without consulting Session history.
-   * @param request - image reference and gateway permission scope; Session existence is not checked.
+   * Read one durable image only after its id appears in the authorized Session's message history.
+   * @param request - Session identity and image reference admitted for that Session.
    * @returns the durable attachment reference and base64-encoded bytes.
    */
   async attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue> {
+    let events: readonly SessionEvent[]
+    try {
+      events = (await this.ctx.sessionQuery.readSession(request.sessionId)).events
+    } catch (error: unknown) {
+      if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+        throw new RemoteError('session/not-found', `session "${request.sessionId}" not found`, {
+          sessionId: request.sessionId,
+        })
+      }
+      throw new RemoteError('gateway/internal', 'Unable to verify image attachment ownership.', {}, { cause: error })
+    }
+    if (!sessionReferencesImage(events, request.attachment.attachmentId)) {
+      throw new RemoteError(
+        'session/attachment-invalid',
+        'Image attachment is not referenced by this Session.',
+        { reason: 'REFERENCE_NOT_IN_SESSION' },
+      )
+    }
     try {
       const stored = await this.ctx.attachments.readImage(request.attachment)
       return {
@@ -630,4 +648,27 @@ function resolvePromptFileReceipts(
     return attachment
   })
   return { content: resolved, receiptIds: [...receiptIds] }
+}
+
+/** Return the model-visible content carried by a durable conversation event. */
+function messageContentOf(event: SessionEvent): readonly ContentBlock[] | undefined {
+  switch (event.type) {
+    case 'user/message':
+      return event.data.content
+    case 'system/message':
+    case 'developer/message':
+    case 'assistant/message':
+    case 'tool/result':
+      return event.data.message.content
+    default:
+      return undefined
+  }
+}
+
+/** Check that a durable image id occurs in the named Session's conversation. */
+function sessionReferencesImage(
+  events: readonly SessionEvent[], attachmentId: ImageAttachmentRef['attachmentId'],
+): boolean {
+  return events.some(event => messageContentOf(event)?.some(block =>
+    block.type === 'image' && block.attachment.attachmentId === attachmentId) === true)
 }

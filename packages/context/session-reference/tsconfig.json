@@ -57,6 +57,9 @@
       "path": "../../session/session-title"
     },
     {
+      "path": "../../api/remote-access/tsconfig.host.json"
+    },
+    {
       "path": "../../subagent/subagent"
     }
   ]

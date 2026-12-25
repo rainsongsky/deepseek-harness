@@ -150,6 +150,14 @@ describe('remote connection settings registration', () => {
     expect(ctx.get('remote.remoteConnection')).toBeDefined()
   })
 
+  it('hides the settings entry and overlays when remoteConnection/status is not allowed', async () => {
+    const call = vi.fn<ConnectionHandle['rpc']['call']>()
+    const { slots } = await bench(call, undefined, () => false)
+    render(createElement(Fragment, null, slots.renderSlot('root', {})))
+    expect(slots.entries('settings.section')).toEqual([])
+    expect(slots.entries('shell.overlay')).toEqual([])
+  })
+
   it.each([true, false])('follows Device Hub directory access across plugin activation and disposal (list allowed: %s)', async (allowed) => {
     const call = vi.fn<ConnectionHandle['rpc']['call']>(async (_channel, endpoint) => ({
       ok: true, value: endpoint === 'deviceHub/list'
@@ -158,7 +166,7 @@ describe('remote connection settings registration', () => {
         ], pollIntervalMs: 60_000 }
         : { url: 'https://host.example/', availability: 'available', loginUrlAllowed: false, ticket: 'none', pollIntervalMs: 1000 },
     }))
-    const { ctx, slots } = await bench(call, undefined, action => allowed && (action === 'deviceHub/list' || action === 'deviceHub/requestLogout'))
+    const { ctx, slots } = await bench(call, undefined, action => action === 'remoteConnection/status' || (allowed && (action === 'deviceHub/list' || action === 'deviceHub/requestLogout')))
     render(slots.renderSlot('root', {}))
     const region = () => screen.queryByRole('region', { name: '设备管理' })
     expect(region()).toBeNull()
@@ -261,7 +269,7 @@ describe('remote connection settings registration', () => {
       return { ok: true, value: endpoint === 'remoteConnection/loginUrl' ? 'https://host.example/?token=private'
         : { url: 'https://host.example/', availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 } }
     })
-    const { slots } = await bench(call, undefined, false)
+    const { slots } = await bench(call, undefined, action => action === 'remoteConnection/status')
     const view = render(slots.renderSlot('root', {}))
     try {
       await vi.waitFor(() => { expect(call).toHaveBeenCalledOnce() })
@@ -291,7 +299,7 @@ describe('remote connection settings registration', () => {
         signal?.addEventListener('abort', () => { reject(new Error('transport aborted')) }, { once: true })
       })
     })
-    const { ctx, slots, fiber } = await bench(call, undefined, false)
+    const { ctx, slots, fiber } = await bench(call, undefined, action => action === 'remoteConnection/status')
     render(slots.renderSlot('root', {}))
     await vi.waitFor(() => { expect(call).toHaveBeenCalledTimes(pendingEndpoint === 'status' ? 1 : 2) })
     expect(requestSignals.every(signal => !signal.aborted)).toBe(true)
@@ -538,7 +546,7 @@ describe('remote connection settings registration', () => {
       ok: true, value: endpoint === 'remoteConnection/loginUrl' ? link
         : { url: 'https://host.example/', availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 },
     }))
-    const { slots, generation, reconnect } = await bench(call, undefined, false)
+    const { slots, generation, reconnect } = await bench(call, undefined, action => action === 'remoteConnection/status')
     const face = slots.spec('settings.remoteConnection.content')!.inject
     const reads = () => call.mock.calls.filter(([, endpoint]) => endpoint === 'remoteConnection/loginUrl').length
     expect(reads()).toBe(0)
@@ -573,7 +581,7 @@ describe('remote connection settings registration', () => {
       return { ok: true, value: endpoint === 'remoteConnection/loginUrl' ? link
         : { url, availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 } }
     })
-    const { slots } = await bench(call, undefined, false)
+    const { slots } = await bench(call, undefined, action => action === 'remoteConnection/status')
     const face = slots.spec('settings.remoteConnection.content')!.inject
     render(slots.renderSlot('root', {}))
     await screen.findByText(link)
@@ -606,7 +614,7 @@ describe('remote connection settings registration', () => {
       return { ok: true, value: endpoint === 'remoteConnection/loginUrl' ? link
         : { url, availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 } }
     })
-    const { slots, generation, reconnect } = await bench(call, undefined, false)
+    const { slots, generation, reconnect } = await bench(call, undefined, action => action === 'remoteConnection/status')
     render(slots.renderSlot('root', {}))
     try {
       await screen.findByText(link)
@@ -635,7 +643,7 @@ describe('remote connection settings registration', () => {
     const call = vi.fn<ConnectionHandle['rpc']['call']>().mockRejectedValueOnce(new Error('transport failure'))
       .mockImplementation(async (_channel, endpoint) => ({ ok: true, value: endpoint === 'remoteConnection/loginUrl' ? link
         : { url, availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 } }))
-    const { slots } = await bench(call, undefined, false)
+    const { slots } = await bench(call, undefined, action => action === 'remoteConnection/status')
     const face = slots.spec('settings.remoteConnection.content')!.inject
     await vi.waitFor(() => { expect(face.hooks.remoteConnection.getSnapshot().phase).toBe('error') })
     expect(face.hooks.loginLink.getSnapshot().url).toBeNull()
@@ -661,7 +669,7 @@ describe('remote connection settings registration', () => {
     }))
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null)))
     onTestFinished(() => { vi.unstubAllGlobals() })
-    const { slots, reconnect } = await bench(call, undefined, false)
+    const { slots, reconnect } = await bench(call, undefined, action => action === 'remoteConnection/status')
     render(slots.renderSlot('root', {}))
     await vi.waitFor(() => { expect(call).toHaveBeenCalledOnce() })
     act(reconnect)
@@ -717,7 +725,7 @@ describe('remote connection settings registration', () => {
       return { ok: true, value: { url: address, availability: address === local ? 'unreachable-host' : 'available',
         loginUrlAllowed: true, ticket: 'none', pollIntervalMs } }
     })
-    const { slots } = await bench(call, undefined, false)
+    const { slots } = await bench(call, undefined, action => action === 'remoteConnection/status')
     render(slots.renderSlot('root', {}))
     onTestFinished(() => { nextRead.resolve(`${local}?token=local`) })
     const face = slots.spec('settings.remoteConnection.content')!.inject
@@ -887,7 +895,7 @@ it('preserves QR navigation while refusing pairing controls and reads without ow
     ok: true, value: endpoint === 'remoteConnection/loginUrl' ? 'https://host.example/?token=private'
       : { url: 'https://host.example/', availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 },
   }))
-  const { ctx, slots, fiber } = await bench(call, undefined, false)
+  const { ctx, slots, fiber } = await bench(call, undefined, action => action === 'remoteConnection/status')
   await ctx.plugin(pairingExtensionPlugin).await()
   render(createElement(Fragment, null, slots.renderSlot('root', {})))
   await screen.findByRole('button', { name: '生成二维码' })

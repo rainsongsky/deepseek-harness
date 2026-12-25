@@ -192,8 +192,8 @@ export function AppFrame({
     ? 0
     : layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : layoutInfo.sidebar
   const rightbarPreference = layoutInfo.rightbar ?? viewport * RIGHTBAR_DEFAULT_RATIO
-  // Desktop reopen controls occupy the frame's shell.leading seat (macOS) or
-  // the Windows caption row; neither platform keeps an icon rail.
+  // Windows caption controls belong to the native caption row. On macOS, an
+  // optional shell.leading occupant can use the frame's window-chrome seat.
   const darwin = document.documentElement.dataset.platform === 'darwin'
   const collapsedWidth = !sidebarOccupied || drawer || darwin || windowsTitlebar ? 0 : SIDEBAR_COLLAPSED
   // Opening on a narrow frame collapses the left sidebar. Eligibility must
@@ -288,18 +288,17 @@ export function AppFrame({
     animating: sidebarAnimating,
   }), [renderSlot, sidebarCollapsed, sidebarWidth, drawer, sidebarAnimating])
   const topbar = useMemo(() => renderSlot('shell.topbar', {
-    compact: viewport < 760,
+    compact: viewport < 960,
     sidebarCollapsed,
   }), [renderSlot, viewport, sidebarCollapsed])
   const main = useMemo(() => (
     <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />
   ), [usePanelInfo, renderSlot])
   const overlays = useMemo(() => renderSlot('shell.overlay', {}), [renderSlot])
-  // The leading seat serves drawers and fully hidden macOS sidebars.
-  // Windows native captions keep their controls in the caption row instead.
-  // AppFrame.module.css reserves clearance for the seat's rendered controls.
+  // Narrow drawers and the built-in macOS opener use the conversation header.
+  // Keep the optional frame seat available to other shell extensions.
   const leading = useMemo(() => renderSlot('shell.leading', {}), [renderSlot])
-  const leadingMounted = drawer || darwin && sidebarCollapsed
+  const leadingMounted = darwin && sidebarCollapsed && !drawer && leading !== null && leading !== undefined
 
   return (
     <div
@@ -308,10 +307,12 @@ export function AppFrame({
       style={{
         ...(windowsTitlebar
           ? { '--dsh-windows-sidebar-width': `${cols.sidebar}px` } : {}),
+        ...(leadingMounted ? { '--dsh-frame-leading-clearance': '72px' } : {}),
         gridTemplateColumns:
           `${cols.sidebar}px minmax(${cols.rightbar === 0 ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${rightbarMax}px)`,
       }}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
+      data-shell-leading-mounted={leadingMounted || undefined}
       data-shell-topbar={topbar !== null && topbar !== undefined ? true : undefined}
       data-sidebar-drawer={drawer || undefined}
       data-sidebar-instant={drawer && sidebarCollapsed && sidebarTransition.instant || undefined}

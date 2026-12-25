@@ -4,7 +4,10 @@ import type { FileSaveResult } from '@deepseek-ai/dsh-client-ui-file-actions/typ
 import type { DesktopChannelState, DesktopChannelChangeResult } from '@deepseek-ai/dsh-client-ui-settings-general/types'
 import type { DesktopShortcutInput, ShortcutConfigSnapshot, ShortcutSaveResult } from '@deepseek-ai/dsh-client-shortcuts/protocol'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { DESKTOP_IPC, SCHEME, type DshDesktopProductApi, type DesktopUpdatePresentation } from './ipc.ts'
+import {
+  DESKTOP_IPC, SCHEME, type DshDesktopProductApi, type DesktopLocalAgentTarget,
+  type DesktopUouoOfficeAction, type DesktopUpdatePresentation,
+} from './ipc.ts'
 import { markDocumentPlatform, syncWindowFullscreen } from './preload-platform.ts'
 import { syncNativeTheme } from './preload-theme.ts'
 import { installWorkspaceCaption } from './preload-caption.ts'
@@ -34,12 +37,15 @@ function createProductApi(): DshDesktopProductApi {
       }) },
     },
     uouowork: {
-      openOffice: () => ipcRenderer.invoke(DESKTOP_IPC.uouoworkOfficeOpen) as Promise<void>,
+      openOffice: (action?: DesktopUouoOfficeAction) => ipcRenderer.invoke(DESKTOP_IPC.uouoworkOfficeOpen, action) as Promise<void>,
       openPage: page => ipcRenderer.invoke(DESKTOP_IPC.uouoworkOfficePageOpen, page) as Promise<void>,
       openAuthorization: (authorizeUrl: string, redirectUri: string) =>
         ipcRenderer.invoke(DESKTOP_IPC.uouoworkAuthorizationOpen, authorizeUrl, redirectUri) as Promise<void>,
       closeAuthorization: () => ipcRenderer.invoke(DESKTOP_IPC.uouoworkAuthorizationClose) as Promise<void>,
       logout: () => ipcRenderer.invoke(DESKTOP_IPC.uouoworkLogout) as Promise<void>,
+      getLocalAgentTarget: () => ipcRenderer.invoke(DESKTOP_IPC.localAgentTargetGet) as Promise<DesktopLocalAgentTarget>,
+      openHostAuthentication: url => ipcRenderer.invoke(DESKTOP_IPC.hostAuthentication, url) as Promise<void>,
+      openHost: endpoint => ipcRenderer.invoke(DESKTOP_IPC.hostNavigation, endpoint) as Promise<void>,
     },
     deviceInfo: () => ipcRenderer.invoke(DESKTOP_IPC.deviceInfo) as Promise<string>,
     keyboard: {
@@ -94,6 +100,16 @@ function createProductApi(): DshDesktopProductApi {
       },
     },
   }
+}
+
+if (location.protocol === 'https:' || location.protocol === 'http:') {
+  contextBridge.exposeInMainWorld('dshHostNavigation', {
+    open: (endpoint: string) => ipcRenderer.invoke(DESKTOP_IPC.hostNavigation, endpoint) as Promise<void>,
+    openAuthentication: (url: string) => ipcRenderer.invoke(DESKTOP_IPC.hostAuthentication, url) as Promise<void>,
+    openOffice: (action?: DesktopUouoOfficeAction) =>
+      ipcRenderer.invoke(DESKTOP_IPC.hostUouoworkOfficeOpen, action) as Promise<void>,
+    logout: () => ipcRenderer.invoke(DESKTOP_IPC.hostUouoworkLogout) as Promise<void>,
+  })
 }
 
 if (location.protocol === `${SCHEME}:` && location.hostname === 'app') {

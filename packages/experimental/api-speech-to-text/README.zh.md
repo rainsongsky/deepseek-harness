@@ -27,6 +27,8 @@ kind: "package-reference"
 
 与语音服务定义和 Typert 组合。`maxAudioBytes` 与 `maxDurationSeconds` 限制接收的录音。浏览器 UI 启用时挂载本包生成的 `/remote` 贡献。
 
+Uouo Work 浏览器调用必须同时通过全局 endpoint 授权和由已验证用户、当前租户派生的必需范围授权。`configure()` 将 Provider 与语言偏好写入该账号的 Settings 范围。Provider 就绪状态和准备任务仍由 Host 共享，因此每个获准账号看到相同的 Provider 列表与准备状态。只有启动准备任务的账号和租户可以取消它；Host owner 可以取消任意任务。
+
 Provider 失败时返回 `speech/transcription-failed`；Provider 抛出 `SpeechTranscriptionError` 时，详情的 `code` 携带其 `SpeechFailureCode`，`reason` 保留 Host 诊断信息。
 
 `prepare(providerId, { downloadSource })` 将公布的一个下载源转发给提供方，省略时保留其配置策略。目录通过 `downloadSources` 提供选择器选项。提供方拒绝不可用的源，以及对进行中任务的源变更。
@@ -41,7 +43,7 @@ Provider 失败时返回 `speech/transcription-failed`；Provider 抛出 `Speech
 
 `catalog()` 暴露 Provider 标识、默认选择与录音限制。`transcribe()` 在解析指定 Provider 前校验规范 base64 与 16 kHz 单声道 PCM16 WAV。现有网关负责认证和取消传输。音频是临时数据，不成为 Session 事件或附件；只有用户之后的普通提交才记录识别文字。
 
-`follow()` 推送包含准备状态和当前偏好的完整目录。`prepare()` 启动或加入 Host 任务；`cancelPreparation()` 显式取消任务。`configure()` 持久化传入的偏好字段。观察连接断开不会取消准备。
+`follow()` 推送包含准备状态和当前偏好的完整目录。`prepare()` 启动或加入 Host 任务；只有任务发起账号和租户或 Host owner 可以通过 `cancelPreparation()` 取消它。`configure()` 持久化传入的偏好字段。观察连接断开不会取消准备。
 
 </details>
 

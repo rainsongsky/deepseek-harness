@@ -1,14 +1,20 @@
 /** Host Workspace Remote owner: explicit commands and reconnect-safe state. */
 
+import { mkdir, realpath } from 'node:fs/promises'
+import { basename, isAbsolute, relative, sep } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-api-remote-access'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { Workspace } from '@deepseek-ai/dsh-workspace'
+import { WorkspacePathOwnerConflictError } from '@deepseek-ai/dsh-workspace'
 import { WorkspaceCommands } from './commands.ts'
 import { DirectoryPickerController } from './directory-picker.ts'
 import { WorkspaceFeed, workspaceView } from './feed.ts'
 import { defaultWorkspaceDirectory, validateDocumentsDirectory } from './default-directory.ts'
+import { userWorkspacePaths as resolveUserWorkspacePaths } from './user-workspace-paths.ts'
+import { workspaceCallerScope, workspaceScopeAllows } from './caller-scope.ts'
 import type {
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
@@ -75,13 +81,13 @@ export class WorkspaceController extends TypertRemoteService {
     ctx.typert.resources.register('workspace', { field: 'workspaceId' })
     this.config = WorkspaceController.Config(config)
     if (this.config.documentsDirectory !== undefined) validateDocumentsDirectory(this.config.documentsDirectory)
-    this.commands = new WorkspaceCommands(ctx)
+    this.commands = new WorkspaceCommands()
     this.feed = new WorkspaceFeed(ctx)
     // This package is the Loader entry for both Remote owners it hosts: the
     // directory-picking seam is abstract and never an entry itself. The child
     // stays pending until a picking backend is composed, so a host without one
     // registers no picking namespace instead of answering an unservable verb.
-    ctx.plugin(DirectoryPickerController)
+    ctx.plugin(DirectoryPickerController, this.config)
   }
 
   /**
@@ -90,8 +96,35 @@ export class WorkspaceController extends TypertRemoteService {
    * @returns the Workspace and whether this call created it.
    */
   @Remote('create')
-  create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue> {
-    return this.commands.create(request)
+  async create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue> {
+    const scope = workspaceCallerScope(this.ctx)
+    if (scope.kind === 'uouowork-user') {
+      const timeout = AbortSignal.timeout(this.config.documentsLookupTimeoutMs)
+      const { root } = await this.userWorkspacePaths(scope.userId, scope.tenantId, scope.origin, timeout)
+      await mkdir(root, { recursive: true })
+      let allowedRoot: string
+      let requestedPath: string
+      try {
+        allowedRoot = await realpath(root)
+        requestedPath = await realpath(request.path)
+      } catch (error) {
+        throw new RemoteError(
+          'workspace/invalid-path',
+          `cannot create a Workspace at "${request.path}": ${error instanceof Error ? error.message : String(error)}`,
+          { path: request.path },
+          { cause: error },
+        )
+      }
+      const relativePath = relative(allowedRoot, requestedPath)
+      if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+        throw new RemoteError('workspace/invalid-path', 'Workspace directories must be inside your account workspace folder', {
+          path: request.path,
+        })
+      }
+    }
+    const result = await this.commands.create(this.ctx, request)
+    if (result.created && scope.kind === 'uouowork-user') this.ctx.remoteAccess.invalidate()
+    return result
   }
 
   /**
@@ -104,6 +137,35 @@ export class WorkspaceController extends TypertRemoteService {
    */
   @Remote('initializeDefault')
   async initializeDefault(signal: AbortSignal): Promise<WorkspaceValue | undefined> {
+    const scope = workspaceCallerScope(this.ctx)
+    if (scope.kind === 'denied') {
+      throw new RemoteError('remote-access/denied', 'Workspace access denied', {
+        action: 'workspace/initializeDefault', reason: 'no-allow',
+      })
+    }
+    if (scope.kind === 'uouowork-user') {
+      const timeout = AbortSignal.timeout(this.config.documentsLookupTimeoutMs)
+      const { defaultPath: path } = await this.userWorkspacePaths(
+        scope.userId, scope.tenantId, scope.origin, AbortSignal.any([signal, timeout]),
+      )
+      await mkdir(path, { recursive: true })
+      const owner = { userId: scope.userId, tenantId: scope.tenantId, origin: scope.origin }
+      const existing = await this.ctx.workspaceRegistry.resolveByPath(path, owner)
+      let workspace: Workspace
+      try {
+        workspace = existing ?? await this.ctx.workspaceRegistry.create(path, basename(path), owner)
+      } catch (error) {
+        if (!(error instanceof WorkspacePathOwnerConflictError)) throw error
+        throw new RemoteError(
+          'workspace/path-owned',
+          'This directory is already assigned to another account or tenant. Choose a different folder.',
+          { path },
+          { cause: error },
+        )
+      }
+      if (existing === undefined) this.ctx.remoteAccess.invalidate()
+      return { workspace: workspaceView(workspace) }
+    }
     const workspace = await this.ctx.workspaceRegistry.initializeDefault(async () => {
       const timeout = AbortSignal.timeout(this.config.documentsLookupTimeoutMs)
       return await defaultWorkspaceDirectory(
@@ -113,6 +175,16 @@ export class WorkspaceController extends TypertRemoteService {
     return workspace === undefined ? undefined : { workspace: workspaceView(workspace) }
   }
 
+  /** Resolve the deterministic on-disk root and default directory for one verified Uouo user. */
+  private async userWorkspacePaths(
+    userId: string, tenantId: string, origin: string, signal: AbortSignal,
+  ): Promise<{
+    readonly root: string
+    readonly defaultPath: string
+  }> {
+    return await resolveUserWorkspacePaths(this.config.documentsDirectory, userId, tenantId, origin, signal)
+  }
+
   /**
    * Rename one Workspace to a unique non-blank title.
    * @param request - Workspace identity and proposed title.
@@ -120,7 +192,7 @@ export class WorkspaceController extends TypertRemoteService {
    */
   @Remote('rename')
   rename(request: WorkspaceRenameRequest): Promise<WorkspaceValue> {
-    return this.commands.rename(request)
+    return this.commands.rename(this.ctx, request)
   }
 
   /**
@@ -129,8 +201,11 @@ export class WorkspaceController extends TypertRemoteService {
    * @returns deletion confirmation.
    */
   @Remote('delete')
-  delete(request: WorkspaceDeleteRequest): Promise<WorkspaceDeleteValue> {
-    return this.commands.delete(request)
+  async delete(request: WorkspaceDeleteRequest): Promise<WorkspaceDeleteValue> {
+    const scope = workspaceCallerScope(this.ctx)
+    const result = await this.commands.delete(this.ctx, request)
+    if (scope.kind === 'uouowork-user') this.ctx.remoteAccess.invalidate()
+    return result
   }
 
   /**
@@ -140,7 +215,7 @@ export class WorkspaceController extends TypertRemoteService {
    */
   @Remote('insertBefore')
   insertBefore(request: WorkspaceInsertBeforeRequest): Promise<WorkspaceOrderValue> {
-    return this.commands.insertBefore(request)
+    return this.commands.insertBefore(this.ctx, request)
   }
 
   /**
@@ -150,7 +225,7 @@ export class WorkspaceController extends TypertRemoteService {
    */
   @Remote('insertSessionBefore')
   insertSessionBefore(request: WorkspaceInsertSessionBeforeRequest): Promise<WorkspaceValue> {
-    return this.commands.insertSessionBefore(request)
+    return this.commands.insertSessionBefore(this.ctx, request)
   }
 
   /**
@@ -160,7 +235,7 @@ export class WorkspaceController extends TypertRemoteService {
    */
   @Remote('archiveSession')
   archiveSession(request: WorkspaceArchiveSessionRequest): Promise<WorkspaceArchiveValue> {
-    return this.commands.archiveSession(request)
+    return this.commands.archiveSession(this.ctx, request)
   }
 
   /**
@@ -170,7 +245,7 @@ export class WorkspaceController extends TypertRemoteService {
    */
   @Remote('unarchiveSession')
   unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue> {
-    return this.commands.unarchiveSession(request)
+    return this.commands.unarchiveSession(this.ctx, request)
   }
 
   /**
@@ -184,7 +259,7 @@ export class WorkspaceController extends TypertRemoteService {
   archiveAllSessions(
     request: WorkspaceArchiveAllSessionsRequest,
   ): Promise<WorkspaceArchiveAllSessionsValue> {
-    return this.commands.archiveAllSessions(request)
+    return this.commands.archiveAllSessions(this.ctx, request)
   }
 
   /**
@@ -194,7 +269,7 @@ export class WorkspaceController extends TypertRemoteService {
    */
   @Remote('pinSession')
   pinSession(request: WorkspacePinSessionRequest): Promise<WorkspacePinValue> {
-    return this.commands.pinSession(request)
+    return this.commands.pinSession(this.ctx, request)
   }
 
   /**
@@ -204,7 +279,7 @@ export class WorkspaceController extends TypertRemoteService {
    */
   @Remote('unpinSession')
   unpinSession(request: WorkspaceUnpinSessionRequest): Promise<WorkspacePinValue> {
-    return this.commands.unpinSession(request)
+    return this.commands.unpinSession(this.ctx, request)
   }
 
   /**
@@ -221,7 +296,11 @@ export class WorkspaceController extends TypertRemoteService {
   @Remote({ mode: 'stream' })
   async *follow(signal: AbortSignal): AsyncIterable<WorkspaceFollowFrame> {
     const access = this.ctx.remoteAccess
-    const visible = (workspaceId: WorkspaceId): boolean => access.allows({ kind: 'workspace', id: workspaceId })
+    const visible = (workspaceId: WorkspaceId): boolean => {
+      const workspace = this.ctx.workspaceRegistry.get(workspaceId)
+      return workspace !== undefined && workspaceScopeAllows(workspaceCallerScope(this.ctx), workspace)
+        && access.allows({ kind: 'workspace', id: workspaceId })
+    }
     const sessions = (sessionIds: readonly SessionId[]): SessionId[] =>
       sessionIds.filter(sessionId => access.allows({ kind: 'session', id: sessionId }))
     /** Workspaces this generation has delivered and not yet removed. */
@@ -241,6 +320,9 @@ export class WorkspaceController extends TypertRemoteService {
       switch (frame.type) {
         case 'baseline':
           yield { type: 'baseline', value: filtered(frame.value) }
+          break
+        case 'access-scope-changed':
+          yield { type: 'replace', value: filtered(this.feed.baseline()) }
           break
         case 'upsert': {
           const workspaceId = frame.workspace.workspaceId

@@ -53,6 +53,24 @@ it('shares Host preparation across observers and does not cancel work when obser
   } finally { await base.dispose() }
 })
 
+it('lets only the account scope that started shared preparation cancel it', async () => {
+  const ctx = new Context()
+  const base = ctx.plugin(SpeechToText, { defaultProvider: 'local', language: 'auto' })
+  await base
+  try {
+    const service = ctx.get('speechToText')!, id = 'local' as SpeechProviderId
+    const cancel = vi.fn(async () => {})
+    service.register({ ...provider(id), preparation: {
+      snapshot: () => ({ phase: 'unprepared' }), prepare: () => {}, cancel, subscribe: () => () => {},
+    } })
+    service.prepare(id, undefined, 'origin-a/tenant-a/user-a')
+    await expect(service.cancelPreparation(id, 'origin-a/tenant-b/user-a')).resolves.toBe(false)
+    expect(cancel).not.toHaveBeenCalled()
+    await expect(service.cancelPreparation(id, 'origin-a/tenant-a/user-a')).resolves.toBe(true)
+    expect(cancel).toHaveBeenCalledOnce()
+  } finally { await base.dispose() }
+})
+
 it('persists explicit provider and language changes through the profile and publishes them with readiness', async () => {
   const ctx = new Context()
   try {

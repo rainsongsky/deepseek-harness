@@ -137,9 +137,8 @@
   padding-bottom: 8px;
 }
 
-/* A collapsed sidebar moves those controls over the page; the header clears them inline and keeps
-   8px of air before the first tab. */
-:global([data-platform='darwin']) :global([data-sidebar-collapsed]) .pageBody > .pageBar.pageBarWorkspace {
+/* An extension may occupy the frame's window-chrome seat; leave its inset before the first tab. */
+:global([data-platform='darwin']) :global([data-shell-leading-mounted]) .pageBody > .pageBar.pageBarWorkspace {
   padding-inline-start: calc(var(--dsh-frame-leading-clearance, 0px) + 8px);
 }
 
@@ -180,6 +179,25 @@
   grid-row: 1;
   order: 3;
   gap: var(--plugin-header-action-gap);
+}
+
+/* On macOS, collapsing the sidebar keeps its opener visible even when the workspace header is wide. */
+:global([data-platform='darwin']) :global([data-sidebar-collapsed]) .pageBarWorkspace > .pageHead {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+:global([data-platform='darwin']) :global([data-sidebar-collapsed]) .pageBarWorkspace > .pageHead > :global([data-slot-factory='sidebar.main.header.leading']) {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+:global([data-platform='darwin']) :global([data-sidebar-collapsed]) .pageBarWorkspace .pageHeading,
+:global([data-platform='darwin']) :global([data-sidebar-collapsed]) .pageBarWorkspace .pageTabs {
+  grid-column: 2;
+}
+
+:global([data-platform='darwin']) :global([data-sidebar-collapsed]) .pageBarWorkspace .toolbar {
+  grid-column: 3;
 }
 
 .pageBarWorkspace .pageTabList {
@@ -2046,6 +2064,24 @@ label.registryOption {
 }
 
 @container plugin-page-bar (width < 600px) {
+  .pageBarWorkspace > .pageHead {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .pageBarWorkspace > .pageHead > :global([data-slot-factory='sidebar.main.header.leading']) {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .pageBarWorkspace .pageHeading,
+  .pageBarWorkspace .pageTabs {
+    grid-column: 2;
+  }
+
+  .pageBarWorkspace .toolbar {
+    grid-column: 3;
+  }
+
   .pageBarWithTabs .pageHead {
     align-items: center;
   }

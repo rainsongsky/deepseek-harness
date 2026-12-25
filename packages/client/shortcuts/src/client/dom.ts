@@ -8,15 +8,16 @@ import type { ShortcutPlatform, ShortcutRuntime } from '../protocol.ts'
  * Detect the visiting device, never the server operating system.
  * @param document - product document, marked by Electron preload when present.
  * @param navigator - browser device identification.
+ * @param nativeKeyboardAvailable - whether the current document has the trusted Desktop keyboard bridge.
  * @returns explicit runtime and platform for default resolution.
  */
-export function detectEnvironment(document: Document, navigator: Navigator): {
+export function detectEnvironment(document: Document, navigator: Navigator, nativeKeyboardAvailable: boolean): {
   runtime: ShortcutRuntime
   platform: ShortcutPlatform
 } {
   const desktop = document.documentElement.dataset.platform
   const device = desktop ?? navigator.platform
-  return { runtime: desktop === undefined ? 'web' : 'desktop',
+  return { runtime: desktop === undefined || !nativeKeyboardAvailable ? 'web' : 'desktop',
     platform: /darwin|mac|iphone|ipad/iu.test(device) ? 'macos' : /win/iu.test(device) ? 'windows' : 'linux' }
 }
 

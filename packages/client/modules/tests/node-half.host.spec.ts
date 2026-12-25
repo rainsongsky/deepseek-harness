@@ -865,6 +865,30 @@ describe('client bundle activation', () => {
     expect((await routeRequest(route, third)).status).toBe(200)
   })
 
+  it('retains the previous one-resource URL while a package rebuild is being applied', async () => {
+    const firstPackage = '@fixture/single-resource-race-first'
+    const secondPackage = '@fixture/single-resource-race-second'
+    const firstPath = writePackage(firstPackage)
+    const secondPath = writePackage(secondPackage)
+    mkdirSync(dirname(firstPath), { recursive: true })
+    mkdirSync(dirname(secondPath), { recursive: true })
+    writeFileSync(firstPath, 'module.exports = { generation: 1 }\n')
+    writeFileSync(secondPath, 'module.exports = { stable: true }\n')
+
+    const { service, route } = constructWithRoute([firstPackage, secondPackage])
+    const firstRow = service.graph().entries.find(entry => entry.id === firstPackage)!
+    const firstBatch = service.graph().batches[0]!.url
+
+    writeFileSync(firstPath, 'module.exports = { generation: 2000 }\n')
+    service.rebuilt(firstPackage)
+
+    const nextRow = service.graph().entries.find(entry => entry.id === firstPackage)!
+    expect(nextRow.url).not.toBe(firstRow.url)
+    expect((await routeRequest(route, firstBatch)).status).toBe(200)
+    expect((await routeRequest(route, firstRow.url)).body.toString('utf8')).toContain('generation: 1')
+    expect((await routeRequest(route, nextRow.url)).body.toString('utf8')).toContain('generation: 2000')
+  })
+
   it('preserves artifact revisions across registry restarts and scan order changes', () => {
     const firstName = '@fixture/startup-revision-first'
     const secondName = '@fixture/startup-revision-second'

@@ -125,7 +125,7 @@
       "path": "../../account/deepseek-account"
     },
     {
-      "path": "../../account/uouowork-account"
+      "path": "../../account/uouowork-account/tsconfig.client.json"
     },
     {
       "path": "../../web/web"

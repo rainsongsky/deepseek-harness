@@ -5,6 +5,8 @@ import type { UouoAccountSnapshot, UouoLoginRequest } from '@deepseek-ai/dsh-uou
 export interface UouoAccountUiState {
   readonly snapshot: UouoAccountSnapshot | null
   readonly loading: boolean
+  /** True while Web sign-out is navigating to Uouo Work. */
+  readonly logoutPending: boolean
   readonly error: 'connection' | 'operation' | 'tenant' | null
   readonly loginRequest: UouoLoginRequest | null
   readonly avatarSrc: string | null

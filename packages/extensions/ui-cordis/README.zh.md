@@ -25,7 +25,7 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-将本包与 Host 和 Client runner 组合，可渲染历史工具卡片，并在面板中操作程序注册的定义。新建 agent 插件使用 Plugin Manager；本包不提供模型变更工具。
+将本包与 Host 和 Client runner 组合，可渲染历史工具卡片，并在面板中操作程序注册的定义。面板和实时 Cordis 控件只会在当前 Peer 获准读取 Host 清单时挂载；未获准的 Peer 仍可正常启动 Web 客户端的其他部分。新建 agent 插件使用 Plugin Manager；本包不提供模型变更工具。
 
 ### 面板显示什么
 

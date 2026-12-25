@@ -185,6 +185,11 @@ export interface Config {
    * over plain HTTP.
    */
   tls?: TlsConfig
+  /**
+   * Optional second plain-HTTP listener on `127.0.0.1`, serving the same routes.
+   * Use it when a remote HTTPS listener also needs a local OAuth callback.
+   */
+  loopbackHttpPort?: number
   /** Response compression for socket-backed HTTP requests. @default 'none' */
   compression?: 'none' | 'gzip'
   /** Gzip DEFLATE level from 0 through 9. @default 1 */
@@ -440,6 +445,7 @@ export class WebServer extends Service {
       certFile: z.string().required(),
       keyFile: z.string().required(),
     }).default(undefined as never),
+    loopbackHttpPort: z.natural().min(1).max(65535).default(undefined as never),
     compression: z.union([z.const('none'), z.const('gzip')]).default(DEFAULT_COMPRESSION),
     compressionLevel: z.number().step(1).min(0).max(9).default(DEFAULT_COMPRESSION_LEVEL),
     compressionThresholdBytes: z.natural().default(DEFAULT_COMPRESSION_THRESHOLD_BYTES),
@@ -460,6 +466,7 @@ export class WebServer extends Service {
   private readonly indexTaps: ((html: string) => string)[] = []
   private fallback: WebFallback | undefined
   private server!: Server
+  private loopbackServer: Server | undefined
   private listenedPort: number | undefined
   private readonly gzip: NodeMiddleware | undefined
   private readonly tlsConfig: TlsConfig | undefined
@@ -660,6 +667,60 @@ export class WebServer extends Service {
       if (this.gzip === undefined) next()
       else this.gzip(req, res, next)
     }
+    const upgradeListener = (req: IncomingMessage, socket: Duplex, head: Buffer): void => {
+      const onError = (error: Error): void => {
+        this.ctx.logger.warn(error)
+        socket.destroy()
+      }
+      socket.on('error', onError)
+      socket.once('close', () => {
+        socket.off('error', onError)
+        this.upgradedSockets.delete(socket)
+      })
+      let route: WebUpgradeRoute | undefined
+      let target: URL
+      try {
+        /* v8 ignore next -- node:http always sets url on server requests. */
+        target = new URL(req.url ?? '/', 'http://x')
+        route = this.upgrades.get(target.pathname)
+      } catch (error) {
+        this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
+        socket.destroy()
+        return
+      }
+      if (route === undefined) {
+        socket.destroy()
+        return
+      }
+      this.upgradedSockets.add(socket)
+      const abort = new AbortController()
+      socket.once('close', () => { abort.abort() })
+      try {
+        const admission = this.authorize({
+          headers: req.headers, method: req.method, url: target, transport: 'upgrade',
+          signal: abort.signal, socket,
+        }, route.auth)
+        if (abort.signal.aborted || socket.destroyed) return
+        if (admission.kind === 'deny') {
+          const reason = { 401: 'Unauthorized', 403: 'Forbidden', 503: 'Service Unavailable' }[admission.status]
+          const body = reason.toLowerCase()
+          socket.end(`HTTP/1.1 ${String(admission.status)} ${reason}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\n\r\n${body}`)
+          return
+        }
+        const dispatch = async (): Promise<void> => {
+          await this.ctx.waterfall(this, 'webserver/upgrade', req, socket, head, admission.peer, async () => {
+            if (!socket.destroyed) await route.handler(req, socket, head, admission.peer)
+          })
+        }
+        void dispatch().catch((error: unknown) => {
+          this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
+          socket.destroy()
+        })
+      } catch (error) {
+        this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
+        socket.destroy()
+      }
+    }
     const tls = this.tlsConfig
     // Disposal waits for in-flight acquisition and closes any listener it produces.
     await this.ctx.effect(async () => {
@@ -682,60 +743,7 @@ export class WebServer extends Service {
           socket.once('close', () => { this.tlsConnections.delete(socket) })
         })
       }
-      this.server.on('upgrade', (req, socket, head) => {
-        const onError = (error: Error): void => {
-          this.ctx.logger.warn(error)
-          socket.destroy()
-        }
-        socket.on('error', onError)
-        socket.once('close', () => {
-          socket.off('error', onError)
-          this.upgradedSockets.delete(socket)
-        })
-        let route: WebUpgradeRoute | undefined
-        let target: URL
-        try {
-          /* v8 ignore next -- node:http always sets url on server requests. */
-          target = new URL(req.url ?? '/', 'http://x')
-          route = this.upgrades.get(target.pathname)
-        } catch (error) {
-          this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
-          socket.destroy()
-          return
-        }
-        if (route === undefined) {
-          socket.destroy()
-          return
-        }
-        this.upgradedSockets.add(socket)
-        const abort = new AbortController()
-        socket.once('close', () => { abort.abort() })
-        try {
-          const admission = this.authorize({
-            headers: req.headers, method: req.method, url: target, transport: 'upgrade',
-            signal: abort.signal, socket,
-          }, route.auth)
-          if (abort.signal.aborted || socket.destroyed) return
-          if (admission.kind === 'deny') {
-            const reason = { 401: 'Unauthorized', 403: 'Forbidden', 503: 'Service Unavailable' }[admission.status]
-            const body = reason.toLowerCase()
-            socket.end(`HTTP/1.1 ${String(admission.status)} ${reason}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\n\r\n${body}`)
-            return
-          }
-          const dispatch = async (): Promise<void> => {
-            await this.ctx.waterfall(this, 'webserver/upgrade', req, socket, head, admission.peer, async () => {
-              if (!socket.destroyed) await route.handler(req, socket, head, admission.peer)
-            })
-          }
-          void dispatch().catch((error: unknown) => {
-            this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
-            socket.destroy()
-          })
-        } catch (error) {
-          this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
-          socket.destroy()
-        }
-      })
+      this.server.on('upgrade', upgradeListener)
 
       await new Promise<void>((resolve, reject) => {
         this.server.once('error', reject)
@@ -747,19 +755,44 @@ export class WebServer extends Service {
         })
       })
 
+      const callbackPort = this.config.loopbackHttpPort
+      if (callbackPort !== undefined) {
+        const loopbackServer = createServer(listener)
+        this.loopbackServer = loopbackServer
+        loopbackServer.on('upgrade', upgradeListener)
+        try {
+          await new Promise<void>((resolve, reject) => {
+            loopbackServer.once('error', reject)
+            loopbackServer.listen(callbackPort, '127.0.0.1', () => {
+              loopbackServer.off('error', reject)
+              loopbackServer.on('error', (err) => { this.ctx.logger.error(err) })
+              resolve()
+            })
+          })
+        } catch (error) {
+          const primary = this.server
+          const closed = new Promise<void>((resolve) => { primary.close(() => { resolve() }) })
+          primary.closeAllConnections()
+          for (const socket of this.tlsConnections) socket.destroy()
+          await closed
+          throw error
+        }
+      }
+
       // Node does not include upgraded sockets in closeAllConnections(), and a TLS
       // connection joins that table only after its handshake. The service owns both
       // kinds with the other connections, so it tracks and destroys them explicitly.
       return async () => {
-        const serverClosed = new Promise<void>((resolve) => {
-          this.server.close(() => { resolve() })
-        })
-        this.server.closeAllConnections()
+        const servers = [this.server, ...(this.loopbackServer === undefined ? [] : [this.loopbackServer])]
+        const serverClosed = servers.map(server => new Promise<void>((resolve) => {
+          server.close(() => { resolve() })
+        }))
+        for (const server of servers) server.closeAllConnections()
         const socketsClosed = [...this.upgradedSockets, ...this.tlsConnections].map(socket => new Promise<void>((resolve) => {
           socket.once('close', () => { resolve() })
           socket.destroy()
         }))
-        await Promise.all([serverClosed, ...socketsClosed])
+        await Promise.all([...serverClosed, ...socketsClosed])
       }
     }, 'webServer.listen')
   }

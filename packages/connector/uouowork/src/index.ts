@@ -1,4 +1,4 @@
-/** Tenant-aware Uouo Work skills and read-only capabilities for Harness sessions. */
+/** Tenant-aware Uouo Work skills and directly executable capabilities for Harness sessions. */
 
 import type { Context } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
@@ -7,7 +7,8 @@ import type {
   SkillCandidate, SkillDefinition, SkillLookupOptions, SkillProvider, SkillProviderControl, SkillProviderObservation,
 } from '@deepseek-ai/dsh-skill'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { UouoCapability, UouoCapabilityCatalog, UouoSkill, UouoTenantId } from '@deepseek-ai/dsh-uouowork-account/types'
+import type { UouoCapability, UouoCapabilityCatalog, UouoCapabilityResult, UouoSkill, UouoTenantId } from '@deepseek-ai/dsh-uouowork-account/types'
+import { DIRECT_EXECUTABLE_CAPABILITY_IDS, DIRECT_HARNESS_CONFIRMATION_CAPABILITY_IDS, DIRECT_HUMAN_APPROVAL_CAPABILITY_IDS, DIRECT_WRITE_CAPABILITY_IDS } from '@deepseek-ai/dsh-uouowork-account/src/protocol.ts'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-uouowork-account'
 import type {} from '@deepseek-ai/dsh-session-query'
@@ -89,32 +90,66 @@ export function apply(ctx: Context): void {
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'uouowork_capability',
-    description: 'Run one available, read-only Uouo Work tenant capability for the current Harness task. Writes and actions requiring approval are rejected and must use the Uouo Work Agent confirmation flow.',
+    description: 'Run one directly executable Uouo Work Skill capability (read or write) for the current Harness task. Load the relevant Skill first and use an exact capability ID listed for this Session; never guess IDs or reuse an ID from another tenant or user. For a write capability, confirm the exact target and payload with the user before calling. If an ID is absent or requires the Uouo Work Agent Task confirmation flow, the tool returns a recoverable capability_unavailable result with this Session’s directly executable IDs.',
     parameters: {
-      capability_id: { type: 'string', required: true, description: 'The exact capability ID from the loaded tenant skill or catalog.' },
+      capability_id: { type: 'string', required: true, description: 'Exact capability ID listed by the current Session tenant skill or catalog. Do not infer aliases.' },
       input: { type: 'object', required: true, additionalProperties: true, description: 'Capability-specific JSON input validated by Uouo Work.' },
     },
     output: {
-      schema: { type: 'object', additionalProperties: true },
+      schema: { type: 'json' },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     async execute(args, exec) {
       const caller = exec.agent
       if (caller === undefined) throw new ToolContextUnavailableError('uouowork_capability requires a tenant-bound Harness task')
       exec.signal.throwIfAborted()
-      const result = await ctx.uouoAccount.invokeCapabilityForSession(caller.id, args.capability_id, args.input, exec.signal)
+      let result: UouoCapabilityResult
+      try {
+        result = await ctx.uouoAccount.invokeCapabilityForSession(caller.id, args.capability_id, args.input, exec.signal)
+      } catch (error) {
+        if (hasCapabilityInvalidInput(error)) {
+          const catalog = await readSessionCatalog(ctx, caller.id, exec.signal)
+          exec.signal.throwIfAborted()
+          const inputSchema = catalog.capabilities.find(capability => capability.id === args.capability_id)?.inputSchema
+          if (inputSchema !== undefined) {
+            return {
+              status: 'invalid_input' as const,
+              capability_id: args.capability_id,
+              error: error instanceof Error ? error.message : 'Uouo Work rejected the capability input.',
+              input_schema: inputSchema,
+              next_step: 'Retry with input fields matching input_schema exactly; do not guess field names.',
+            }
+          }
+        }
+        if (!hasCapabilityNotImplementedCode(error)) throw error
+        const catalog = await readSessionCatalog(ctx, caller.id, exec.signal)
+        exec.signal.throwIfAborted()
+        if (catalog.capabilities.some(capability => capability.id === args.capability_id)) throw error
+        const availableCapabilityIds = catalog.capabilities.filter(isDirectExecutableCapability).map(capability => capability.id)
+        return {
+          status: 'capability_unavailable' as const,
+          available_capability_ids: availableCapabilityIds,
+          next_step: availableCapabilityIds.length === 0
+            ? 'No directly executable capability is available for this Session. Use the Uouo Work Agent Task flow.'
+            : 'Load the matching tenant Skill and retry with one of the listed IDs. Do not guess another ID.',
+        }
+      }
       if (result.kind === 'calendar-conflicts') {
         return { ...result, conflicts: result.conflicts.map(conflict => ({ ...conflict })) }
       }
-      return { ...result, records: result.records.map((record) => {
-        if ('roles' in record) {
-          const { roles, ...fields } = record
-          return { ...fields, roles: [...roles] }
-        }
-        return { ...record }
-      }) }
+      const payload: Record<string, unknown> = { ...result }
+      if ('records' in result && Array.isArray(result.records)) {
+        payload.records = result.records.map((record) => {
+          if ('roles' in record) {
+            const { roles, ...fields } = record
+            return { ...fields, roles: [...roles] }
+          }
+          return { ...record }
+        })
+      }
+      return JSON.parse(JSON.stringify(payload))
     },
-  })), 'uouowork: read-only capability tool')
+  })), 'uouowork: direct Skill capability tool')
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'uouowork_supply_chain_record_create',
@@ -482,7 +517,7 @@ class UouoWorkSkillProvider implements SkillProvider {
     }
     if (locator.kind === 'capability') {
       const capability = catalog.capabilities.find(entry => entry.id === locator.capabilityId && entry.version === locator.version)
-      if (capability === undefined || !isSafeReadCapability(capability)) {
+      if (capability === undefined || !isDirectExecutableCapability(capability)) {
         this.control.invalidate()
         return undefined
       }
@@ -495,28 +530,53 @@ class UouoWorkSkillProvider implements SkillProvider {
       return undefined
     }
     const { rank: _rank, locator: _locator, ...summary } = candidate
-    const safeCapabilities = catalog.capabilities.filter(isSafeReadCapability)
-      .filter(capability => skill.capabilityIds.includes(capability.id)).map(capability => capability.id)
+    const directCapabilities = catalog.capabilities.filter(isDirectExecutableCapability)
+      .filter(capability => skill.capabilityIds.includes(capability.id))
+    const directCapabilityIds = directCapabilities.map(capability => capability.id)
+    const inputSchemas = new Map(directCapabilities.map(capability => [capability.id, capability.inputSchema]))
+    const writeCapabilityIds = new Set(directCapabilities
+      .filter(capability => capability.sideEffect !== 'read_only')
+      .map(capability => capability.id))
     const capabilityIds = [...new Set([...catalog.capabilities.map(capability => capability.id), ...skill.capabilityIds])]
     return {
       ...summary,
-      description: projectCapabilityReferences(skill.description, safeCapabilities, capabilityIds),
-      content: renderInstructions(skill, safeCapabilities, capabilityIds),
+      description: projectCapabilityReferences(skill.description, directCapabilityIds, capabilityIds),
+      content: renderInstructions(skill, directCapabilityIds, capabilityIds, inputSchemas, writeCapabilityIds),
     }
   }
 
   /** Read the durable preset selection before exposing the tenant's matching Skills. */
   private async catalogForSession(sessionId: NonNullable<SkillLookupOptions['sessionId']>, signal: AbortSignal | undefined) {
-    const observation = await this.ctx.sessionQuery.observeSession(sessionId, signal === undefined ? {} : { signal })
-    let agentPreset: string | null | undefined
-    try {
-      agentPreset = observation.projections?.values.agentPreset
-    } finally {
-      observation[Symbol.dispose]()
-    }
-    signal?.throwIfAborted()
-    return catalogForAgentPreset(await this.ctx.uouoAccount.listCapabilitiesForSession(sessionId), agentPreset)
+    return readSessionCatalog(this.ctx, sessionId, signal)
   }
+}
+
+async function readSessionCatalog(
+  ctx: Context,
+  sessionId: NonNullable<SkillLookupOptions['sessionId']>,
+  signal: AbortSignal | undefined,
+): Promise<UouoCapabilityCatalog> {
+  const observation = await ctx.sessionQuery.observeSession(sessionId, signal === undefined ? {} : { signal })
+  let agentPreset: string | null | undefined
+  try {
+    agentPreset = observation.projections?.values.agentPreset
+  } finally {
+    observation[Symbol.dispose]()
+  }
+  signal?.throwIfAborted()
+  return catalogForAgentPreset(await ctx.uouoAccount.listCapabilitiesForSession(sessionId), agentPreset)
+}
+
+function hasCapabilityNotImplementedCode(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error
+    && error.code === 'UOUO_CAPABILITY_NOT_IMPLEMENTED'
+}
+
+function hasCapabilityInvalidInput(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const code = typeof error === 'object' && 'code' in error ? error.code : undefined
+  return (code === 'UOUO_API_FAILED' || code === undefined)
+    && error.message.includes('HTTP 400') && error.message.includes('INVALID_INPUT')
 }
 
 type SkillLocator =
@@ -530,16 +590,17 @@ function candidatesFor(catalog: UouoCapabilityCatalog): SkillCandidate[] {
     const name = skillName(skill.id)
     const capabilityIds = skill.capabilityIds.filter((id) => {
       const capability = capabilities.get(id)
-      return capability !== undefined && isSafeReadCapability(capability)
+      return capability !== undefined && isDirectExecutableCapability(capability)
     })
     const allCapabilityIds = [...new Set([...capabilities.keys(), ...skill.capabilityIds])]
+    const capabilityAccess = capabilityAccessDescription(capabilityIds)
     return [{
       name,
-      description: projectCapabilityReferences(
+      description: `${projectCapabilityReferences(
         skill.description.trim() || skill.name.trim() || `Uouo Work ${skill.kind}`,
         capabilityIds,
         allCapabilityIds,
-      ),
+      )} ${capabilityAccess}`,
       invocation: { modelInvocable: true, userInvocable: true },
       source: 'custom',
       provider: 'uouowork',
@@ -555,9 +616,9 @@ function candidatesFor(catalog: UouoCapabilityCatalog): SkillCandidate[] {
       },
     }]
   })
-  const capabilitySkills = catalog.capabilities.filter(isSafeReadCapability).map((capability): SkillCandidate => ({
+  const capabilitySkills = catalog.capabilities.filter(isDirectExecutableCapability).map((capability): SkillCandidate => ({
     name: skillName(capability.id),
-    description: capability.purpose.trim() || capability.id,
+    description: `${capability.purpose.trim() || 'Uouo Work Skill capability.'} Exact capability ID: ${capability.id}.`,
     invocation: { modelInvocable: true, userInvocable: true },
     source: 'custom',
     provider: 'uouowork',
@@ -576,6 +637,12 @@ function candidatesFor(catalog: UouoCapabilityCatalog): SkillCandidate[] {
   return [...publishedSkills, ...capabilitySkills]
 }
 
+function capabilityAccessDescription(capabilityIds: readonly string[]): string {
+  return capabilityIds.length === 0
+    ? 'This Session has no directly executable capability for this Skill; use the Uouo Work Agent Task flow.'
+    : `Available directly executable capability IDs for this Session: ${capabilityIds.join(', ')}. Use an ID exactly as listed; do not guess or reuse IDs from another tenant or user.`
+}
+
 function skillName(id: string): string {
   const slug = id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 56) || 'skill'
   const suffix = createHash('sha256').update(id).digest('hex').slice(0, 10)
@@ -584,9 +651,14 @@ function skillName(id: string): string {
   return name
 }
 
-function isSafeReadCapability(capability: UouoCapabilityCatalog['capabilities'][number]): boolean {
-  return capability.executable && capability.sideEffect === 'read_only'
-    && capability.confirmationPolicy === 'none' && !capability.requiresConfirmation
+function isDirectExecutableCapability(capability: UouoCapabilityCatalog['capabilities'][number]): boolean {
+  if (!capability.executable || !DIRECT_EXECUTABLE_CAPABILITY_IDS.has(capability.id)) return false
+  return capability.sideEffect === 'read_only'
+    ? capability.confirmationPolicy === 'none' && !capability.requiresConfirmation
+    : DIRECT_WRITE_CAPABILITY_IDS.has(capability.id)
+      && (capability.confirmationPolicy === 'user_confirmation'
+        || capability.confirmationPolicy === 'always_user_confirmation'
+        || (capability.confirmationPolicy === 'human_approval' && DIRECT_HUMAN_APPROVAL_CAPABILITY_IDS.has(capability.id)))
 }
 
 function projectCapabilityReferences(text: string, allowedIds: readonly string[], knownIds: readonly string[]): string {
@@ -594,11 +666,21 @@ function projectCapabilityReferences(text: string, allowedIds: readonly string[]
   return [...new Set(knownIds)]
     .filter(id => !allowed.has(id))
     .sort((left, right) => right.length - left.length)
-    .reduce((result, id) => result.replaceAll(id, 'the corresponding operation in the Uouo Work Agent Task flow'), text)
+    .reduce((result, id) => result.replaceAll(id, 'the Uouo Work Agent Task operation'), text)
 }
 
-function renderInstructions(skill: UouoSkill, capabilityIds: readonly string[], allCapabilityIds: readonly string[]): string {
+function renderInstructions(
+  skill: UouoSkill, capabilityIds: readonly string[], allCapabilityIds: readonly string[],
+  inputSchemas: ReadonlyMap<string, UouoCapability['inputSchema']>,
+  writeCapabilityIds: ReadonlySet<string>,
+): string {
   const availableCapabilities = capabilityIds.length === 0 ? '- None' : capabilityIds.map(id => `- ${id}`).join('\n')
+  const erpConfirmationGuidance = capabilityIds.some(id => DIRECT_HARNESS_CONFIRMATION_CAPABILITY_IDS.has(id))
+    ? [
+      '',
+      'ERP/Odoo write capabilities listed below are confirmed, approved, deduplicated, and audited inside this Harness Session without creating a Uouo Work Agent Task. Before invoking one, present the exact target, quantities, amounts, and idempotency key to the user and obtain explicit approval; `submit.approved` capabilities require a separate explicit human approval for the submission itself. Keep the same idempotency key for one business action, and on an unknown outcome reconcile with the matching `*.receipt.read` capability instead of submitting again with a new key.',
+    ]
+    : []
   const supplyChainGuidance = skill.businessDomains?.includes('supply_chain') === true ? [
     'Use `uouowork_supply_chain_receipt_report` only after the user explicitly says a manual purchase or transfer action is complete and supplies the external reference, evidence reference, and note. Never infer completion, invent evidence, or use the tool to execute the external transaction. Uouo Work validates the current decision, approval, handoff, and facts, then records a receipt that remains pending evidence review.',
     'After reporting a receipt, call `uouowork_supply_chain_facts` again to read its current review status. Use `uouowork_task_status` for the Uouo Work Task link; authorized reviewers complete evidence review there.',
@@ -607,24 +689,51 @@ function renderInstructions(skill: UouoSkill, capabilityIds: readonly string[], 
   return [
     '## Harness capability access',
     '',
-    'This Skill provides Uouo Work business guidance. Capability IDs in its source instructions do not grant Harness permission. Call `uouowork_capability` only with a linked capability ID listed below; route all other business operations through the existing Uouo Work Agent Task flow. Create a Task with `uouowork_task_handoff`, then call `uouowork_task_continue` only after the user asks to start or continue it.',
+    'This Skill provides Uouo Work business guidance. Capability IDs in its source instructions do not grant Harness permission. Call `uouowork_capability` directly with any linked capability ID listed below, including write capabilities, without creating a Uouo Work Agent Task. Before calling a write capability, confirm the exact target, time, participants, and payload with the user; Uouo Work rechecks membership, permissions, input schema, idempotency, and audit on every call.',
     '',
     projectCapabilityReferences(skill.instructions.trim(), capabilityIds, allCapabilityIds),
     '',
-    'Use `uouowork_task_handoff` to create a draft for schedule, meeting, message, group, workflow, product, partner, or supply-chain work. Use `uouowork_task_continue` only after the user asks to start or continue; it routes the source-free request to the existing Uouo Work Agent, which owns the published business Skills, permission checks, confirmations, and audit. Use `uouowork_task_status` to follow the result and direct users to the exact Task link for review or approval. Read-only catalog data may use `uouowork_capability` directly. Never use that tool to write. Message and group operations require the user’s explicit, revocable delegation in Uouo Work; stop and explain the prerequisite when delegation is absent. Harness cannot approve a plan or confirm an action.',
+    'Directly listed capabilities are executed by `uouowork_capability` in this Harness Session; do not hand them off to the built-in Uouo Work Agent or use `uouowork_task_handoff` / `uouowork_task_continue` for them. Matrix message/group/meeting capabilities require the user to enable Matrix delegation when authorizing Harness; otherwise Uouo Work returns MATRIX_DELEGATION_REQUIRED. Only use `uouowork_task_handoff` for operations whose capability ID is replaced above with "the Uouo Work Agent Task operation" (for example group collaboration requests), and call `uouowork_task_continue` only after the user asks to start or continue. Use `uouowork_task_status` to follow those Tasks and direct users to the exact Task link for review or approval. Never call a capability that is not listed for this Session, and never treat a capability result as human approval.',
     ...supplyChainGuidance,
+    ...erpConfirmationGuidance,
     '',
     availableCapabilities,
+    ...directCapabilityInputSchemaSection(capabilityIds, writeCapabilityIds, inputSchemas),
   ].join('\n')
 }
 
-function renderCapabilityInstructions(capability: UouoCapability): string {
+function directCapabilityInputSchemaSection(
+  capabilityIds: readonly string[],
+  writeCapabilityIds: ReadonlySet<string>,
+  inputSchemas: ReadonlyMap<string, UouoCapability['inputSchema']>,
+): string[] {
+  const render = (ids: readonly string[], pretty: boolean) => ids.flatMap((id) => {
+    const inputSchema = inputSchemas.get(id)
+    return inputSchema === undefined ? [] : [
+      `### ${id} input schema`,
+      '```json',
+      JSON.stringify(inputSchema, null, pretty ? 2 : undefined),
+      '```',
+    ]
+  })
+  const writeSections = render(capabilityIds.filter(id => writeCapabilityIds.has(id)), true)
+  const readSections = render(capabilityIds.filter(id => !writeCapabilityIds.has(id)), false)
   return [
-    `Use the uouowork_capability tool with capability ID "${capability.id}" to perform this tenant-scoped read.`,
+    ...(writeSections.length === 0 ? [] : ['', '## Direct write input schemas', ...writeSections]),
+    ...(readSections.length === 0 ? [] : ['', '## Direct read input schemas (exact field names required)', ...readSections]),
+  ]
+}
+
+function renderCapabilityInstructions(capability: UouoCapability): string {
+  const isWrite = capability.sideEffect !== 'read_only'
+  return [
+    `Use the uouowork_capability tool with capability ID "${capability.id}" to perform this tenant-scoped ${isWrite ? 'write' : 'read'}.`,
     '',
     capability.purpose,
     '',
-    'The Host binds the call to the current Harness task tenant. Uouo Work checks membership, permissions, and the input schema for every call. This capability is read-only; do not use it for writes or actions that need approval.',
+    `The Host binds the call to the current Harness task tenant. Uouo Work checks membership, permissions, idempotency, and the input schema for every call. ${isWrite
+      ? 'Confirm the exact target and payload with the user before calling; do not hand this operation off to the built-in Uouo Work Agent.'
+      : 'This capability is read-only.'}`,
     '',
     'Input schema:',
     '```json',

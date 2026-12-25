@@ -82,6 +82,18 @@ it.each(['dsh-app://shell/plugin-manager.html', 'dsh-app://other/index.html', 'h
   expect(electron.ipcRenderer.on.mock.calls.some(([channel]) => channel === DESKTOP_IPC.browserOpenRequested)).toBe(false)
 })
 
+it('delegates linked Host sign-out to the Desktop main process', async () => {
+  vi.stubGlobal('location', new URL('https://linked.example.test/'))
+  await import('../src/preload-app.ts')
+  const bridge = electron.contextBridge.exposeInMainWorld.mock.calls.find(([name]) => name === 'dshHostNavigation')?.[1] as {
+    logout(): Promise<void>
+  }
+
+  await bridge.logout()
+
+  expect(electron.ipcRenderer.invoke).toHaveBeenCalledExactlyOnceWith(DESKTOP_IPC.hostUouoworkLogout)
+})
+
 it('reads the local machine description only from the application main frame', async () => {
   const description = 'platform=darwin; os=15.6; app_arch=arm64; cpu=Apple M4; memory_gib=32.0'
   vi.stubGlobal('location', new URL('dsh-app://app/index.html'))

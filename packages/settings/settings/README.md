@@ -34,7 +34,7 @@ This plugin has no configuration fields. Forms expose only volatile fields from 
 
 Once the Loader has settled every entry after Settings starts, a `settings.yaml` left in the harness home by earlier releases is imported once: each section is written into the entry of the same id (`ui-developer-tools` → `ui-settings`, `ui-onboarding` → `ui-settings-general`, `shell` → the platform's shell executor entry), the file is renamed to `settings.yaml.imported` before the first write, and a section the running composition rejects is logged and stays only in the renamed file.
 
-Reset restores the value beneath the written override, including schema defaults. Command-line overlays take precedence; a form write that they would override is refused.
+Reset restores the value beneath the written override, including schema defaults. Command-line overlays take precedence; a form write that they would override is refused. When a Uouo Work account is signed in, reads and writes are scoped by user, active tenant, and origin in `settings-scopes.json`; the profile patch mirrors the active owner scope for live plugins and is reapplied on tenant switches.
 
 Each form reports `autoGenerate`, enabled by default, for clients that build pages from the schema; no shipped client does so yet. A plugin that ships its own page registers `configure({ auto: false }, ctx.fiber)` as an effect inside an optional `ctx.inject(['settings'], ...)` child from `apply`: the child names the plugin fiber the policy belongs to, a late-loading or replaced Settings service picks the policy up, and the business plugin runs without Settings. The policy does not remove configuration reads or writes.
 

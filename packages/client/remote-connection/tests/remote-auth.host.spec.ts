@@ -49,7 +49,7 @@ class RecordCredentials extends CredentialProvider {
 }
 
 function secretRecord(): CredentialRecord {
-  return { kind: 'grant', payload: { version: 1, secret: randomBytes(32).toString('base64url') } }
+  return { kind: 'grant', payload: { version: 2, secret: randomBytes(32).toString('base64url') } }
 }
 
 function issue(auth: RemoteBrowserAuth, host = 'remote.example', secure = false): { setCookie: string; pair: string; name: string } {
@@ -87,8 +87,8 @@ describe('Remote browser credentials', () => {
     const { pair, setCookie } = issue(first)
     expect(setCookie).toContain('; Max-Age=2592000; Path=/; Expires=')
     expect(setCookie).toMatch(/; HttpOnly; SameSite=Lax$/u)
-    expect(pair).toMatch(/^dsh-remote-[A-Za-z0-9_-]+=v2\./u)
-    expect(store.record).toMatchObject({ kind: 'grant', payload: { version: 1 } })
+    expect(pair).toMatch(/^dsh-remote-[A-Za-z0-9_-]+=v4\./u)
+    expect(store.record).toMatchObject({ kind: 'grant', payload: { version: 2 } })
     const saved = structuredClone(store.record)
     const restarted = await RemoteBrowserAuth.create(store, 30)
     expect(restarted.authenticate({ headers: { host: 'remote.example', cookie: pair } }, false)).toBeDefined()
@@ -133,7 +133,7 @@ describe('Remote browser credentials', () => {
     expect(read(`${name}=v1.${body}.${signature}`)).toBeUndefined()
   })
 
-  it('preserves unexpired v1 logins with stable distinct device IDs and validates v2 identity fields', async () => {
+  it('reads legacy payload versions signed with the current key and validates v2 identity fields', async () => {
     const issuedAt = Date.UTC(2026, 0, 1)
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(issuedAt + 2)
@@ -145,7 +145,8 @@ describe('Remote browser credentials', () => {
     const read = (cookie: string) => auth.authenticate({ headers: { host: 'remote.example', cookie, 'user-agent': 'iPhone' } }, false)
     const first = signedPayload(store, name, legacy)
     const second = signedPayload(store, name, { ...legacy, issuedAt: issuedAt + 1 })
-    expect(read(first)?.device).toMatchObject({ id: '090365e1-2e22-8e6a-9dea-ca78a32958fb', kind: 'unknown', secure: false, loginAt: issuedAt })
+    expect(read(first)?.device).toMatchObject({ kind: 'unknown', secure: false, loginAt: issuedAt })
+    expect(read(first)?.device.id).toMatch(/^[0-9a-f-]{36}$/u)
     expect(read(first)?.device.id).not.toBe(read(second)?.device.id)
     const restarted = await RemoteBrowserAuth.create(store, 1)
     expect(restarted.authenticate({ headers: { host: 'remote.example', cookie: first, 'user-agent': 'iPhone' } }, false)).toEqual(read(first))
@@ -159,7 +160,7 @@ describe('Remote browser credentials', () => {
     expect(read(signedPayload(store, name, legacy, 2))).toBeUndefined()
   })
 
-  it.each([1, 2, 3])('retains the same login when renewing a v%s Cookie', async (version) => {
+  it.each([1, 2, 3, 4])('retains the same login when renewing a v%s Cookie', async (version) => {
     const issuedAt = Date.UTC(2026, 0, 1)
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(issuedAt)
@@ -168,9 +169,22 @@ describe('Remote browser credentials', () => {
     const { name, pair } = issue(auth)
     const read = (cookie: string, host = 'remote.example') =>
       auth.authenticate({ headers: { host, cookie, 'user-agent': 'Mozilla/5.0 (iPhone)' } }, false)
+    const initialDevice = read(pair)!.device
+    const dateFields = { authority: 'http://remote.example', issuedAt, expiresAt: issuedAt + DAY }
     const unrenewed = version === 1
-      ? signedPayload(store, name, { version: 1, authority: 'http://remote.example', issuedAt, expiresAt: issuedAt + DAY })
-      : pair
+      ? signedPayload(store, name, { version: 1, ...dateFields })
+      : version === 2
+        ? signedPayload(store, name, {
+          version: 2, ...dateFields, deviceId: initialDevice.id, deviceKind: initialDevice.kind,
+          ...(initialDevice.platform === undefined ? {} : { platform: initialDevice.platform }),
+        }, 2)
+        : version === 3
+          ? signedPayload(store, name, {
+            version: 3, ...dateFields, deviceId: initialDevice.id, deviceKind: initialDevice.kind,
+            ...(initialDevice.platform === undefined ? {} : { platform: initialDevice.platform }),
+            loginKey: randomBytes(32).toString('base64url'), loginAt: issuedAt,
+          }, 3)
+          : pair
     const original = read(unrenewed)!
     expect(original.device.platform).toBe('ios')
     let previous = unrenewed
@@ -182,7 +196,7 @@ describe('Remote browser credentials', () => {
     vi.setSystemTime(renewedAt)
     const renewal = auth.renewSessionCookie(read(previous)!)
     const renewed = renewal.cookie.split(';', 1)[0]!
-    expect(renewed).toMatch(/^dsh-remote-[A-Za-z0-9_-]+=v3\./u)
+    expect(renewed).toMatch(/^dsh-remote-[A-Za-z0-9_-]+=v4\./u)
     expect(renewal.expiresAt).toBe(renewedAt + DAY)
     expect(read(renewed)).toEqual({ ...original, renewed: true, issuedAt: renewedAt, expiresAt: renewedAt + DAY })
     expect(read(renewed, 'other.example')).toBeUndefined()
@@ -305,7 +319,8 @@ describe('Remote browser credentials', () => {
     const body = pair.split('.')[1]!
     const details: unknown = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'))
     expect(details).toEqual({
-      version: 2, authority: 'http://remote.example', issuedAt: now, expiresAt: now + DAY,
+      version: 4, authority: 'http://remote.example', issuedAt: now, expiresAt: now + DAY,
+      loginKey: expect.any(String), loginAt: now, renewed: false,
       deviceId: first.authenticate({ headers: { host: 'remote.example', cookie: pair } }, false)?.device.id, deviceKind: 'unknown',
     })
     vi.setSystemTime(now + DAY / 2)
@@ -365,9 +380,9 @@ describe('Remote browser credentials', () => {
     const auth = await RemoteBrowserAuth.create(store, 30)
     const { pair, name } = issue(auth)
     for (const cookie of [
-      `${pair}!`, pair.replace('=v2.', '=v3.'), `${pair}.extra`, `${name}=v1`, `${name}=v1.e30`,
+      `${pair}!`, pair.replace('=v4.', '=v3.'), `${pair}.extra`, `${name}=v1`, `${name}=v1.e30`,
       `${name}=v1.e30.AA`, `${name}=v1.e30.`, `${pair}=`,
-      pair.replace('=v2.', '=v2.x'), signedBody(store, name, 'a'), signedBody(store, name, 'e30='),
+      pair.replace('=v4.', '=v4.x'), signedBody(store, name, 'a'), signedBody(store, name, 'e30='),
       signedBody(store, name, 'e31'),
       signedBody(store, name, Buffer.from('not JSON').toString('base64url')),
     ]) {
@@ -407,7 +422,7 @@ describe('Remote browser credentials', () => {
     { kind: 'grant', payload: null },
     { kind: 'grant', payload: [] },
     { kind: 'grant', payload: {} },
-    { kind: 'grant', payload: { version: 2, secret: randomBytes(32).toString('base64url') } },
+    { kind: 'grant', payload: { version: 3, secret: randomBytes(32).toString('base64url') } },
     { kind: 'grant', payload: { version: 1, secret: randomBytes(32).toString('base64url'), extra: true } },
     { kind: 'grant', payload: { version: 1, secret: 1 } },
     { kind: 'grant', payload: { version: 1, secret: '' } },

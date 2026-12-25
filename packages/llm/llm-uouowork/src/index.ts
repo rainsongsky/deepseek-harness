@@ -52,12 +52,11 @@ class UouoWorkAdapter extends LlmAdapter {
     const catalog = sessionId === undefined
       ? await this.account.listModels()
       : await this.account.listModelsForSelection(sessionId)
-    const entries = catalog.models.map(model => modelInfo(provider, model, model.id, model.displayName))
-    const defaultModel = catalog.models.find(model => model.id === catalog.defaultModelId)
-    return defaultModel === undefined ? entries : [
-      modelInfo(provider, defaultModel, UOUO_TENANT_DEFAULT_MODEL_ID, `${defaultModel.displayName} (tenant default)`),
-      ...entries,
-    ]
+    return catalog.models.map(model => model.id === catalog.defaultModelId
+      ? modelInfo(provider, model, UOUO_TENANT_DEFAULT_MODEL_ID, model.displayName, {
+        text: { en: 'Tenant default', zh: '租户默认' }, tone: 'neutral',
+      })
+      : modelInfo(provider, model))
   }
 
   /** Verify a selected Uouo model and bind an unbound historical Session to the active tenant. */
@@ -145,7 +144,16 @@ class UouoWorkAdapter extends LlmAdapter {
       )
     } catch (error) {
       if (options.signal?.aborted === true) throw error
-      if (isUouoAccountError(error)) throw LlmError.fromFailure({ message: error.message, code: error.code }, { cause: error })
+      if (isUouoAccountError(error)) {
+        const code = error.code === 'UOUO_RATE_LIMITED'
+          ? 'RATE_LIMIT'
+          : error.transient ? 'SERVER' : error.code
+        throw LlmError.fromFailure({
+          message: error.message,
+          code,
+          ...(error.retryAfterMs === undefined ? {} : { providerRetryAfterMs: error.retryAfterMs }),
+        }, { cause: error })
+      }
       throw new LlmError('Uouo Work model request failed.', 'TRANSPORT', { cause: error })
     }
 
@@ -191,11 +199,13 @@ function modelInfo(
   model: UouoModel,
   id: string = model.id,
   name: string = model.displayName,
+  badge?: LlmModelInfo['badge'],
 ): LlmModelInfo {
   return {
     provider, id, name,
     description: model.providerType,
     inputModalities: model.supportsVision ? ['text', 'image'] : ['text'],
+    ...(badge === undefined ? {} : { badge }),
   }
 }
 

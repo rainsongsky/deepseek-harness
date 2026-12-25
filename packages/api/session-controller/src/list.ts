@@ -77,6 +77,16 @@ export class ApiSessionList {
   }
 
   /**
+   * Check the composed deployment policies that limit Session catalog visibility.
+   * @param sessionId - Session identity to check.
+   * @returns whether the Session belongs in the current list and search results.
+   */
+  isVisible(sessionId: SessionId, callerContext: Context = this.ctx): boolean {
+    // Pass the calling Context so visibility policies can read the current Remote principal.
+    return this.ctx.waterfall(callerContext, 'api-session/list-visible', sessionId, () => true)
+  }
+
+  /**
    * Build one current attached-Session summary.
    * Blankness and recency come from `sessionQuery.getListMetadata`; projection
    * hints carry every summary key computed through `snapshot`. The first call
@@ -107,7 +117,7 @@ export class ApiSessionList {
    * @param signal - optional cancellation for persistence reads and summary generation.
    * @returns visible Session summaries ordered by activity.
    */
-  async list(signal?: AbortSignal): Promise<SessionSummary[]> {
+  async list(signal?: AbortSignal, callerContext: Context = this.ctx): Promise<SessionSummary[]> {
     signal?.throwIfAborted()
     const records = await this.ctx.sessionQuery.listSessions(signal)
     signal?.throwIfAborted()
@@ -116,6 +126,7 @@ export class ApiSessionList {
     let yieldDeadline = performance.now() + this.workSliceMs
     for (const record of records) {
       signal?.throwIfAborted()
+      if (!this.isVisible(record.header.id, callerContext)) continue
       const live = this.ctx.sessions.get(record.header.id)
       if (live !== undefined) {
         items.push(this.summaryFor(live))
@@ -139,7 +150,7 @@ export class ApiSessionList {
     }
     signal?.throwIfAborted()
     items.sort((left, right) => right.updatedAt - left.updatedAt)
-    return items
+    return items.filter(item => this.isVisible(item.sessionId, callerContext))
   }
 
   private summarizeCold({ header, formatStatus }: SessionRecord): SessionSummary {
@@ -162,9 +173,15 @@ export class ApiSessionList {
    * Search current visible message content without activating any matching Session.
    * @param query - literal message-content query.
    * @param signal - cancellation for list and search reads.
+   * @param canRead - whether a result's Session is admitted for this call's principal and action.
    * @returns authorized bounded Session search results.
    */
-  async search(query: string, signal: AbortSignal): Promise<SessionSearchValue> {
+  async search(
+    query: string,
+    signal: AbortSignal,
+    canRead: (sessionId: SessionId) => boolean = () => true,
+    callerContext: Context = this.ctx,
+  ): Promise<SessionSearchValue> {
     const normalizedQuery = normalizeSearchQuery(query)
     signal.throwIfAborted()
     const provider = this.ctx.get('sessionQuery')
@@ -180,7 +197,9 @@ export class ApiSessionList {
       signal.throwIfAborted()
       // Subagent children and side conversations are not sidebar rows, so they take no result slot; a rewind child is one.
       const visibleIds = new Set(visible
-        .filter(record => record.header.cwd !== undefined && record.header.origin !== 'subagent' && record.header.origin !== 'side')
+        .filter(record => this.isVisible(record.header.id, callerContext)
+          && canRead(record.header.id)
+          && record.header.cwd !== undefined && record.header.origin !== 'subagent' && record.header.origin !== 'side')
         .map(record => record.header.id))
       if (visibleIds.size === 0) return { items: [], hasMore: false }
       const authorized: SessionSearchItem[] = []
@@ -235,6 +254,7 @@ export class ApiSessionList {
         for (const hit of page.items) {
           if (authorized.length > SESSION_SEARCH_RESULT_LIMIT) continue
           if (!visibleIds.has(hit.header.id)
+            || !canRead(hit.header.id)
             || hit.bestMatch.sessionId !== hit.header.id
             || hit.bestMatch.surface !== 'current'
             || !MESSAGE_TYPES.has(hit.bestMatch.type)
@@ -255,7 +275,7 @@ export class ApiSessionList {
         cursor = page.nextCursor
       }
       return {
-        items: authorized.slice(0, SESSION_SEARCH_RESULT_LIMIT),
+        items: authorized.filter(item => this.isVisible(item.sessionId, callerContext)).slice(0, SESSION_SEARCH_RESULT_LIMIT),
         hasMore: authorized.length > SESSION_SEARCH_RESULT_LIMIT,
       }
     } catch (error: unknown) {

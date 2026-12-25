@@ -75,7 +75,7 @@ Speech calls never activate or submit to an Agent.
  * @param providerId - selected recognizer.
  * @returns after the preparation task settles.
  */
-@Remote cancelPreparation(providerId: SpeechProviderId): Promise<void>
+@Remote async cancelPreparation(providerId: SpeechProviderId): Promise<void>
 
 /**
  * Validate and transcribe one recording through the explicit provider selection.
@@ -111,46 +111,52 @@ listProviders(): readonly SpeechProviderInfo[]
 /**
  * Observe complete readiness snapshots; a slow reader coalesces intermediate progress.
  * @param caller - observer lifetime, independent of any preparation task.
+ * @param scopeKey - verified tenant-and-user key used to read that account's saved selection.
  * @returns an initial snapshot followed by the latest provider states.
  */
-async *follow(caller: AbortSignal): AsyncIterable<SpeechSnapshot>
+async *follow(caller: AbortSignal, scopeKey?: string): AsyncIterable<SpeechSnapshot>
 
 /**
  * Read provider readiness and current user preferences together.
+ * @param scopeKey - verified tenant-and-user key used to read that account's saved selection.
  * @returns one detached complete observation.
  */
-snapshot(): SpeechSnapshot
+snapshot(scopeKey?: string): SpeechSnapshot
 
 /**
  * Persist changed selection fields into this plugin's profile entry. The language must be listed by at least one
  * registered provider; a provider that does not list it receives `auto` when it transcribes.
  * @param patch - explicit provider, `auto`, or language changes.
+ * @param scopeKey - verified tenant-and-user key used to validate the current selection.
  * @returns after the profile write and the live update it applies.
  */
-async configure(patch: SpeechSelectionPatch): Promise<void>
+async configure(patch: SpeechSelectionPatch, scopeKey?: string): Promise<void>
 
 /**
  * Start or join provider-owned preparation.
  * @param id - exact registered provider identity.
  * @param options - task-local source selection validated by the provider.
+ * @param scopeKey - verified account and tenant scope allowed to cancel this preparation.
  */
-prepare(id: SpeechProviderId, options?: SpeechPreparationOptions): void
+prepare(id: SpeechProviderId, options?: SpeechPreparationOptions, scopeKey?: string): void
 
 /**
  * Explicitly cancel provider preparation without tying it to a browser connection.
  * @param id - exact registered provider identity.
- * @returns after the preparation task settles.
+ * @param scopeKey - verified account and tenant scope that must own the task; omission is the Host owner.
+ * @returns whether this scope may cancel the preparation, after it settles when admitted.
  */
-async cancelPreparation(id: SpeechProviderId): Promise<void>
+async cancelPreparation(id: SpeechProviderId, scopeKey?: string): Promise<boolean>
 
 /**
  * Apply the saved selection and capture the provider. Missing providers and requested hints no registered provider
  * lists fail explicitly; a saved hint no registered provider lists becomes `auto`. The captured provider receives the
  * hint when it lists it and `auto` otherwise.
  * @param request - complete recording and optional selection.
+ * @param scopeKey - verified tenant-and-user key used when the request omits provider or language.
  * @returns provider-pinned input for transcribe().
  */
-resolve(request: SpeechRequest): SpeechSpec
+resolve(request: SpeechRequest, scopeKey?: string): SpeechSpec
 
 /**
  * Execute exactly the resolved provider; no fallback sends audio elsewhere.

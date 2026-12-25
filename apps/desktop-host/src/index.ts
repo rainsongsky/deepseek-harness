@@ -43,10 +43,32 @@ async function main(): Promise<void> {
   const { values, positionals: [pnpm, nodeBin] } = parseArgs({
     args: process.argv.slice(5),
     allowPositionals: true,
-    options: { 'frame-receiver-path': { type: 'string' } },
+    options: {
+      'frame-receiver-path': { type: 'string' },
+      'host-bind-address': { type: 'string' },
+      'uouo-callback-port': { type: 'string' },
+      'tls-cert': { type: 'string' },
+      'tls-key': { type: 'string' },
+    },
   })
   const receiverPath = values['frame-receiver-path']
   if (receiverPath !== undefined && !isAbsolute(receiverPath)) throw new Error('--frame-receiver-path must be absolute')
+  const bindAddress = values['host-bind-address'] ?? '127.0.0.1'
+  const tlsCert = values['tls-cert']
+  const tlsKey = values['tls-key']
+  const hostPort = 3081
+  const callbackPort = values['uouo-callback-port'] === undefined ? undefined : Number(values['uouo-callback-port'])
+  if (callbackPort !== undefined && (!Number.isSafeInteger(callbackPort) || callbackPort < 1 || callbackPort > 65_535
+    || callbackPort === hostPort)) {
+    throw /* plain-error: Invalid private Host launch arguments are reported through the Desktop startup failure channel. */ new Error('--uouo-callback-port must be an integer from 1 through 65535 and differ from the Host port')
+  }
+  if ((tlsCert === undefined) !== (tlsKey === undefined)) {
+    throw /* plain-error: Invalid private Host launch arguments are reported through the Desktop startup failure channel. */ new Error('--tls-cert and --tls-key must be supplied together')
+  }
+  process.env.DSH_DESKTOP_HOST_CALLBACK_PORT = callbackPort === undefined ? '' : String(callbackPort)
+  process.env.DSH_DESKTOP_HOST_CALLBACK_URL = new URL(
+    `http://127.0.0.1:${String(callbackPort ?? hostPort)}`,
+  ).origin
   // Set before the launch-environment snapshot and profile evaluation; empty means the payload sits beside the runtime directory.
   process.env.DSH_PRIMARY_RUNTIME = process.argv[4] || join(runtimeDir, '..', 'runtime', 'primary-runtime')
   const installAnchor = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
@@ -57,7 +79,10 @@ async function main(): Promise<void> {
     profile: 'desktop',
     resolvedProfile: { profile, installAnchor },
     patchFiles: [],
-    args: ['--no-open', '--host', '127.0.0.1', '--port', '0'],
+    args: [
+      '--no-open', '--host', bindAddress, '--port', String(hostPort),
+      ...(tlsCert === undefined || tlsKey === undefined ? [] : ['--tls-cert', tlsCert, '--tls-key', tlsKey]),
+    ],
     ...(pnpm === undefined ? {} : {
       packageManager: {
         command: process.execPath,
@@ -168,7 +193,7 @@ async function main(): Promise<void> {
     headers: { cookie: `dsh-desktop-session=${secret}` },
   })
   if ('rejection' in admission) throw new Error('Desktop authentication provider did not accept its startup credential')
-  const url = `${ctx.webServer.protocol}//127.0.0.1:${String(ctx.webServer.port)}/`
+  const url = `${ctx.webServer.getOrigin()}/`
   const injections = ctx.webServer.collectIndexInjections(admission.peer)
   if (!canPublish()) return
   process.send?.({ type: 'ready', url, injections }, (error) => { if (error !== null) console.error(error) })

@@ -99,6 +99,7 @@ export async function mountCuaPermissions(ctx: Context, contribution: TypertRemo
     const control = {
       ...settings,
       setEnabled: async (enabled: boolean) => {
+        if (enabled && ctx.shortcuts.runtime !== 'desktop') return false
         controller.setChanging(true)
         try { return await inputForm.set('enabled', enabled) }
         finally { controller.setChanging(false, inputForm.getSnapshot().value?.enabled === true) }

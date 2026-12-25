@@ -834,10 +834,12 @@ describe('sidebar drawer', () => {
 
   it('keeps the main content at full width while opening and closing the retained drawer', () => {
     frameWidth = 390
-    const { frame, instance, sidebarOwner, getByTestId } = mountFrame()
+    const { frame, instance, sidebarOwner, getByTestId, queryByTestId } = mountFrame()
     const sidebar = getByTestId('sidebar-content')
     const main = getByTestId('main-content')
-    const leading = getByTestId('shell.leading-content')
+    // Narrow frames render the sidebar opener inside the conversation header,
+    // so the frame mounts no topbar leading seat.
+    expect(queryByTestId('shell.leading-content')).toBeNull()
     expect(tracks(frame)).toEqual([0, 0])
     expect(sidebarOwner()).toEqual({ collapsed: true, width: 280, drawer: true, animating: false })
     expect(sidebar.parentElement?.hasAttribute('inert')).toBe(true)
@@ -850,14 +852,13 @@ describe('sidebar drawer', () => {
     expect(sidebarOwner().collapsed).toBe(false)
     expect(sidebar.parentElement?.hasAttribute('inert')).toBe(false)
     expect(main.closest('[inert]')).not.toBeNull()
-    expect(leading.closest('[inert]')).not.toBeNull()
     expect(frame.querySelector('[data-side="sidebar"]')).toBeNull()
     fireEvent.click(frame.querySelector('[aria-hidden="true"]')!)
     expect(sidebarOwner().collapsed).toBe(true)
     expect(main.closest('[inert]')).toBeNull()
     expect(getByTestId('sidebar-content')).toBe(sidebar)
     expect(getByTestId('main-content')).toBe(main)
-    expect(getByTestId('shell.leading-content')).toBe(leading)
+    expect(queryByTestId('shell.leading-content')).toBeNull()
     expect(frame.querySelector('[data-sidebar-mask]')).toBe(mask)
   })
 

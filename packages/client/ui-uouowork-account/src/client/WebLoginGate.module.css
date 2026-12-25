@@ -5,6 +5,25 @@
   padding: 28px 28px 24px;
 }
 
+.dialog.loadingDialog {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  max-height: none;
+  overflow: visible;
+  gap: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.loadingStatus {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+}
+
 .content {
   display: flex;
   flex-direction: column;

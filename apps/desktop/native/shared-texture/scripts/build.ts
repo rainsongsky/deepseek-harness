@@ -60,7 +60,7 @@ function buildAddon(name: string, moduleName: string, sources: readonly string[]
       rmSync(scratch, { recursive: true, force: true })
     }
   } else {
-    run('clang++', [
+    run('/usr/bin/xcrun', ['clang++',
       '-arch', arch === 'x64' ? 'x86_64' : 'arm64', '-mmacosx-version-min=11.0', '-std=c++17', '-O2', '-fPIC', '-Wall', '-Wextra',
       `-I${include}`, ...defines.map(define => `-D${define}`),
       '-shared', '-undefined', 'dynamic_lookup', `-Wl,-install_name,@rpath/${name}.node`,

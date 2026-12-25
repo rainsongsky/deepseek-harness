@@ -22,7 +22,7 @@ import { registerPairingRoutes } from './pairing-routes.ts'
 import { registerAnonymousPairing } from './anonymous-assets.ts'
 import type {
   BrowserLoginCompletion, BrowserLoginOption, BrowserLoginProvider,
-  RemoteConnectionStatus, RemoteLoginId, RemoteLoginState, RemoteLoginTicket,
+  RemoteBrowserPrincipal, RemoteConnectionStatus, RemoteLoginId, RemoteLoginState, RemoteLoginTicket,
 } from './types.ts'
 import type { PairingDecision, PairingDecisionResult, PairingRequestId, PairingRequestsValue } from './pairing-types.ts'
 
@@ -70,7 +70,7 @@ export interface Config {
 
 type ResolvedConfig = Config & Required<Pick<Config, 'browserLogout' | 'logoutCloseTimeoutMs'>>
 
-/** Owner-authorized browser login through QR codes, private links, or pairing requests. */
+/** Remote browser authentication with owner-authorized QR and pairing login. */
 export default class RemoteConnection extends TypertRemoteService {
   static inject = ['connection', 'connection.authentication', 'credentials', 'webServer', 'webApp']
   static Config: z<Partial<Omit<Config, 'pairing'>> & { pairing?: Partial<Config['pairing']> }, ResolvedConfig> = z.object({
@@ -99,6 +99,7 @@ export default class RemoteConnection extends TypertRemoteService {
   private readonly pending = new Set<Promise<unknown>>()
   private readonly requests = new Set<import('node:http').IncomingMessage>()
   private loginProviders = new Map<string, BrowserLoginProvider>()
+  private principalProviders = new Map<string, (subject: string) => PeerScope>()
   private browserAuth: RemoteBrowserAuth | undefined
   private disposed = false
 
@@ -125,8 +126,14 @@ export default class RemoteConnection extends TypertRemoteService {
     const ctx = this.owner
     const auth = await RemoteBrowserAuth.create(ctx.credentials, this.config.cookieMaxAgeDays)
     if (this.isStopped()) return
-    const issue = await registerRemoteSessions(ctx, auth, this.config)
+    const issue = await registerRemoteSessions(
+      ctx, auth, this.config,
+      principal => principal === undefined ? ctx.connection.createPeer({ principal: { kind: 'owner' } })
+        : this.principalProviders.get(principal.kind)?.(principal.subject),
+      principal => this.principalProviders.has(principal.kind),
+    )
     if (this.isStopped() || issue === undefined) return
+    this.browserAuth = auth
     ctx.effect(function* (this: RemoteConnection) {
       ctx.inject(['deviceHub'], (scope) => {
         scope.effect(() => this.pairing.attach(scope.deviceHub))
@@ -157,7 +164,7 @@ export default class RemoteConnection extends TypertRemoteService {
           const task = handleLogin({
             root,
             available: this.deployment().availability === 'available',
-            consume: token => !this.isStopped() && this.tickets.consume(token),
+            consume: token => this.isStopped() ? undefined : this.tickets.consume(token),
             issueCookie: issue,
             onIssueFailed: (error) => { ctx.logger.warn('QR login could not complete; request a new invitation', error) },
             signal,
@@ -252,13 +259,36 @@ export default class RemoteConnection extends TypertRemoteService {
     }
   }
 
-  /** Issue the owner browser cookie after a provider validates its one-use login response.
+  /** Register the Host-owned Peer constructor for one signed browser identity kind.
+   * @param kind - principal kind written into browser cookies by a verified login provider.
+   * @param createPeer - creates a Peer whose principal contains the verified subject.
+   * @returns a disposer that removes only this constructor registration.
+   * @throws when the kind is empty, too long, reserved for owner login, or already registered.
+   */
+  registerPrincipalProvider(kind: string, createPeer: (subject: string) => PeerScope): () => void {
+    if (kind === 'owner' || kind.length === 0 || kind.length > 128) {
+      throw new HarnessError('remote-connection: principal kind must contain between 1 and 128 characters and cannot be owner', 'REMOTE_PRINCIPAL_PROVIDER_INVALID')
+    }
+    if (this.principalProviders.has(kind)) {
+      throw new HarnessError(`remote-connection: principal provider ${JSON.stringify(kind)} is already registered`, 'REMOTE_PRINCIPAL_PROVIDER_DUPLICATE')
+    }
+    this.principalProviders = new Map(this.principalProviders).set(kind, createPeer)
+    return () => {
+      if (this.principalProviders.get(kind) !== createPeer) return
+      const next = new Map(this.principalProviders)
+      next.delete(kind)
+      this.principalProviders = next
+    }
+  }
+
+  /** Issue a browser cookie after a provider validates its one-use login response and identity.
    * @param completion - callback request and response after external state and identity validation.
-   * @returns true when the request Host can receive the signed browser cookie.
+   * @returns true when the registered principal kind and request Host can receive the signed browser cookie.
    */
   completeExternalBrowserLogin(completion: BrowserLoginCompletion): boolean {
     const auth = this.browserAuth
     if (auth === undefined || this.isStopped() || completion.response.headersSent) return false
+    if (!this.principalProviders.has(completion.principal.kind)) return false
     const host = completion.request.headers.host
     if (host === undefined) return false
     let advertisedSecure = false
@@ -266,6 +296,7 @@ export default class RemoteConnection extends TypertRemoteService {
     catch (_invalidAdvertisedUrl) { advertisedSecure = false }
     const cookie = auth.createSessionCookie(
       { headers: { host } }, advertisedSecure || this.owner.webServer.protocol === 'https:',
+      undefined, completion.principal,
     )
     if (cookie === undefined) return false
     completion.response.setHeader('set-cookie', cookie)
@@ -319,18 +350,23 @@ export default class RemoteConnection extends TypertRemoteService {
    */
   @Remote
   status(id: RemoteLoginId | null): RemoteConnectionStatus {
-    this.requireOwner()
-    return { ...this.deployment(), ticket: this.tickets.state(id), pollIntervalMs: this.config.pollIntervalMs }
+    const caller = this.remoteCaller()
+    const deployment = this.deployment()
+    return {
+      ...deployment, loginUrlAllowed: deployment.loginUrlAllowed && caller.principal === undefined,
+      ticket: this.tickets.state(id, caller.key), pollIntervalMs: this.config.pollIntervalMs,
+    }
   }
 
   /**
    * Authorize a new browser by generating a one-use login invitation; replaces any older invitation.
+   * Owner invitations sign in as the Host owner; tenant user invitations preserve that signed account identity.
    * @returns the invitation credential and its fixed expiry.
    */
   @Remote
   create(): RemoteLoginTicket {
-    this.requireOwner()
-    return this.tickets.create(this.loginBaseUrl('qr'), this.config.ticketLifetimeMs)
+    const caller = this.remoteCaller()
+    return this.tickets.create(this.loginBaseUrl('qr'), this.config.ticketLifetimeMs, caller.principal)
   }
 
   /**
@@ -352,9 +388,9 @@ export default class RemoteConnection extends TypertRemoteService {
    */
   @Remote
   cancel(id: RemoteLoginId): RemoteLoginState {
-    this.requireOwner()
-    this.tickets.cancel(id)
-    return this.tickets.state(id)
+    const caller = this.remoteCaller()
+    this.tickets.cancel(id, caller.key)
+    return this.tickets.state(id, caller.key)
   }
 
   /**
@@ -388,6 +424,21 @@ export default class RemoteConnection extends TypertRemoteService {
       throw new RemoteError('remote-connection/owner-required', 'Only an authenticated owner can authorize browser access.', {})
     }
     if (this.isStopped()) throw new RemoteError('remote-connection/disposed', 'Remote login is no longer available.', {})
+  }
+
+  private remoteCaller(): { readonly key: string; readonly principal?: RemoteBrowserPrincipal } {
+    const principal = this.ctx.invocation?.peer.principal as { readonly kind?: unknown; readonly userId?: unknown } | undefined
+    if (principal?.kind === 'owner') {
+      if (this.isStopped()) throw new RemoteError('remote-connection/disposed', 'Remote login is no longer available.', {})
+      return { key: 'owner' }
+    }
+    if (principal?.kind === 'uouowork-user' && typeof principal.userId === 'string' && principal.userId.length > 0
+      && this.principalProviders.has(principal.kind)) {
+      if (this.isStopped()) throw new RemoteError('remote-connection/disposed', 'Remote login is no longer available.', {})
+      const identity: RemoteBrowserPrincipal = { kind: principal.kind, subject: principal.userId }
+      return { key: JSON.stringify([identity.kind, identity.subject]), principal: identity }
+    }
+    throw new RemoteError('remote-connection/owner-required', 'Only an authenticated owner can authorize browser access.', {})
   }
 
   private loginBaseUrl(method: 'qr' | 'token'): string {

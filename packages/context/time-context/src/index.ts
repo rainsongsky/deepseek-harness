@@ -25,7 +25,8 @@ import {
   renderBrowserTimeZoneContext,
 } from './request-zone.ts'
 import type { BrowserTimeZoneContext } from './request-zone.ts'
-import { createTimestampFormatter, formatTimestamp } from './timestamp.ts'
+import { createTimestampFormatter, createWeekdayFormatters, formatTimestamp } from './timestamp.ts'
+import type { WeekdayFormatters } from './timestamp.ts'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'time-context'
@@ -86,12 +87,13 @@ function renderText(
   previous: number | undefined,
   formatter: Intl.DateTimeFormat,
   timeZone: string,
+  weekdays: WeekdayFormatters,
   browserContext: BrowserTimeZoneContext,
 ): string {
   const elapsed = previous === undefined ? 'unavailable' : formatDuration(now - previous)
   const baseline = step === 1 ? 'model-visible message' : 'step context'
   const browserText = renderBrowserTimeZoneContext(browserContext)
-  return `Time sampled while preparing turn ${turn}, step ${step}: ${formatTimestamp(now, formatter, timeZone)}\n`
+  return `Time sampled while preparing turn ${turn}, step ${step}: ${formatTimestamp(now, formatter, timeZone, weekdays)}\n`
     + `${browserText}\n`
     + `Elapsed since the preceding ${baseline}: ${elapsed}.`
 }
@@ -129,6 +131,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   }
   const fallbackTimeZone = fallbackFormatter.resolvedOptions().timeZone
   const formatters = new Map<string, Intl.DateTimeFormat>([[fallbackTimeZone, fallbackFormatter]])
+  const weekdayFormatters = new Map<string, WeekdayFormatters>(
+    [[fallbackTimeZone, createWeekdayFormatters(fallbackTimeZone)]],
+  )
 
   /** Resolve and cache one request-local timestamp formatter. */
   const formatterFor = (selectedTimeZone: string): Intl.DateTimeFormat => {
@@ -136,6 +141,15 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     if (existing !== undefined) return existing
     const created = createTimestampFormatter(selectedTimeZone)
     formatters.set(selectedTimeZone, created)
+    return created
+  }
+
+  /** Resolve and cache the request-local weekday formatters. */
+  const weekdayFormatterFor = (selectedTimeZone: string): WeekdayFormatters => {
+    const existing = weekdayFormatters.get(selectedTimeZone)
+    if (existing !== undefined) return existing
+    const created = createWeekdayFormatters(selectedTimeZone)
+    weekdayFormatters.set(selectedTimeZone, created)
     return created
   }
 
@@ -209,6 +223,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       previous,
       formatterFor(selectedTimeZone),
       selectedTimeZone,
+      weekdayFormatterFor(selectedTimeZone),
       browser,
     )
     return {

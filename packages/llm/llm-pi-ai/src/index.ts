@@ -10,10 +10,10 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 
 import type { Context } from '@deepseek-ai/cordis'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
-import { normalizeApiKey } from '@deepseek-ai/dsh-credentials'
+import { accountScopedCredentialRef, normalizeApiKey } from '@deepseek-ai/dsh-credentials'
 import type { ApiKeyRejection } from '@deepseek-ai/dsh-credentials'
 import { INVALID_CREDENTIAL_CODE, LlmError, resolveImageAttachmentAccess } from '@deepseek-ai/dsh-llm'
-import type { AdapterRegistrationHandle, DirectoryRegistrationHandle, LlmConfigurableProvider } from '@deepseek-ai/dsh-llm'
+import type { AdapterRegistrationHandle, DirectoryRegistrationHandle, GenerateOptions, LlmConfigurableProvider } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-fs'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 import { PiAiAdapter } from './adapter.ts'
@@ -71,6 +71,26 @@ declare module '@deepseek-ai/cordis' {
 }
 
 const NS = 'llm-pi-ai'
+
+interface AccountScopeService {
+  sessionOwnerScope?(sessionId: string): { readonly userId: string; readonly tenantId: string; readonly origin: string } | undefined
+  activeOwnerScope?(): { readonly userId: string; readonly origin: string } | undefined
+}
+
+function accountScopeService(ctx: Context): AccountScopeService | undefined {
+  return ctx.get('uouoAccount') as AccountScopeService | undefined
+}
+
+function sessionAccountScope(ctx: Context, sessionId?: GenerateOptions['sessionId']): {
+  readonly key?: string
+  readonly userId?: string
+  readonly origin?: string
+} {
+  if (sessionId === undefined) return {}
+  const scope = accountScopeService(ctx)?.sessionOwnerScope?.(String(sessionId))
+  if (scope === undefined || scope.userId.length === 0 || scope.tenantId.length === 0 || scope.origin.length === 0) return {}
+  return { key: JSON.stringify([scope.origin, scope.tenantId, scope.userId]), userId: scope.userId, origin: scope.origin }
+}
 
 /**
  * The registry captures these per route; a change here must re-register.
@@ -169,6 +189,36 @@ export function apply(ctx: Context, config: Config): void {
     return laid.routes
   }
   const profiles = (): ReadonlyMap<string, ResolvedPiAiProviderProfile> => routes().profiles
+  const scopedProfiles = new Map<string, { raw: string; profiles: ReadonlyMap<string, ResolvedPiAiProviderProfile> }>()
+  const scopedLaid = new Map<string, {
+    profiles: ReadonlyMap<string, ResolvedPiAiProviderProfile>
+    rows: PiAiRowRoutes
+    routes: ReturnType<typeof routesInEffect>
+  }>()
+  const profilesFor = (sessionId?: GenerateOptions['sessionId']): ReadonlyMap<string, ResolvedPiAiProviderProfile> => {
+    const scope = sessionAccountScope(ctx, sessionId)
+    if (scope.key === undefined) return profiles()
+    const settings = ctx.get('settings') as {
+      accountScopeSection?: (ns: string, key: string) => Record<string, unknown> | undefined
+    } | undefined
+    const section = settings?.accountScopeSection?.(settingsNs, scope.key)
+    if (section === undefined) return profiles()
+    const rawProviders = section.providers ?? {}
+    const raw = JSON.stringify(rawProviders)
+    let entry = scopedProfiles.get(scope.key)
+    if (entry?.raw !== raw) {
+      entry = {
+        raw,
+        profiles: resolveProfiles(structuredClone(rawProviders) as import('./config.ts').Options['providers'], 'deferred'),
+      }
+      scopedProfiles.set(scope.key, entry)
+    }
+    const cached = scopedLaid.get(scope.key)
+    if (cached?.profiles === entry.profiles && cached.rows === rows) return cached.routes.profiles
+    const scopedRoutes = routesInEffect(entry.profiles, rows)
+    scopedLaid.set(scope.key, { profiles: entry.profiles, rows, routes: scopedRoutes })
+    return scopedRoutes.profiles
+  }
   ctx.on('internal/config', (fiber, next) => {
     const raw: unknown = next()
     if (fiber !== ctx.fiber) return raw
@@ -183,6 +233,7 @@ export function apply(ctx: Context, config: Config): void {
   const resolveApiKey = async (
     provider: string,
     profile: ResolvedPiAiProviderProfile,
+    sessionId?: GenerateOptions['sessionId'],
   ): Promise<string | undefined> => {
     const ref = profile.apiKeyEnv
     // Only a profile that names no credential at all defers to pi-ai's
@@ -192,10 +243,25 @@ export function apply(ctx: Context, config: Config): void {
     // deployment meant to authenticate differently.
     if (ref === undefined) return undefined
     const credentials = ctx.get('credentials')
-    const hit = credentials !== undefined
-      ? (await credentials.resolve(ref))?.value
+    let hit: string | undefined
+    if (credentials === undefined) {
       // Without the seam the environment is the whole credential plane.
-      : launchEnvironmentOf(ctx).get(ref)?.value
+      hit = launchEnvironmentOf(ctx).get(ref)?.value
+    } else {
+      const scope = sessionAccountScope(ctx, sessionId)
+      if (scope.key !== undefined) {
+        hit = (await credentials.resolve(accountScopedCredentialRef(ref, scope.key)))?.value
+        if (hit === undefined) {
+          const owner = accountScopeService(ctx)?.activeOwnerScope?.()
+          // Host-owner sessions keep reading the legacy unscoped value.
+          if (owner !== undefined && owner.userId === scope.userId && owner.origin === scope.origin) {
+            hit = (await credentials.resolve(ref))?.value
+          }
+        }
+      } else {
+        hit = (await credentials.resolve(ref))?.value
+      }
+    }
     if (hit !== undefined && hit.length > 0) {
       // A stored key picks up surrounding whitespace, which is trimmed. Any other defect fails here, where the
       // reference to fix can be named, instead of inside `fetch`.
@@ -223,7 +289,7 @@ export function apply(ctx: Context, config: Config): void {
   // a configuration change causes, and a sign-in survives one.
   const auth = { credentials: credentialStoreFrom(ctx), authContext: authContextFrom(ctx) }
   const adapter = new PiAiAdapter({
-    profiles,
+    profiles: sessionId => profilesFor(sessionId),
     resolveApiKey,
     auth,
     prepareHeaders: (request, headers) => ctx.waterfall('llm-pi-ai/request-headers', request, headers, () => headers),

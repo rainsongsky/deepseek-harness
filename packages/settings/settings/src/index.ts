@@ -1,13 +1,16 @@
 /** Config-schema projection and form edits over Cordis profile patches. */
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { readFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { parse } from 'yaml'
 import { Context, FiberState, Service, resolveConfig, type Fiber } from '@deepseek-ai/cordis'
 import type z from '@deepseek-ai/schemastery'
 import { interpolate, type Entry } from '@deepseek-ai/cordis-plugin-loader'
+import { principalOf } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-config-editor'
 import type {} from '@deepseek-ai/dsh-app-boot'
+import type {} from '@deepseek-ai/dsh-workspace'
 import { redactSecrets, type RedactedSecret } from './redact.ts'
 import { isVolatilePath, plainConfig, projectForm, volatileForm } from './schema.ts'
 import type { SettingsNamespace } from './types.ts'
@@ -185,6 +188,88 @@ function mergeLayers(under: unknown, over: unknown): unknown {
 }
 
 
+/** Account-and-tenant scope resolved for one settings operation. */
+type SettingsScope =
+  | { readonly kind: 'global' }
+  | { readonly kind: 'none' }
+  | {
+    readonly kind: 'scoped'
+    readonly key: string
+    readonly owner: { readonly userId: string; readonly tenantId: string | null; readonly origin: string }
+  }
+
+/** Durable per-account settings overrides layered over the profile baseline. */
+interface SettingsScopeStore {
+  version: 1
+  baseline: Record<string, Record<string, unknown>>
+  scopes: Record<string, Record<string, Record<string, unknown>>>
+}
+
+/** Account plugin capability used to resolve the active Uouo Work user and tenant. */
+interface SettingsAccountProvider {
+  activeOwnerScope(): { readonly userId: string; readonly tenantId: string | null; readonly origin: string } | undefined
+  activeSettingsScope?(): { readonly userId: string; readonly tenantId: string | null; readonly origin: string } | undefined
+  activeTenantForUser(userId: string): { readonly tenantId: string; readonly origin: string } | undefined
+}
+
+function isSettingsAccountProvider(value: unknown): value is SettingsAccountProvider {
+  return typeof value === 'object' && value !== null
+    && typeof Reflect.get(value, 'activeOwnerScope') === 'function'
+    && typeof Reflect.get(value, 'activeTenantForUser') === 'function'
+}
+
+function settingsScopeKey(owner: { readonly userId: string; readonly tenantId: string | null; readonly origin: string }): string {
+  return JSON.stringify([owner.origin, owner.tenantId, owner.userId])
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseSettingsScopeStore(raw: unknown): SettingsScopeStore | undefined {
+  if (!isPlainRecord(raw) || raw.version !== 1 || !isPlainRecord(raw.baseline) || !isPlainRecord(raw.scopes)) return undefined
+  const baseline: Record<string, Record<string, unknown>> = {}
+  for (const [ns, section] of Object.entries(raw.baseline)) {
+    if (!isPlainRecord(section)) return undefined
+    baseline[ns] = section
+  }
+  const scopes: Record<string, Record<string, Record<string, unknown>>> = {}
+  for (const [key, namespaces] of Object.entries(raw.scopes)) {
+    if (!isPlainRecord(namespaces)) return undefined
+    const sections: Record<string, Record<string, unknown>> = {}
+    for (const [ns, section] of Object.entries(namespaces)) {
+      if (!isPlainRecord(section)) return undefined
+      sections[ns] = section
+    }
+    scopes[key] = sections
+  }
+  return { version: 1, baseline, scopes }
+}
+
+/** Validate that a projected next section declares only editable volatile paths. */
+function validateVolatilePaths(value: Record<string, unknown>, form: z, schema: z, path: string[] = []): void {
+  for (const [key, child] of Object.entries(value)) {
+    const target = [...path, key]
+    if (isVolatilePath(schema, target)) continue
+    const fields = form.dict as Record<string, z>
+    const field = Object.hasOwn(fields, key) ? fields[key] : undefined
+    if (isPlainRecord(child) && field !== undefined) validateVolatilePaths(child, field, schema, target)
+    else throw new Error(`Config field "${target.join('.')}" is not volatile`)
+  }
+}
+
+/** Remove every volatile field from a raw config, preserving ordinary configuration. */
+function stripVolatileFields(value: Record<string, unknown>, form: z, schema: z, path: string[] = []): Record<string, unknown> {
+  if (isVolatilePath(schema, path)) return {}
+  const result = { ...value }
+  for (const [key, field] of Object.entries(form.dict as Record<string, z>)) {
+    const target = [...path, key]
+    if (isVolatilePath(schema, target)) Reflect.deleteProperty(result, key)
+    else if (isPlainRecord(result[key])) result[key] = stripVolatileFields(result[key], field, schema, target)
+  }
+  return result
+}
+
 /** Read one member of a plain object or array; `own` limits the read to own properties.
  * @param node Candidate container.
  * @param key Member name.
@@ -222,7 +307,13 @@ function inheritedConfig(runtime: Fiber['runtime'] & object, inherited: unknown)
 /** Project Config schemas into forms and own optional instance-level UI policy. */
 export class SettingsForms extends Service {
   static inject = ['configEditor', 'profileContext']
-  private revisions = new Map<string, { raw: string | undefined; revision: number; ns: SettingsNamespace; autoGenerate: boolean }>()
+  private revisions = new Map<string, Map<string, {
+    raw: string | undefined
+    revision: number
+    ns: SettingsNamespace
+    autoGenerate: boolean
+  }>>()
+  private scopeStore: SettingsScopeStore | undefined
   private closed = false
   private scheduled = false
   private readonly presentations = new Map<Fiber, { auto?: boolean }>()
@@ -232,7 +323,127 @@ export class SettingsForms extends Service {
     const ctx = ownerContext
     ctx.effect(() => () => { this.closed = true })
     ctx.on('app-boot/config-reload', () => { this.invalidate() })
+    ctx.on('workspace/access-scope-changed', () => {
+      void this.applyActiveScope().catch((error: unknown) => { ctx.logger.warn('settings: account-scoped configuration refresh failed', error) })
+    })
     void ctx[Context.root].loader.await().then(() => this.importLegacyDocument()).catch((error: unknown) => { ctx.logger.error(error) })
+  }
+
+  private get scopeStorePath(): string {
+    return join(this.ownerContext.profileContext.dir, 'settings-scopes.json')
+  }
+
+  private currentScope(): SettingsScope {
+    const account: unknown = this.ctx.get('uouoAccount')
+    if (!isSettingsAccountProvider(account)) return { kind: 'global' }
+    let invocation: Parameters<typeof principalOf>[0]
+    try {
+      invocation = this.ctx.invocation
+    } catch (error: unknown) {
+      // Trees without a Typert Remote service never register the invocation accessor.
+      void error
+      invocation = undefined
+    }
+    const principal = principalOf(invocation)
+    if (principal === undefined) {
+      const owner = account.activeOwnerScope()
+      if (owner === undefined) return { kind: 'global' }
+      if (owner.userId.length === 0 || owner.origin.length === 0) return { kind: 'none' }
+      return { kind: 'scoped', key: settingsScopeKey(owner), owner }
+    }
+    const kind: unknown = Reflect.get(principal, 'kind')
+    if (kind !== 'uouowork-user') return { kind: 'none' }
+    const userId: unknown = Reflect.get(principal, 'userId')
+    if (typeof userId !== 'string' || userId.length === 0) return { kind: 'none' }
+    const tenant = account.activeTenantForUser(userId)
+    if (tenant === undefined || tenant.tenantId.length === 0 || tenant.origin.length === 0) return { kind: 'none' }
+    const owner = { userId, tenantId: tenant.tenantId, origin: tenant.origin }
+    return { kind: 'scoped', key: settingsScopeKey(owner), owner }
+  }
+
+  private ensureScopeStore(): SettingsScopeStore {
+    if (this.scopeStore !== undefined) return this.scopeStore
+    if (existsSync(this.scopeStorePath)) {
+      try {
+        const parsed = parseSettingsScopeStore(JSON.parse(readFileSync(this.scopeStorePath, 'utf8')))
+        if (parsed !== undefined) {
+          this.scopeStore = parsed
+          return parsed
+        }
+        this.ownerContext.logger.warn('settings: ignoring malformed per-account settings scope file')
+      } catch (error: unknown) {
+        this.ownerContext.logger.warn('settings: failed to read per-account settings scope file', error)
+      }
+    }
+    const baseline: Record<string, Record<string, unknown>> = {}
+    for (const { entry, override } of this.ownerContext.configEditor.configuration()) {
+      const schema = this.schema(entry)
+      if (schema === undefined || entry.fiber === undefined || entry.fiber.runtime === null
+        || entry.fiber.state !== FiberState.ACTIVE) continue
+      const form = volatileForm(schema)
+      if (form === undefined) continue
+      baseline[entry.options.id] = projectForm(form, override) as Record<string, unknown>
+    }
+    this.scopeStore = { version: 1, baseline, scopes: {} }
+    this.persistScopeStore(this.scopeStore)
+    return this.scopeStore
+  }
+
+  private persistScopeStore(store: SettingsScopeStore): void {
+    const path = this.scopeStorePath
+    const temp = `${path}.${process.pid}.tmp`
+    writeFileSync(temp, `${JSON.stringify(store, null, 2)}\n`, { mode: 0o600 })
+    renameSync(temp, path)
+  }
+
+  private resolveScopedConfig(entry: Entry, inherited: Record<string, unknown>, section: Record<string, unknown>): unknown {
+    const fiber = entry.fiber
+    if (fiber?.runtime === null || fiber?.runtime === undefined) return mergeLayers(inherited, section)
+    const resolved: unknown = interpolate(fiber.ctx, inherited)
+    return inheritedConfig(fiber.runtime, mergeLayers(resolved, section))
+  }
+
+  private notifyAllScopesChanged(): void {
+    const namespaces = new Set<string>()
+    for (const map of this.revisions.values()) {
+      for (const [ns, row] of map) {
+        if (row.raw !== undefined) namespaces.add(ns)
+      }
+    }
+    for (const ns of namespaces) {
+      for (const map of this.revisions.values()) {
+        const row = map.get(ns)
+        if (row !== undefined) this.ownerContext.emit('settings/document-updated', row.ns, row.revision)
+      }
+    }
+  }
+
+  /** Re-apply the signed-in Host owner's stored settings to live volatile plugin references. */
+  private async applyActiveScope(): Promise<void> {
+    const account: unknown = this.ownerContext.get('uouoAccount')
+    if (!isSettingsAccountProvider(account)) return
+    if (this.scopeStore === undefined && !existsSync(this.scopeStorePath)) return
+    const store = this.ensureScopeStore()
+    const owner = account.activeSettingsScope?.() ?? account.activeOwnerScope()
+    const key = owner !== undefined && owner.userId.length > 0 && owner.origin.length > 0
+      ? settingsScopeKey(owner) : undefined
+    for (const { entry, inherited } of this.ownerContext.configEditor.configuration()) {
+      const schema = this.schema(entry)
+      if (schema === undefined || entry.fiber === undefined || entry.fiber.runtime === null
+        || entry.fiber.state !== FiberState.ACTIVE) continue
+      const form = volatileForm(schema)
+      if (form === undefined) continue
+      const ns = entry.options.id
+      const targetSection = (key === undefined ? undefined : store.scopes[key]?.[ns]) ?? store.baseline[ns] ?? {}
+      const desired = projectForm(form, plainConfig(this.resolveScopedConfig(entry, inherited, targetSection))) as Record<string, unknown>
+      const current = projectForm(form, plainConfig(entry.fiber.effectiveConfig)) as Record<string, unknown>
+      if (isDeepStrictEqual(current, desired)) continue
+      await this.ownerContext.configEditor.edit(entry, (raw, inheritedRaw) => {
+        const next = projectForm(form, plainConfig(this.resolveScopedConfig(entry, inheritedRaw, targetSection))) as Record<string, unknown>
+        return mergeLayers(stripVolatileFields(raw, form, schema), next) as Record<string, unknown>
+      })
+    }
+    this.notifyAllScopesChanged()
   }
 
   /** Move the sections of the removed `settings.yaml` into the active profile once the Loader has settled every entry.
@@ -302,41 +513,92 @@ export class SettingsForms extends Service {
    * @returns Forms keyed by unique profile entry ids.
    */
   describe(options?: SettingsDescribeOptions): SettingsDescriptor[] {
+    return this.describeWithScope(this.currentScope(), options)
+  }
+
+  /**
+   * Resolve the account-scope storage key for the current Remote invocation.
+   * @returns canonical scope key, or undefined outside an account-scoped invocation.
+   */
+  accountScopeKey(): string | undefined {
+    const scope = this.currentScope()
+    return scope.kind === 'scoped' ? scope.key : undefined
+  }
+
+  /**
+   * Resolve one namespace's effective volatile form value for a stored account scope.
+   * @param ns - plugin profile entry id.
+   * @param scopeKey - canonical account scope key.
+   * @returns projected form values for that scope, or undefined when the entry is unavailable.
+   */
+  accountScopeSection(ns: string, scopeKey: string): Record<string, unknown> | undefined {
+    const row = this.ownerContext.configEditor.configuration().find(({ entry }) => entry.options.id === ns)
+    if (row === undefined) return undefined
+    const { entry, inherited } = row
+    if (entry.fiber === undefined || entry.fiber.runtime === null || entry.fiber.state !== FiberState.ACTIVE) return undefined
+    const schema = this.schema(entry)
+    if (schema === undefined) return undefined
+    const form = volatileForm(schema)
+    if (form === undefined) return undefined
+    const store = this.ensureScopeStore()
+    const target = store.scopes[scopeKey]?.[ns] ?? store.baseline[ns] ?? {}
+    return projectForm(form, plainConfig(this.resolveScopedConfig(entry, inherited, target))) as Record<string, unknown>
+  }
+
+  private describeWithScope(scope: SettingsScope, options?: SettingsDescribeOptions): SettingsDescriptor[] {
     const active = new Set<string>()
+    const scopeKey = scope.kind === 'scoped' ? scope.key : ''
+    let revisions = this.revisions.get(scopeKey)
+    if (revisions === undefined) {
+      revisions = new Map()
+      this.revisions.set(scopeKey, revisions)
+    }
+    const store = scope.kind === 'scoped' ? this.ensureScopeStore() : undefined
     const descriptors = this.ownerContext.configEditor.configuration().flatMap(({ entry, inherited, override }) => {
       const schema = this.schema(entry)
       if (schema === undefined || entry.fiber === undefined
         || entry.fiber.runtime === null || entry.fiber.state !== FiberState.ACTIVE) return []
       const form = volatileForm(schema)
       if (form === undefined) return []
-      active.add(entry.id)
-      const raw = JSON.stringify([entry.fiber.uid, schema.toJSON(), entry.options.config ?? {}])
+      const ns = entry.options.id
+      active.add(ns)
+      const effectiveUser = store === undefined
+        ? undefined
+        : (scope.kind === 'scoped' ? store.scopes[scope.key]?.[ns] : undefined) ?? store.baseline[ns] ?? {}
+      const userValue = effectiveUser === undefined ? undefined : projectForm(form, effectiveUser)
+      const raw = JSON.stringify([entry.fiber.uid, schema.toJSON(), entry.options.config ?? {},
+        scope.kind === 'scoped' ? scope.key : scope.kind, effectiveUser])
       const autoGenerate = this.presentations.get(entry.fiber.ctx.fiber)?.auto ?? true
-      const previous = this.revisions.get(entry.id)
+      const previous = revisions.get(ns)
       const revision = previous === undefined ? 0 : previous.revision + Number(previous.raw !== raw)
-      this.revisions.set(entry.id, { raw, revision, ns: entry.options.id as SettingsNamespace, autoGenerate })
+      revisions.set(ns, { raw, revision, ns: ns as SettingsNamespace, autoGenerate })
       if (previous?.raw !== raw || previous.autoGenerate !== autoGenerate) {
-        this.ownerContext.emit('settings/document-updated', entry.options.id as SettingsNamespace, revision)
+        this.ownerContext.emit('settings/document-updated', ns as SettingsNamespace, revision)
       }
-      const value = projectForm(form, plainConfig(entry.fiber.effectiveConfig))
+      const value = scope.kind === 'global'
+        ? projectForm(form, plainConfig(entry.fiber.effectiveConfig))
+        : scope.kind === 'none'
+          ? projectForm(form, plainConfig(inheritedConfig(entry.fiber.runtime, interpolate(entry.fiber.ctx, inherited))))
+          : projectForm(form, plainConfig(this.resolveScopedConfig(entry, inherited, effectiveUser as Record<string, unknown>)))
       // Inherited layers omit profile fields, so only interpolate and validate them, without the running fiber's config hooks.
       const resolved: unknown = interpolate(entry.fiber.ctx, inherited)
       const base = projectForm(form, plainConfig(inheritedConfig(entry.fiber.runtime, resolved)))
-      const user = projectForm(form, override)
+      const user = scope.kind === 'none' ? {}
+        : userValue === undefined ? projectForm(form, override) : userValue
       const redacted = redactSecrets(form as z<never>, value)
       return [{
         autoGenerate,
-        ns: entry.options.id as SettingsNamespace, schema: form.toJSON(), revision, applies: 'live' as const,
+        ns: ns as SettingsNamespace, schema: form.toJSON(), revision, applies: 'live' as const,
         value: options?.redactSecrets ? redacted.value : value,
         base: options?.redactSecrets ? redactSecrets(form as z<never>, base).value : base,
         user: options?.redactSecrets ? redactSecrets(form as z<never>, user).value : user,
         ...options?.redactSecrets ? { secrets: redacted.secrets } : {},
       }]
     })
-    for (const [id, previous] of this.revisions) {
+    for (const [id, previous] of revisions) {
       if (active.has(id) || previous.raw === undefined) continue
       const revision = previous.revision + 1
-      this.revisions.set(id, { ...previous, raw: undefined, revision })
+      revisions.set(id, { ...previous, raw: undefined, revision })
       this.ownerContext.emit('settings/document-updated', previous.ns, revision)
     }
     return descriptors
@@ -382,6 +644,8 @@ export class SettingsForms extends Service {
     change: (current: Record<string, unknown>, base: Record<string, unknown>, schema: z) => Record<string, unknown>,
     expected?: number, paths: readonly (readonly string[])[] = [],
   ): Promise<void> {
+    const scope = this.currentScope()
+    if (scope.kind === 'none') throw new Error('Settings require an active Uouo Work account tenant')
     const entry = this.ownerContext.configEditor.entries().find(row => row.options.id === ns)
     const schema = entry === undefined ? undefined : this.schema(entry)
     if (entry === undefined || schema === undefined) throw new Error(`No configurable plugin entry "${ns}"`)
@@ -390,8 +654,33 @@ export class SettingsForms extends Service {
     for (const path of paths) {
       if (path.length && !isVolatilePath(schema, path)) throw new Error(`Config field "${path.join('.')}" is not volatile`)
     }
+    if (scope.kind === 'scoped') {
+      const store = this.ensureScopeStore()
+      const currentUser = store.scopes[scope.key]?.[ns] ?? store.baseline[ns] ?? {}
+      let nextSection: Record<string, unknown> | undefined
+      await this.ownerContext.configEditor.edit(entry, (raw, inherited) => {
+        const descriptor = this.describeWithScope(scope).find(row => row.ns === ns)
+        if (descriptor === undefined) throw new Error(`Plugin entry "${ns}" is no longer configurable`)
+        if (expected !== undefined && descriptor.revision !== expected) {
+          throw new SettingsConflictError(ns as SettingsNamespace, expected, descriptor.revision)
+        }
+        const base = projectForm(form, inherited) as Record<string, unknown>
+        const current = mergeLayers(base, currentUser) as Record<string, unknown>
+        const next = cloneJsonShaped(change(current, base, schema))
+        validateVolatilePaths(next, form, schema)
+        nextSection = next
+        return mergeLayers(stripVolatileFields(raw, form, schema), next) as Record<string, unknown>
+      })
+      if (nextSection !== undefined) {
+        const sections = store.scopes[scope.key] ??= {}
+        sections[ns] = nextSection
+        this.persistScopeStore(store)
+      }
+      this.describeWithScope(scope)
+      return
+    }
     await this.ownerContext.configEditor.edit(entry, (raw, inherited) => {
-      const descriptor = this.describe().find(row => row.ns === ns)
+      const descriptor = this.describeWithScope(scope).find(row => row.ns === ns)
       if (descriptor === undefined) throw new Error(`Plugin entry "${ns}" is no longer configurable`)
       if (expected !== undefined && descriptor.revision !== expected) {
         throw new SettingsConflictError(ns as SettingsNamespace, expected, descriptor.revision)
@@ -399,30 +688,10 @@ export class SettingsForms extends Service {
       const current = projectForm(form, raw) as Record<string, unknown>
       const base = projectForm(form, inherited) as Record<string, unknown>
       const next = cloneJsonShaped(change(current, base, schema))
-      const validatePaths = (value: Record<string, unknown>, node: z, path: string[] = []): void => {
-        for (const [key, child] of Object.entries(value)) {
-          const target = [...path, key]
-          if (isVolatilePath(schema, target)) continue
-          const fields = node.dict as Record<string, z>
-          const field = Object.hasOwn(fields, key) ? fields[key] : undefined
-          if (isPlainObject(child) && field !== undefined) validatePaths(child, field, target)
-          else throw new Error(`Config field "${target.join('.')}" is not volatile`)
-        }
-      }
-      validatePaths(next, form)
-      const strip = (value: Record<string, unknown>, node: z, path: string[] = []): Record<string, unknown> => {
-        if (isVolatilePath(schema, path)) return {}
-        const result = { ...value }
-        for (const [key, field] of Object.entries(node.dict as Record<string, z>)) {
-          const target = [...path, key]
-          if (isVolatilePath(schema, target)) Reflect.deleteProperty(result, key)
-          else if (isPlainObject(result[key])) result[key] = strip(result[key], field, target)
-        }
-        return result
-      }
-      return mergeLayers(strip(raw, form), next) as Record<string, unknown>
+      validateVolatilePaths(next, form, schema)
+      return mergeLayers(stripVolatileFields(raw, form, schema), next) as Record<string, unknown>
     })
-    this.describe()
+    this.describeWithScope(scope)
   }
 
   private schema(entry: Entry): z | undefined {

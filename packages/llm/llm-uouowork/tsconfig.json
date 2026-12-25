@@ -12,6 +12,6 @@
     { "path": "../../attachment/attachment" },
     { "path": "../../util/brand" },
     { "path": "../llm" },
-    { "path": "../../account/uouowork-account" }
+    { "path": "../../account/uouowork-account/tsconfig.host.json" }
   ]
 }

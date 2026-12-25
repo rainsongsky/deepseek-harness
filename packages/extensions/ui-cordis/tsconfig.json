@@ -18,6 +18,9 @@
       "path": "../cordis-client-runner"
     },
     {
+      "path": "../../api/remote-access/tsconfig.client.json"
+    },
+    {
       "path": "../../api/remotes/tsconfig.client.json"
     },
     {

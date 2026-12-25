@@ -177,7 +177,29 @@ function rerender(b: ReturnType<typeof mount>, overrides: Partial<WorkspaceBrows
   b.view.rerender(<WorkspaceBrowser {...b.props} />)
 }
 
+/** Toggle a Workspace disclosure without activating the Workspace itself. */
+function toggleWorkspace(name: string): void {
+  const row = screen.getByText(name).closest<HTMLElement>('[role="treeitem"]')
+  if (row === null) throw new Error(`Workspace tree row for ${name} is unavailable`)
+  const expanded = row.getAttribute('aria-expanded') === 'true'
+  fireEvent.click(within(row).getByRole('button', {
+    name: t(expanded ? 'actions.collapseWorkspace' : 'actions.expandWorkspace', { name }),
+  }))
+}
+
 describe('WorkspaceBrowser', () => {
+  it('starts a Session in the clicked Workspace row', () => {
+    const startSession = vi.fn()
+    mount({
+      useWorkspaces: hook(workspaceState([workspace('default', [], '默认工作区')])),
+      startSession,
+    })
+
+    fireEvent.click(screen.getByText('默认工作区'))
+
+    expect(startSession).toHaveBeenCalledExactlyOnceWith(wid('default'))
+  })
+
   it.each(['workspace', 'flat', 'ungrouped'] as const)('passes the standard menu factory through the %s list', (mode) => {
     const preferences = createWorkspaceViewStore().create()
     preferences.actions.setGroupBy(mode === 'flat' ? 'flat' : 'workspace')
@@ -324,7 +346,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState([summary('current', 1)], { main: sid('current') })),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['current'])])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     const current = screen.getByText('current').closest('[role="treeitem"]')
     expect(current?.getAttribute('aria-selected')).toBe('false')
     fireEvent.click(screen.getByRole('button', { name: '搜索会话' }))
@@ -564,7 +586,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState([summary('kept', 2), summary('stored', 1)])),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['kept', 'stored'])], [sid('stored')])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     expect(screen.getByText('kept')).toBeTruthy()
     expect(screen.queryByText('stored')).toBeNull()
 
@@ -579,7 +601,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState([summary('kept', 2), summary('stored', 1)])),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['kept', 'stored'])], [sid('stored')])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     const pick = (name: string) => {
       fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
       fireEvent.click(screen.getByRole('menuitem', { name }))
@@ -643,7 +665,7 @@ describe('WorkspaceBrowser', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '查看其他会话' }))
     expect(b.store.getSnapshot().archivedFilter).toBe('default')
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     expect(screen.getByText('kept')).toBeTruthy()
     expect(screen.queryByText('暂无已归档会话')).toBeNull()
   })
@@ -679,7 +701,7 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook(workspaceState([workspace('alpha', ['kept', 'stored'])], [sid('stored')])),
     }
     const b = mount(seats)
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '全部对话（显示已归档）' }))
     expect(b.store.getSnapshot().archivedFilter).toBe('show')
@@ -709,7 +731,7 @@ describe('WorkspaceBrowser', () => {
     choose('按工作区树')
     expect(b.store.getSnapshot().groupBy).toBe('workspace-tree')
     expect(within(parentSection()).getByText('Child')).toBeTruthy()
-    fireEvent.click(screen.getByText('Projects'))
+    toggleWorkspace('Projects')
     expect(screen.queryByText('Child')).toBeNull()
     choose('按工作区')
     expect(screen.getByText('Child')).toBeTruthy()
@@ -720,7 +742,7 @@ describe('WorkspaceBrowser', () => {
     const restored = mount({ useWorkspaces: workspaces, useSessions: sessions })
     expect(restored.store.getSnapshot().groupBy).toBe('workspace-tree')
     expect(screen.queryByText('Child')).toBeNull()
-    fireEvent.click(screen.getByText('Projects'))
+    toggleWorkspace('Projects')
     expect(within(parentSection()).getByText('Child')).toBeTruthy()
     choose('单列表')
     expect(screen.queryByText('Projects')).toBeNull()
@@ -777,18 +799,18 @@ describe('WorkspaceBrowser', () => {
     ])
   })
 
-  it('expands a group on click and opens a session row', () => {
+  it('expands a group from its disclosure control and opens a session row', () => {
     const open = vi.fn()
     mount({
       useSessions: hook(sessionState([summary('alpha-s', 1)])),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['alpha-s'])])),
       open,
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     fireEvent.click(screen.getByText('alpha-s'))
     expect(open).toHaveBeenCalledWith(sid('alpha-s'))
     // Collapse hides the row again.
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     expect(screen.queryByText('alpha-s')).toBeNull()
   })
 
@@ -801,7 +823,7 @@ describe('WorkspaceBrowser', () => {
       requestSessionRename,
       open,
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     fireEvent.mouseDown(screen.getByText('Alpha session'), { detail: 1 })
     fireEvent.mouseDown(screen.getByText('Alpha session'), { detail: 2 })
     fireEvent.doubleClick(screen.getByText('Alpha session'))
@@ -827,7 +849,7 @@ describe('WorkspaceBrowser', () => {
       renderSlot,
     })
     expect(rendered).not.toHaveBeenCalledWith('sidebar.workspaces.session.menu.item', expect.anything())
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     const owner = { sessionId: sid('alpha-s'), displayTitle: 'alpha-s' }
     expect(rendered).not.toHaveBeenCalledWith('sidebar.workspaces.session.menu.item', owner)
     expect(rendered).toHaveBeenCalledWith('sidebar.workspaces.session.row.action', owner)
@@ -843,7 +865,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState(items)),
       useWorkspaces: hook(workspaceState([workspace('alpha', items.map(item => item.id))])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     for (const item of items.slice(0, 5)) expect(screen.getByText(item.displayTitle)).toBeTruthy()
     expect(screen.queryByText('session-6')).toBeNull()
     expect(screen.queryByText('session-7')).toBeNull()
@@ -853,9 +875,9 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByText('session-7')).toBeTruthy()
     expect(screen.getByRole('button', { name: '收起' })).toBeTruthy()
 
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     expect(b.store.getSnapshot().groupExpansion).toEqual({ alpha: false })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     expect(b.store.getSnapshot().groupExpansion).toEqual({ alpha: true })
     expect(screen.queryByText('session-6')).toBeNull()
     expect(screen.getByRole('button', { name: '展开其余 2 个会话' })).toBeTruthy()
@@ -875,7 +897,7 @@ describe('WorkspaceBrowser', () => {
       expect(screen.getAllByRole('treeitem').map(row => within(row).getByText(/^(alpha|session-\d+)$/u).textContent))
         .toEqual(['alpha', ...items.slice(0, count).map(item => item.displayTitle)])
     }
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     expectVisible(5)
     rerender(b, { useSessionStatus: status('session-9', { running: true }) })
     expectVisible(9)
@@ -883,8 +905,8 @@ describe('WorkspaceBrowser', () => {
     rerender(b, { useSessionStatus: status('session-9', {}) })
     expectVisible(9)
 
-    fireEvent.click(screen.getByText('alpha'))
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
+    toggleWorkspace('alpha')
     expectVisible(5)
     rerender(b, { useSessionStatus: status('session-7', {
       pendingInteraction: { key: 'question:1', kind: 'plan-review', sessionId: sid('session-7') } as SessionPendingInteraction,
@@ -904,7 +926,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState(items)),
       useWorkspaces: hook(workspaceState([workspace('alpha', items.map(item => item.id))])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     const running = (value: boolean) => hook<SessionStatusSnapshot>(new Map([[sid('session-9'), {
       running: value, pendingInteraction: undefined, completionUnread: false, completionFailed: false,
     }]]))
@@ -927,7 +949,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState(items)),
       useWorkspaces: hook(workspaceState([workspace('alpha', items.map(item => item.id))])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     const running = (...ids: string[]) => hook<SessionStatusSnapshot>(new Map(ids.map(id => [sid(id), {
       running: true, pendingInteraction: undefined, completionUnread: false, completionFailed: false,
     }])))
@@ -980,7 +1002,7 @@ describe('WorkspaceBrowser', () => {
       })),
       useWorkspaces: hook(workspaceState([workspace('alpha', items.map(item => item.id))])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     expect(screen.getByText('session-7')).toBeTruthy()
     expect(screen.queryByText('session-8')).toBeNull()
     expect(screen.queryByText('child')).toBeNull()
@@ -998,7 +1020,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState(items, withBlank ? { main: blank.id } : {})),
       useWorkspaces: hook(workspaceState([workspace('alpha', items.map(item => item.id))])),
     })
-    if (!withBlank) fireEvent.click(screen.getByText('alpha'))
+    if (!withBlank) toggleWorkspace('alpha')
     const expectVisible = (count: number) => {
       for (const [index, item] of ordinary.entries()) {
         expect(screen.queryByText(item.displayTitle) !== null).toBe(index < count)
@@ -1043,8 +1065,8 @@ describe('WorkspaceBrowser', () => {
         workspace('beta', beta.map(item => item.id)),
       ])),
     })
-    fireEvent.click(screen.getByText('alpha'))
-    fireEvent.click(screen.getByText('beta'))
+    toggleWorkspace('alpha')
+    toggleWorkspace('beta')
     fireEvent.click(screen.getByRole('button', { name: '展开其余 12 个会话' }))
     expect(screen.getByText('alpha-10')).toBeTruthy()
     expect(screen.queryByText('alpha-11')).toBeNull()
@@ -1052,8 +1074,8 @@ describe('WorkspaceBrowser', () => {
     fireEvent.click(screen.getByRole('button', { name: '展开其余 6 个会话' }))
     expect(screen.getByText('beta-10')).toBeTruthy()
     expect(screen.queryByText('beta-11')).toBeNull()
-    fireEvent.click(screen.getByText('alpha'))
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
+    toggleWorkspace('alpha')
     expect(screen.queryByText('alpha-6')).toBeNull()
     expect(screen.getByRole('button', { name: '展开其余 12 个会话' })).toBeTruthy()
     expect(screen.getByText('beta-10')).toBeTruthy()
@@ -1158,7 +1180,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(initial),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['two', 'one'])])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '最近更新' }))
     await waitFor(() => {
@@ -1216,7 +1238,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState([summary('kept-s', 2), summary('gone-s', 1)])),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['kept-s', 'gone-s'])])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     expect(screen.getByText('gone-s')).toBeTruthy()
 
     // The archive-set echo hides the row in grouped and flat modes.
@@ -1310,7 +1332,7 @@ describe('WorkspaceBrowser', () => {
       notifyArchivedNotOpenable,
     })
     act(() => { b.store.actions.setArchivedFilter(filter) })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     fireEvent.click(screen.getByText('gone'))
     expect(open).not.toHaveBeenCalled()
     expect(notifyArchivedNotOpenable).toHaveBeenCalledOnce()
@@ -1368,10 +1390,11 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState([parent, child])),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['parent-s', 'child-s'])])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     expect(screen.getByText('child-s')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /展开|收起/ })).toBeNull()
-    expect(screen.getByText('child-s').closest('[role="treeitem"]')?.getAttribute('draggable')).toBe('true')
+    const childRow = screen.getByText('child-s').closest('[role="treeitem"]')
+    expect(childRow?.getAttribute('aria-expanded')).toBeNull()
+    expect(childRow?.getAttribute('draggable')).toBe('true')
   })
 
   it('expands the target group before starting a session from its ＋', () => {
@@ -1413,7 +1436,7 @@ describe('WorkspaceBrowser', () => {
     // expansion list unchanged (no duplicate key, group still open).
     rerender(b, { useSessions: hook({ ...first, main: sid('b') }) })
     expect(screen.getByText('b')).toBeTruthy()
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     expect(screen.queryByText('b')).toBeNull()
   })
 
@@ -1709,8 +1732,8 @@ describe('WorkspaceBrowser', () => {
     expect(scrollIntoView.mock.instances.at(-1)).toBe(screen.getByText('session-11').closest('[role="treeitem"]'))
     fireEvent.click(screen.getByRole('button', { name: '展开其余 6 个会话' }))
     expect(screen.getByText('session-16')).toBeTruthy()
-    fireEvent.click(screen.getByText('alpha'))
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
+    toggleWorkspace('alpha')
     expect(screen.queryByText('session-6')).toBeNull()
     expect(screen.getByRole('button', { name: '展开其余 12 个会话' })).toBeTruthy()
   })
@@ -2116,7 +2139,7 @@ describe('WorkspaceBrowser', () => {
       ])),
       insertWorkspaceBefore,
     })
-    fireEvent.click(screen.getByText('beta'))
+    toggleWorkspace('beta')
     const source = screen.getByText('tail').closest('[role="treeitem"]') as HTMLElement
     let targetSection = screen.getByText('beta').closest('[role="treeitem"]')?.parentElement as HTMLElement
     while (targetSection.parentElement?.getAttribute('role') !== 'tree') {
@@ -2188,7 +2211,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessions),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two', 'three'])])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     const rows = screen.getAllByRole('treeitem').slice(1) // drop the group header
     const [one, , three] = rows as [HTMLElement, HTMLElement, HTMLElement]
     three.getBoundingClientRect = () => ({
@@ -2226,7 +2249,7 @@ describe('WorkspaceBrowser', () => {
         [workspace('alpha', ['one', 'two', 'three', 'four'])], [], [sid('one'), sid('two')],
       )),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     expect(screen.getAllByRole('treeitem').slice(1).map(row => row.textContent)).toEqual([
       expect.stringContaining('one'), expect.stringContaining('two'),
       expect.stringContaining('three'), expect.stringContaining('four'),
@@ -2264,7 +2287,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessions),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two'])], [], [sid('one')])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     const one = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
     const two = screen.getByText('two').closest('[role="treeitem"]') as HTMLElement
     for (const row of [one, two]) {
@@ -2297,7 +2320,7 @@ describe('WorkspaceBrowser', () => {
         [workspace('alpha', ['one', 'two', 'three'])], [], [sid('one'), sid('two')],
       )),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     const before = b.store.getSnapshot().sessionOrderByAccount.alpha
     const markTarget = (): HTMLElement => {
       const two = screen.getByText('two').closest('[role="treeitem"]') as HTMLElement
@@ -2419,7 +2442,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessions),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two'])])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     const one = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
     fireEvent.dragStart(one, { dataTransfer: dragData() })
     // The host dropped "one" from the workspace account while the drag is in
@@ -2439,7 +2462,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessions),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two'])])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     const [one, two] = screen.getAllByRole('treeitem').slice(1) as [HTMLElement, HTMLElement]
     two.getBoundingClientRect = () => ({
       top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34, x: 0, y: 150, toJSON: () => ({}),
@@ -2463,7 +2486,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState([summary('one', 2), summary('two', 1)])),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two'])])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     const [one, two] = screen.getAllByRole('treeitem').slice(1) as [HTMLElement, HTMLElement]
     two.getBoundingClientRect = () => ({
       top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34, x: 0, y: 150, toJSON: () => ({}),
@@ -2483,7 +2506,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessionState([summary('one', 2), summary('two', 1)])),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two'])])),
     })
-    fireEvent.click(screen.getByText('alpha'))
+    toggleWorkspace('alpha')
     const [one, two] = screen.getAllByRole('treeitem').slice(1) as [HTMLElement, HTMLElement]
     const rect = () => ({
       top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34, x: 0, y: 150, toJSON: () => ({}),
@@ -2717,18 +2740,18 @@ describe('Workspace tree grouping', () => {
         { ...child, sessionIds: childItems.map(item => item.id) },
       ])),
     })
-    fireEvent.click(screen.getByText('Child'))
+    toggleWorkspace('Child')
     fireEvent.click(within(section('Child')).getByRole('button', { name: '展开其余 2 个会话' }))
     fireEvent.click(within(section('Projects')).getAllByRole('button', { name: '展开其余 2 个会话' })[0]!)
     expect(screen.getByText('child-7')).toBeTruthy()
     expect(screen.getByText('root-7')).toBeTruthy()
-    fireEvent.click(screen.getByText('Child'))
-    fireEvent.click(screen.getByText('Child'))
+    toggleWorkspace('Child')
+    toggleWorkspace('Child')
     expect(screen.queryByText('child-6')).toBeNull()
     expect(screen.getByText('root-7')).toBeTruthy()
     fireEvent.click(within(section('Child')).getByRole('button', { name: '展开其余 2 个会话' }))
-    fireEvent.click(screen.getByText('Projects'))
-    fireEvent.click(screen.getByText('Projects'))
+    toggleWorkspace('Projects')
+    toggleWorkspace('Projects')
     expect(screen.queryByText('root-6')).toBeNull()
     expect(screen.queryByText('child-6')).toBeNull()
   })
@@ -2743,14 +2766,14 @@ describe('Workspace tree grouping', () => {
         { ...child, sessionIds: childItems.map(item => item.id) },
       ])),
     })
-    fireEvent.click(screen.getByText('Child'))
-    fireEvent.click(screen.getByText('Projects'))
+    toggleWorkspace('Child')
+    toggleWorkspace('Projects')
     const status = (running: boolean) => hook<SessionStatusSnapshot>(new Map([[sid('child-8'), {
       running, pendingInteraction: undefined, completionUnread: false, completionFailed: false,
     }]]))
     rerender(b, { useSessionStatus: status(true) })
     rerender(b, { useSessionStatus: status(false) })
-    fireEvent.click(screen.getByText('Projects'))
+    toggleWorkspace('Projects')
     expect(screen.getByText('child-5')).toBeTruthy()
     expect(screen.queryByText('child-6')).toBeNull()
     expect(screen.queryByText('child-8')).toBeNull()
@@ -2769,7 +2792,7 @@ describe('Workspace tree grouping', () => {
     expect(within(section('Projects')).getByText('root-session')).toBeTruthy()
     expect(within(section('Team')).getByText('team-session')).toBeTruthy()
     expect(screen.getAllByText('Child')).toHaveLength(1)
-    fireEvent.click(screen.getByText('Child'))
+    toggleWorkspace('Child')
     expect(within(section('Child')).getByText('child-session')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '在“Projects”中新建会话' }))
     expect(b.props.startSession).toHaveBeenCalledWith(root.workspaceId)
@@ -2780,12 +2803,12 @@ describe('Workspace tree grouping', () => {
 
   it('restores collapsed ancestors and keeps the flat view independent', () => {
     const b = mount({ useWorkspaces: hook(workspaceState([root, team, child])) })
-    fireEvent.click(screen.getByText('Projects'))
+    toggleWorkspace('Projects')
     expect(screen.queryByText('Team')).toBeNull()
     b.view.unmount()
     const restored = mount({ useWorkspaces: b.props.useWorkspaces })
     expect(screen.queryByText('Child')).toBeNull()
-    fireEvent.click(screen.getByText('Projects'))
+    toggleWorkspace('Projects')
     expect(screen.getByText('Child')).toBeTruthy()
     act(() => { restored.store.actions.setGroupBy('flat') })
     expect(screen.queryByText('Projects')).toBeNull()
@@ -2841,7 +2864,7 @@ describe('Workspace tree grouping', () => {
 
   it('keeps a saved ancestor collapse and highlights the current descendant', () => {
     const b = mount({ useWorkspaces: hook(workspaceState([root, team, child])) })
-    fireEvent.click(screen.getByText('Projects'))
+    toggleWorkspace('Projects')
     rerender(b, {
       useSessions: hook(sessionState([summary('child-session', 1)], { main: sid('child-session') })),
     })

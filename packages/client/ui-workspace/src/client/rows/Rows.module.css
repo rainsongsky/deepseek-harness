@@ -153,13 +153,39 @@
 }
 
 
-/* Project leading slot: folder by default, expand arrow on row hover. */
-.projectRow .chevron { display: none; }
-@media (hover: hover) {
-  .projectRow:hover .chevron { display: inline-flex; }
-
-  .projectRow:hover .folder { display: none; }
+/* One leading slot holds the folder or the separate Workspace disclosure control. */
+.folderSlot {
+  position: relative;
 }
+
+.folderGlyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 1;
+}
+
+.chevronButton {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ungroupedChevron { display: none; }
+
+@media (hover: hover) {
+  .projectRow:hover .folderGlyph { opacity: 0; }
+  .projectRow:hover .chevronButton { opacity: 1; pointer-events: auto; }
+  .projectRow:hover .ungroupedChevron { display: inline-flex; }
+}
+
+.projectRow:focus-within .folderGlyph { opacity: 0; }
+.projectRow:focus-within .chevronButton { opacity: 1; pointer-events: auto; }
+.projectRow:focus-within .ungroupedChevron { display: inline-flex; }
 
 /* Expand arrow (filled triangle): points right closed, rotates to point down open. */
 .arrow {
@@ -270,6 +296,10 @@
   }
 }
 
+.projectRow:focus-within .rowActions {
+  display: inline-flex;
+}
+
 .projectRow.menuOpen .rowActions {
   display: inline-flex;
 }
@@ -324,6 +354,10 @@
 }
 
 @media (hover: none) {
+  .folderGlyph { opacity: 0; }
+  .chevronButton { opacity: 1; pointer-events: auto; }
+  .ungroupedChevron { display: inline-flex; }
+
   .projectRow .rowActions,
   .searchResultRow .rowActions,
   .sessionRow .rowActions {
@@ -477,7 +511,7 @@
 
 /* Chevrons ride the caption grey (#ADB2B8); the folder glyph stays one step
    darker (tertiary, #81858C) per the cell spec. */
-.chevron {
+.chevronButton {
   color: var(--dsw-alias-label-caption);
 }
 

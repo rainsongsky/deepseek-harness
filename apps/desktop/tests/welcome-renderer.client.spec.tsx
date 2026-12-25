@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Welcome } from '../src/client/WelcomePage.tsx'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveDesktopLocale } from '../src/locale.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { UouoAccountSnapshot, UouoLoginAttemptId, UouoUserId } from '@deepseek-ai/dsh-uouowork-account/types'
+import type {
+  UouoAccountSnapshot,
+  UouoHostConnectionId,
+  UouoHostDirectory,
+  UouoLoginAttemptId,
+  UouoTenantId,
+  UouoUserId,
+} from '@deepseek-ai/dsh-uouowork-account/types'
 import type { WelcomeSaveResult, WelcomeNotice } from '../src/welcome-api.ts'
 
 const html = readFileSync(join(import.meta.dirname, '../renderer/welcome.html'), 'utf8')
@@ -20,7 +27,12 @@ function loginAttempt(id: string, phase: NonNullable<UouoAccountSnapshot['attemp
   return { id: brandString<UouoLoginAttemptId>(id), phase }
 }
 
-function mount(language = 'zh-CN', takeNotice = vi.fn<() => Promise<WelcomeNotice | undefined>>().mockResolvedValue(undefined)) {
+function mount(
+  language = 'zh-CN',
+  takeNotice = vi.fn<() => Promise<WelcomeNotice | undefined>>().mockResolvedValue(undefined),
+  initialAccount: UouoAccountSnapshot = accountSnapshot(),
+  initialDirectory: UouoHostDirectory = { hosts: [], activeHostId: null },
+) {
   cleanup()
   const stopAccount = vi.fn()
   const api = {
@@ -29,6 +41,13 @@ function mount(language = 'zh-CN', takeNotice = vi.fn<() => Promise<WelcomeNotic
     analyticsEnabled: async () => true,
     onAccountState: vi.fn((_listener: (state: UouoAccountSnapshot) => void) => stopAccount),
     startSignIn: vi.fn(async (): Promise<UouoAccountSnapshot> => accountSnapshot()),
+    getAccountState: vi.fn(async (): Promise<UouoAccountSnapshot> => initialAccount),
+    getHostDirectory: vi.fn(async (): Promise<UouoHostDirectory> => initialDirectory),
+    getLocalAgentTarget: vi.fn<() => Promise<{ enabled: boolean; activeHostId: UouoHostConnectionId | null }>>()
+      .mockResolvedValue({ enabled: false, activeHostId: null }),
+    openLocalAgent: vi.fn(async () => undefined),
+    openCloudAgent: vi.fn(async () => undefined),
+    openAgentHost: vi.fn(async (_hostId: UouoHostConnectionId) => undefined),
     cancelSignIn: vi.fn(async (): Promise<UouoAccountSnapshot> => accountSnapshot()),
     copySignInLink: vi.fn(async () => undefined),
     ...resolveDesktopLocale(language),
@@ -57,15 +76,108 @@ function mount(language = 'zh-CN', takeNotice = vi.fn<() => Promise<WelcomeNotic
 }
 
 describe('desktop welcome presentation', () => {
-  it.each(['zh-CN', 'en'])('renders the %s entry and API-key step', async (language) => {
+  it.each(['zh-CN', 'en'])('starts on the %s Agent target selector', async (language) => {
     const view = mount(language)
     expect(view.document.documentElement.lang).toBe(language)
     expect(view.document.querySelector('img')!.getAttribute('src')).toBe('assets/welcome-brand.svg')
     await expect(view.copy()).toMatchFileSnapshot(`./expected/welcome/${language}.expected.txt`)
-    fireEvent.click(view.button('#api-key'))
-    expect(view.document.activeElement).toBe(view.input)
-    expect(view.input.type).toBe('password')
-    await expect(view.copy()).toMatchFileSnapshot(`./expected/welcome/${language}-api-key.expected.txt`)
+    expect(view.button('#sign-in').hidden).toBe(false)
+    expect(screen.getByRole('button', { name: /This Desktop|当前 Desktop/u })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Cloud|云端/u })).toBeTruthy()
+  })
+
+  it('keeps local Desktop available while signed out and starts Uouo Work sign-in on request', async () => {
+    const view = mount('en')
+    expect(await screen.findByRole('heading', { name: 'Choose where Agent runs' })).toBeTruthy()
+    expect(view.api.getHostDirectory).not.toHaveBeenCalled()
+    view.api.startSignIn.mockResolvedValue({ ...accountSnapshot(), attempt: loginAttempt('desktop-login', 'waiting') })
+    fireEvent.click(screen.getByRole('button', { name: /Sign in/u }))
+    await waitFor(() => expect(view.api.startSignIn).toHaveBeenCalledOnce())
+    expect(view.document.querySelector<HTMLElement>('#auth-page')!.hidden).toBe(false)
+  })
+
+  it('starts Uouo Work sign-in from the cloud and local targets while signed out', async () => {
+    const view = mount('en')
+    fireEvent.click(screen.getByRole('button', { name: /Cloud/u }))
+    await waitFor(() => expect(view.api.openCloudAgent).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole('button', { name: /This Desktop/u }))
+    await waitFor(() => expect(view.api.openLocalAgent).toHaveBeenCalledOnce())
+    expect(view.api.openAgentHost).not.toHaveBeenCalled()
+  })
+
+  it('offers local Desktop and the tenant cloud Agent after sign-in', async () => {
+    const tenantId = brandString<UouoTenantId>('tenant-1')
+    const hostId = brandString<UouoHostConnectionId>('host-cloud')
+    const signedIn: UouoAccountSnapshot = {
+      status: 'signed-in',
+      user: { id: brandString<UouoUserId>('user-1'), email: 'user@example.test', name: 'User' },
+      tenants: [{ tenantId, name: 'Tenant', status: 'active' }],
+      activeTenantId: tenantId,
+      attempt: null,
+    }
+    const view = mount('en', undefined, signedIn, {
+      hosts: [{ id: hostId, name: 'Cloud runtime', endpoint: 'https://agent.example.test', kind: 'cloud', updatedAt: '2026-12-20T00:00:00.000Z' }],
+      activeHostId: hostId,
+    })
+    expect(await screen.findByRole('heading', { name: 'Choose where Agent runs' })).toBeTruthy()
+    await waitFor(() => expect(view.api.getLocalAgentTarget).toHaveBeenCalledOnce())
+    expect(screen.getByRole('button', { name: /Cloud runtime.*Selected/u })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /This Desktop/u }))
+    await waitFor(() => expect(view.api.openLocalAgent).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole('button', { name: /Cloud runtime/u }))
+    await waitFor(() => expect(view.api.openCloudAgent).toHaveBeenCalledOnce())
+  })
+
+  it('marks the local Desktop as selected when this Desktop owns the Agent placement', async () => {
+    const tenantId = brandString<UouoTenantId>('tenant-local')
+    const cloudId = brandString<UouoHostConnectionId>('host-cloud-local')
+    const signedIn: UouoAccountSnapshot = {
+      status: 'signed-in',
+      user: { id: brandString<UouoUserId>('user-local'), email: 'user@example.test', name: 'User' },
+      tenants: [{ tenantId, name: 'Tenant', status: 'active' }],
+      activeTenantId: tenantId,
+      attempt: null,
+    }
+    const view = mount('en', undefined, signedIn, {
+      hosts: [{ id: cloudId, name: 'Cloud runtime', endpoint: 'https://agent.example.test', kind: 'cloud', updatedAt: '2026-12-20T00:00:00.000Z' }],
+      activeHostId: cloudId,
+    })
+    view.api.getLocalAgentTarget.mockResolvedValue({ enabled: true, activeHostId: cloudId })
+    expect(await screen.findByRole('heading', { name: 'Choose where Agent runs' })).toBeTruthy()
+    await waitFor(() => expect(screen.getByRole('button', { name: /This Desktop.*Selected/u })).toBeTruthy())
+    expect(screen.queryByRole('button', { name: /Cloud runtime.*Selected/u })).toBeNull()
+  })
+
+  it('shows local and linked Agent targets after Uouo Work sign-in completes', async () => {
+    const tenantId = brandString<UouoTenantId>('tenant-after-login')
+    const cloudId = brandString<UouoHostConnectionId>('cloud-after-login')
+    const desktopId = brandString<UouoHostConnectionId>('desktop-after-login')
+    const signedIn: UouoAccountSnapshot = {
+      status: 'signed-in',
+      user: { id: brandString<UouoUserId>('user-after-login'), email: 'user@example.test', name: 'User' },
+      tenants: [{ tenantId, name: 'Tenant', status: 'active' }],
+      activeTenantId: tenantId,
+      attempt: null,
+    }
+    const view = mount('en', undefined, accountSnapshot(), {
+      hosts: [
+        { id: cloudId, name: 'Cloud Agent', endpoint: 'https://cloud.example.test', kind: 'cloud', updatedAt: '2026-12-20T00:00:00.000Z' },
+        { id: desktopId, name: 'Office Desktop', endpoint: 'https://desktop.example.test', kind: 'desktop', updatedAt: '2026-12-20T00:00:00.000Z' },
+      ],
+      activeHostId: cloudId,
+    })
+    await act(async () => { await Promise.resolve() })
+    expect(view.document.querySelector<HTMLElement>('#agent-targets')!.hidden).toBe(false)
+    expect(screen.getByRole('button', { name: /This Desktop/u })).toBeTruthy()
+    view.api.startSignIn.mockResolvedValue({ ...accountSnapshot(), attempt: loginAttempt('waiting-login', 'waiting') })
+    fireEvent.click(view.button('#sign-in'))
+    await waitFor(() => expect(view.document.querySelector<HTMLElement>('#auth-page')!.hidden).toBe(false))
+    view.api.onAccountState.mock.calls[0]![0](signedIn)
+    expect(await screen.findByRole('heading', { name: 'Choose where Agent runs' })).toBeTruthy()
+    await waitFor(() => expect(view.api.getHostDirectory).toHaveBeenCalledOnce())
+    expect(screen.getByRole('button', { name: /This Desktop/u })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Cloud Agent/u })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Office Desktop/u })).toBeTruthy()
   })
 
   it('sends one trimmed key, prevents competing actions, and clears it after saving', async () => {
@@ -172,7 +284,7 @@ it.each(['zh-CN', 'en'])('renders %s failed authorization with manual retry and 
   expect(view.button('#auth-retry').hidden).toBe(false)
   expect(view.button('#auth-api-key').hidden).toBe(false)
   expect(view.api.startSignIn).not.toHaveBeenCalled()
-  await expect(view.copy() + '\n').toMatchFileSnapshot(`./expected/welcome/${language}-failed.expected.txt`)
+  await expect(view.copy()).toMatchFileSnapshot(`./expected/welcome/${language}-failed.expected.txt`)
   fireEvent.click(view.button('#auth-api-key'))
   expect(view.document.querySelector('#auth-page')!.hasAttribute('hidden')).toBe(true)
   expect(view.document.querySelector('#key-form')!.hasAttribute('hidden')).toBe(false)

@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { DEFAULT_LOCAL_CLIENT_TITLE } from '../../../scripts/client-build-environment.ts'
 import { DESKTOP_HOST_PROTOCOL_VERSION } from '../src/host-protocol.ts'
 import type { DesktopRelease } from '../src/release.ts'
 import { developmentRuntimeDirectory, resolveDesktopBuildTarget } from './desktop-build-paths.mjs'
@@ -101,7 +102,7 @@ async function main(): Promise<void> {
   if (!values['skip-build']) {
     await runPackageScript('build:artifacts', REPOSITORY_ROOT, {
       ...process.env,
-      DSH_CLIENT_TITLE: process.env.DSH_CLIENT_TITLE ?? 'uouo.work · DeepSeek Harness',
+      DSH_CLIENT_TITLE: process.env.DSH_CLIENT_TITLE ?? DEFAULT_LOCAL_CLIENT_TITLE,
     })
     await runPackageScript('build', APP_ROOT)
     // Without a C++ toolchain, development uses the consumers' unavailable-addon fallbacks.

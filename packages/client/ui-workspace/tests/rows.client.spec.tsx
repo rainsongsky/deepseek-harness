@@ -345,7 +345,7 @@ describe('workspace browser rows', () => {
     expect(screen.getByText(label)).toBeTruthy()
   })
 
-  it('renders an active Workspace and keeps its create action separate from toggling', () => {
+  it('opens a Workspace from its row and keeps expansion on a separate control', () => {
     const onToggle = vi.fn()
     const onCreate = vi.fn()
     const group: GroupNode = {
@@ -359,11 +359,19 @@ describe('workspace browser rows', () => {
     expect(screen.getByRole('treeitem').getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByRole('button', { name: '在“Project”中新建会话' }).getAttribute('aria-keyshortcuts')).toBe('Control+N')
     expect(screen.getByRole('button', { name: '在“Project”中新建会话' }).querySelector('svg')?.getAttribute('width')).toBe('14')
-    fireEvent.click(screen.getByRole('button', { name: '在“Project”中新建会话' }))
-    expect(onCreate).toHaveBeenCalledOnce()
-    expect(onToggle).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText('Project'))
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(wid('project'))
+    expect(onToggle).not.toHaveBeenCalled()
+    const row = screen.getByRole('treeitem')
+    fireEvent.keyDown(row, { key: 'Enter' })
+    fireEvent.keyDown(row, { key: ' ' })
+    expect(onCreate).toHaveBeenCalledTimes(3)
+    fireEvent.click(screen.getByRole('button', { name: '收起工作区“Project”' }))
     expect(onToggle).toHaveBeenCalledOnce()
+    fireEvent.keyDown(screen.getByRole('button', { name: '收起工作区“Project”' }), { key: 'Enter' })
+    expect(onCreate).toHaveBeenCalledTimes(3)
+    fireEvent.click(screen.getByRole('button', { name: '在“Project”中新建会话' }))
+    expect(onCreate).toHaveBeenCalledTimes(4)
   })
 
   it('renders and opens a selected running Session row', () => {
@@ -655,6 +663,9 @@ describe('workspace browser rows', () => {
     expect(screen.queryByRole('button', { name: '在“Project”中新建会话' })).toBeNull()
     expect(screen.getByRole('treeitem').getAttribute('draggable')).toBe('false')
     expect(screen.getByRole('button', { name: '工作区“Project”的操作' })).toBeTruthy()
+    fireEvent.click(screen.getByText('Project'))
+    expect(props.onToggle).toHaveBeenCalledOnce()
+    expect(props.onCreate).not.toHaveBeenCalled()
     allowed.clear()
     view.rerender(<ProjectRowItem {...props} useWorkspaceAccess={useWorkspaceAccess} />)
     expect(screen.getByRole('button', { name: '工作区“Project”的操作' })).toBeTruthy()
@@ -665,8 +676,10 @@ describe('workspace browser rows', () => {
     }
     view.rerender(<ProjectRowItem {...props} useWorkspaceAccess={useWorkspaceAccess} />)
     expect(screen.getByRole('treeitem').getAttribute('draggable')).toBe('true')
-    fireEvent.click(screen.getByRole('button', { name: '在“Project”中新建会话' }))
+    fireEvent.click(screen.getByText('Project'))
     expect(props.onCreate).toHaveBeenCalledExactlyOnceWith(props.group.workspaceId)
+    fireEvent.click(screen.getByRole('button', { name: '在“Project”中新建会话' }))
+    expect(props.onCreate).toHaveBeenCalledTimes(2)
   })
 
   it('ungrouped bucket offers no New Session and asks no access', () => {
@@ -675,11 +688,14 @@ describe('workspace browser rows', () => {
       sessionCount: 0, expanded: false, containsCurrent: false, sessions: [],
     }
     const useWorkspaceAccess = vi.fn(() => true)
-    render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t}
+    const onToggle = vi.fn()
+    render(<ProjectRowItem group={group} onToggle={onToggle} onCreate={vi.fn()} t={t}
       useWorkspaceAccess={useWorkspaceAccess} />)
     expect(useWorkspaceAccess).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: /新建会话/ })).toBeNull()
     expect(fireEvent.contextMenu(screen.getByRole('treeitem'))).toBe(true)
+    fireEvent.click(screen.getByText('未分组'))
+    expect(onToggle).toHaveBeenCalledOnce()
   })
 
   it('session row drags and renames from its title only while its access snapshot allows each', () => {
@@ -859,7 +875,7 @@ describe('workspace browser rows', () => {
       sessionCount: 0, expanded: false, containsCurrent: false, sessions: [],
     }
     render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
-    expect(screen.queryByRole('button', { name: /工作区/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /工作区“.*”的操作/ })).toBeNull()
   })
 
   it('blank New Session rows carry no menu, no time label, and no hover-card time', () => {

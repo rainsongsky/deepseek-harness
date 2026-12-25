@@ -105,14 +105,17 @@ it('waits for the Desktop handshake and ignores older get, edit, and broadcast r
   expect(f.api.get).toHaveBeenLastCalledWith([])
 })
 
-it.each(['darwin', 'win32', 'linux'])('rejects %s Desktop startup without its native keyboard bridge', (platform) => {
+it.each(['darwin', 'win32', 'linux'])('uses Web shortcuts in an embedded %s Host without the native bridge', async (platform) => {
   const { api } = desktop()
   document.documentElement.dataset.platform = platform
   Object.defineProperty(window, 'dshDesktop', { configurable: true, value: { shortcuts: api } })
   const read = vi.spyOn(Storage.prototype, 'getItem'), write = vi.spyOn(Storage.prototype, 'setItem')
-  expect(() => mount()).toThrow('Desktop keyboard bridge unavailable')
+  const { service } = mount()
+  expect(service.runtime).toBe('web')
   expect(api.get).not.toHaveBeenCalled()
-  expect(read).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled()
+  await vi.waitFor(() => { expect(service.config.getSnapshot().status).toBe('ready') })
+  expect(read).toHaveBeenCalledWith('dsh.keybindings.v1')
+  expect(write).not.toHaveBeenCalled()
 })
 
 it('reports unavailable Desktop storage without reading or writing localStorage', async () => {

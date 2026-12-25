@@ -8,9 +8,7 @@ import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState 
 import {
   Button, IconFolderCloseRegular, IconPlusOutlineRegular, Menu, Modal, type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type {
-  WorkspaceId, WorkspaceSnapshot, WorkspaceView,
-} from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { WorkspaceId, WorkspaceSnapshot, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
@@ -20,6 +18,13 @@ import css from './WorkspacePicker.module.css'
 
 const ADD_WORKSPACE = '::add-workspace'
 const VISIBLE_WORKSPACE_ROWS = 6
+
+/** Whether a structured Workspace create error reports a path ownership conflict. */
+function isWorkspacePathOwned(error: unknown): boolean {
+  const rpcError: unknown = error instanceof Error ? Reflect.get(error, 'rpcError') : undefined
+  return typeof rpcError === 'object' && rpcError !== null
+    && Reflect.get(rpcError, 'code') === 'workspace/path-owned'
+}
 
 /** Core flow props: the owner supplies popover control and pick semantics. */
 export interface WorkspacePickFlowProps {
@@ -185,7 +190,10 @@ export function WorkspacePickFlow({
       onPick(workspace.workspaceId)
       return true
     }).catch((reason: unknown) => {
-      setModalError(reason instanceof Error ? reason.message : String(reason))
+      const message = isWorkspacePathOwned(reason)
+        ? t('folderError.pathOwned')
+        : reason instanceof Error ? reason.message : String(reason)
+      setModalError(message)
       setErrorRetryable(pickedInFlow)
       setFlowOpen(false)
       setErrorOpen(true)

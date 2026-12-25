@@ -53,6 +53,28 @@ it('forwards an explicit download source to the registered preparation owner', a
   expect(prepare).toHaveBeenCalledWith({ downloadSource: 'https://hf-mirror.com' })
 })
 
+it('lets the account and tenant that started shared preparation cancel it', async () => {
+  const ctx = new Context(); roots.push(ctx)
+  let scopeKey = 'origin-a/tenant-a/user-a'
+  ctx.provide('settings', { accountScopeKey: () => scopeKey } as never)
+  const speech = new SpeechToText(ctx, SpeechToText.Config({ defaultProvider: id }))
+  const cancel = vi.fn(async () => {})
+  speech.register({ info: { id, name: 'local', location: 'host-local', languages: ['auto'] },
+    preparation: { snapshot: () => ({ phase: 'unprepared' }), prepare: () => {}, cancel, subscribe: () => () => {} },
+    transcribe: async () => ({ text: '', audioSeconds: 0, inferenceSeconds: 0 }),
+  })
+  const api = new SpeechController(ctx, { maxAudioBytes: 32044, maxDurationSeconds: 1 })
+  api.prepare(id)
+  scopeKey = 'origin-a/tenant-b/user-a'
+  await expect(api.cancelPreparation(id)).rejects.toMatchObject({
+    code: 'remote-access/denied', details: { action: 'speech/cancelPreparation', reason: 'no-allow' },
+  })
+  expect(cancel).not.toHaveBeenCalled()
+  scopeKey = 'origin-a/tenant-a/user-a'
+  await api.cancelPreparation(id)
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
 it('rejects oversized, noncanonical, malformed and overlong audio without inference', async () => {
   const { api, recognize } = fixture()
   for (const audioBase64 of ['x'.repeat(50000), 'AAAA?', '', 'QQ==', recording() + '\n']) {

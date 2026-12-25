@@ -41,6 +41,11 @@ export interface StartSessionOptions extends DraftInitializationOptions {
 /** Workspace archive and directory operations consumed by Client UI domains. */
 export interface UiWorkspace {
   /**
+   * Read the Session currently selected in the main Conversation view.
+   * @returns selected main-view Session identity, or undefined when no Session is selected.
+   */
+  currentSessionId(): SessionId | undefined
+  /**
    * Select a Session and show its Conversation as one UI navigation action.
    * @param target - known Session identity or durable direct-parent subagent address to display.
    */
@@ -95,6 +100,12 @@ export interface UiWorkspace {
    * whether existing text or attachments are kept, replaced, or followed by the prompt.
    */
   startSession(workspaceId?: WorkspaceId, options?: StartSessionOptions): void
+  /**
+   * Initialize or reuse the default Workspace for the active Host account and tenant.
+   * @param signal - optional caller lifetime; plugin disposal also cancels directory lookup.
+   * @returns the active account's default Workspace, or undefined when initialization is ineligible or fails.
+   */
+  initializeDefaultWorkspace(signal?: AbortSignal): Promise<WorkspaceView | undefined>
   /**
    * Create a distinct Session in the current or most recent Workspace and open it.
    * @param options - initial plain-text draft and the new Session's Agent preset.
@@ -196,6 +207,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private mainReference: SessionReference | undefined
   private readonly recentViews: RecentSessionViews
   private restorationNavigation: AbortSignal | undefined
+  private manualNavigationStarted = false
 
   /**
    * @param ctx - Client root Context.
@@ -240,6 +252,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   requestSearch(): void {
     this.requestSearchAction()
+  }
+
+  currentSessionId(): SessionId | undefined {
+    return this.mainReference?.sessionId
   }
 
   /**
@@ -292,7 +308,16 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     readonly sessionId?: SessionId
     readonly agentPreset?: string
   }): Promise<SessionId> {
-    const sessionId = await this.sessions.create(request)
+    let sessionId: SessionId
+    try {
+      sessionId = await this.sessions.create(request)
+    } catch (error: unknown) {
+      if (request.sessionId === undefined || sessionCreateErrorOf(error)?.rpcError.code !== 'session/account-unbound') throw error
+      sessionId = await this.sessions.create({
+        workspaceId: request.workspaceId,
+        ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
+      })
+    }
     const named = request.sessionId
     if (named !== undefined && named !== sessionId) {
       void this.sessions.refreshProjections(named).catch((reason: unknown) => {
@@ -324,6 +349,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   openSession(target: SessionTarget): void {
+    this.manualNavigationStarted = true
     this.replaceMain(target, this.lifetime.signal, 'reveal')
   }
 
@@ -332,6 +358,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     beforeOpen?: (sessionId: SessionId) => void,
     options: Pick<StartSessionOptions, 'agentPreset'> = {},
   ): Promise<void> {
+    this.manualNavigationStarted = true
     return this.openWorkspaceSession(workspaceId, beforeOpen, options).then(() => undefined)
   }
 
@@ -426,6 +453,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.notify({ kind: 'createFailed', message })
       return Promise.resolve(false)
     }
+    this.manualNavigationStarted = true
     const opening = this.openWorkspaceSession(target, initializeDraft ? (id) => {
       const binding = this.sessions.binding(id)
       if (binding === undefined) this.draftPreparationFailed()
@@ -523,6 +551,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     const reconcile = (): void => {
       if (this.lifetime.signal.aborted) return
       if (this.clearArchivedCurrent()) return
+      if (this.manualNavigationStarted) {
+        initial = 'done'
+        return
+      }
       if (initial !== 'waiting' || this.restorationNavigation?.aborted === true) return
       const workspace = this.workspaces.list.getSnapshot()
       const sessions = this.sessions.list.getSnapshot()
@@ -584,11 +616,14 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     }
   }
 
-  private async initializeDefaultWorkspace(signal: AbortSignal): Promise<WorkspaceView | undefined> {
+  async initializeDefaultWorkspace(signal?: AbortSignal): Promise<WorkspaceView | undefined> {
+    const requestSignal = signal === undefined
+      ? this.lifetime.signal
+      : AbortSignal.any([signal, this.lifetime.signal])
     try {
-      return await this.workspaces.initializeDefault(signal)
+      return await this.workspaces.initializeDefault(requestSignal)
     } catch (_error: unknown) {
-      if (!signal.aborted) this.notify({ kind: 'defaultWorkspaceFailed' })
+      if (!requestSignal.aborted) this.notify({ kind: 'defaultWorkspaceFailed' })
       return undefined
     }
   }

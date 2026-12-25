@@ -153,7 +153,14 @@ export function ConversationContent(props: ConversationContentProps) {
         onPick: (workspaceId) => {
           setPickerOpen(false)
           setPendingWorkspaceId(workspaceId)
-          void props.onWorkspaceSelected(workspaceId, moveDraft).catch(() => {
+          let adopted = false
+          const adopt: typeof moveDraft = (nextSessionId) => {
+            adopted = true
+            moveDraft(nextSessionId)
+          }
+          void props.onWorkspaceSelected(workspaceId, adopt).then(() => {
+            if (!adopted) setPendingWorkspaceId(current => current === workspaceId ? undefined : current)
+          }).catch(() => {
             setPendingWorkspaceId(current => current === workspaceId ? undefined : current)
           })
         },

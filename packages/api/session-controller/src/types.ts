@@ -125,6 +125,8 @@ export const SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS = 240
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
+    /** A named Session is not bound to the account that requested its reuse. */
+    'session/account-unbound': Record<string, never>
     /** A wait observation ended before a stopping state; the caller should reread. */
     'session/observation-ended': Record<string, never>
     /** No state arrived before the deadline; a timeout after a state returns its value instead. */
@@ -281,7 +283,7 @@ export interface SessionPromptValue {
 
 /** Durable image read request. */
 export interface SessionAttachmentRequest {
-  /** Gateway permission scope only; neither Session existence nor its image references are checked. */
+  /** Session whose durable message history must reference the requested image id. */
   readonly sessionId: SessionId
   readonly attachment: ImageAttachmentRef
 }
@@ -607,6 +609,15 @@ export type SessionProjectionFrame =
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
+    /**
+     * Whether one Session may appear in the Host catalog, live additions, or content search under the deployment's
+     * current visibility state.
+     * A deployment can reject a Session by returning `false`; the innermost value allows every Session.
+     * @param sessionId - Session being checked.
+     * @param next - delegate to remaining visibility policies.
+     * @mode waterfall
+     */
+    'api-session/list-visible'(sessionId: SessionId, next: () => boolean): boolean
     /**
      * A Session became visible or its Agent was created or disposed.
      * Consumers upsert the summary and replace its current running and availability state.

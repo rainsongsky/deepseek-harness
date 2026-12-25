@@ -410,11 +410,11 @@ function registerScheduleTools(ctx: Context): void {
     isConcurrencySafe: () => true,
     execute({ active, limit, offset }, exec) {
       // The open parameter root admits unknown keys; only the declared page fields select the Host-wide list.
-      return runForCaller(exec, LIST_ERRORS, () => ctx.schedule.list({
+      return runForCaller(exec, LIST_ERRORS, agent => ctx.schedule.list({
         ...(active === undefined ? {} : { active }),
         ...(limit === undefined ? {} : { limit }),
         ...(offset === undefined ? {} : { offset }),
-      }).then(page => ({ ...page, items: page.items.map(modelTask) })))
+      }, agent.session.id).then(page => ({ ...page, items: page.items.map(modelTask) })))
     },
     presentCall: () => present('List scheduled tasks', 'read'),
   }))
@@ -430,8 +430,9 @@ function registerScheduleTools(ctx: Context): void {
     // Host task reads activate no target Session.
     isConcurrencySafe: () => true,
     execute(args, exec) {
-      return runForCaller(exec, CALLER_ERRORS, () => ctx.schedule.view({ id: brandString<ScheduleId>(args.id) })
-        .then(result => 'kind' in result ? modelTask(result) : result))
+      return runForCaller(exec, CALLER_ERRORS, agent => ctx.schedule.view(
+        { id: brandString<ScheduleId>(args.id) }, agent.session.id,
+      ).then(result => 'kind' in result ? modelTask(result) : result))
     },
     presentCall: args => present('View scheduled task', 'read', args.id),
   }))

@@ -874,26 +874,33 @@
   flex: 1;
 }
 
-/* Footer seats: additive actions stack above Settings. Each occupant owns its
-   button geometry and hover chrome. */
+/* Footer seats: Settings fills the row and additive actions align at its end.
+   The narrow rail stacks actions above Settings to preserve touch targets. */
 .footArea {
   flex: none;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: center;
 }
 
-.settingsArea,
+.settingsArea {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+
 .footerActions {
   flex: none;
   min-width: 0;
-  width: 100%;
-}
-
-.footerActions {
   display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: auto;
+  padding-inline-end: var(--dsh-sidebar-row-padding);
 }
 
 .collapsed .footArea {
+  flex-direction: column;
   align-items: center;
 }
 
@@ -901,7 +908,12 @@
 .collapsed .footerActions {
   display: flex;
   justify-content: center;
+  padding-inline: 0;
   width: auto;
+}
+
+.collapsed .footerActions {
+  order: -1;
 }
 
 @media (prefers-reduced-motion: reduce) {

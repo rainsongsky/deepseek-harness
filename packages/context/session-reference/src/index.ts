@@ -8,6 +8,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-api-remote-access'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { TextSearchIndex, type SearchKeys } from '@deepseek-ai/dsh-util-text-search'
 import { createUserMessage, freezeMessage, LlmError } from '@deepseek-ai/dsh-llm'
@@ -218,8 +219,10 @@ export class SessionReferenceResolver extends TypertRemoteService {
     }
     const targetCwd = agent.session.header.cwd
     assertNotCancelled(signal)
+    const access = this.ctx.get('remoteAccess')
     const records = (await settleWithCancellation(this.ctx.sessionQuery.listSessions(signal), signal))
-      .filter(record => record.header.id !== agent.id)
+      .filter(record => record.header.id !== agent.id
+        && (access === undefined || access.allows({ kind: 'session', id: record.header.id })))
       .map(record => ({ record }))
     const labelled = this.projectedLabels(records)
     // Discovery runs at keystroke rate: each call updates the previous call's

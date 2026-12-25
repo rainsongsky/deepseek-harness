@@ -17,15 +17,16 @@ export interface DirectoryEntry {
   hidden: boolean
 }
 
-/** One directory level plus its ancestry, as a browse backend reports it. */
+/** One directory level plus the ancestry the Remote caller may navigate. */
 export interface DirectoryListing {
   /** Absolute path of the listed directory. */
   path: string
-  /** The host account's home directory (breadcrumb "Home" rooting). */
+  /** Directory represented by the breadcrumb Home item. */
   home: string
   /**
-   * Ancestor chain from the filesystem root to the listed directory
-   * inclusive; every crumb is a jump target (crumb `hidden` is always false).
+   * Ancestor chain to the listed directory, inclusive; a Remote controller may
+   * limit it to the caller's Home root. Every crumb is a jump target and has
+   * `hidden: false`.
    */
   crumbs: DirectoryEntry[]
   /** Direct child directories, name-sorted; symlinks to directories included. */

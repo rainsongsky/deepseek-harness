@@ -3,7 +3,7 @@ import { Context, Service, type Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 // Type-only: the `settings` service that persists `configure()` into this plugin's profile entry, and the Loader's
 // entry and `loader/volatile-update` merges.
-import type {} from '@deepseek-ai/dsh-settings'
+import type { SettingsForms } from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {
   SpeechPreparationOptions, SpeechProvider, SpeechProviderId, SpeechProviderInfo, SpeechSelection, SpeechSnapshot, SpeechSelectionPatch,
@@ -19,6 +19,8 @@ const AUTO = 'auto'
 const RECORDABLE: ReadonlySet<SpeechPreparationState['phase']> = new Set(['ready', 'standby', 'waking'])
 /** Phases that refuse recordings until the user acts or the failure is resolved. */
 const REFUSING: ReadonlySet<SpeechPreparationState['phase']> = new Set(['unavailable', 'failed'])
+/** Preparation phases that already have an owner and must not be reassigned by a joiner. */
+const ACTIVE_PREPARATION: ReadonlySet<SpeechPreparationState['phase']> = new Set(['checking', 'downloading', 'loading', 'waking', 'cancelling'])
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -44,6 +46,9 @@ interface Registration {
   readonly unsubscribe: () => void
 }
 
+/** Account scope that started the provider's current Host-shared preparation task. */
+interface PreparationOwner { readonly scopeKey: string | undefined }
+
 /** Registry shared by all transcription consumers in one Host composition. */
 export default class SpeechToText extends Service {
   static Config = z.object({
@@ -53,6 +58,7 @@ export default class SpeechToText extends Service {
   })
 
   private readonly providers = new Map<SpeechProviderId, Registration>()
+  private readonly preparationOwners = new Map<SpeechProviderId, PreparationOwner>()
   private readonly listeners = new Set<() => void>()
   private readonly lifetime = new AbortController()
   /** Profile-local entry id used by Settings; absent when the plugin was mounted without Loader. */
@@ -84,7 +90,7 @@ export default class SpeechToText extends Service {
     if (!provider.info.languages.includes(AUTO)) throw new Error(`Speech provider ${provider.info.id} must accept the language hint \`auto\``)
     if (this.providers.has(provider.info.id)) throw new Error(`Speech provider already registered: ${provider.info.id}`)
     const registration: Registration = { provider, lifetime: new AbortController(), pending: new Set(),
-      unsubscribe: provider.preparation?.subscribe(() => { this.changed() }) ?? (() => {}) }
+      unsubscribe: provider.preparation?.subscribe(() => { this.preparationChanged(provider); this.changed() }) ?? (() => {}) }
     this.providers.set(provider.info.id, registration)
     this.changed()
     return async () => { await this.remove(registration) }
@@ -93,6 +99,7 @@ export default class SpeechToText extends Service {
   private async remove(registration: Registration): Promise<void> {
     if (this.providers.get(registration.provider.info.id) !== registration) return
     this.providers.delete(registration.provider.info.id)
+    this.preparationOwners.delete(registration.provider.info.id)
     registration.unsubscribe()
     this.changed()
     registration.lifetime.abort(new Error('Speech provider unloaded'))
@@ -112,9 +119,10 @@ export default class SpeechToText extends Service {
   /**
    * Observe complete readiness snapshots; a slow reader coalesces intermediate progress.
    * @param caller - observer lifetime, independent of any preparation task.
+   * @param scopeKey - verified tenant-and-user key used to read that account's saved selection.
    * @returns an initial snapshot followed by the latest provider states.
    */
-  async *follow(caller: AbortSignal): AsyncIterable<SpeechSnapshot> {
+  async *follow(caller: AbortSignal, scopeKey?: string): AsyncIterable<SpeechSnapshot> {
     const signal = AbortSignal.any([caller, this.lifetime.signal])
     signal.throwIfAborted()
     let wake = Promise.withResolvers<undefined>()
@@ -128,7 +136,7 @@ export default class SpeechToText extends Service {
         if (!changed) await wake.promise
         if (aborted()) break
         wake = Promise.withResolvers<undefined>(); changed = false
-        yield this.snapshot()
+        yield this.snapshot(scopeKey)
       }
     } finally {
       this.listeners.delete(notify)
@@ -138,12 +146,13 @@ export default class SpeechToText extends Service {
 
   /**
    * Read provider readiness and current user preferences together.
+   * @param scopeKey - verified tenant-and-user key used to read that account's saved selection.
    * @returns one detached complete observation.
    */
-  snapshot(): SpeechSnapshot {
+  snapshot(scopeKey?: string): SpeechSnapshot {
     return { providers: [...this.providers.values()].map(({ provider }) => ({ ...provider.info,
       preparation: provider.preparation?.snapshot() ?? { phase: 'ready' },
-    })), selection: this.selection() }
+    })), selection: this.selection(scopeKey) }
   }
 
   /**
@@ -152,8 +161,9 @@ export default class SpeechToText extends Service {
    * else the first registered one so its state explains the refusal. A saved language no registered provider lists is
    * reported as `auto`.
    */
-  private selection(): SpeechSelection {
-    const language = this.savedLanguage(), choice = this.config.defaultProvider.get()
+  private selection(scopeKey?: string): SpeechSelection {
+    const defaults = this.scopedDefaults(scopeKey)
+    const language = this.savedLanguage(defaults), choice = defaults?.defaultProvider ?? this.config.defaultProvider.get()
     if (choice !== AUTO) return { mode: 'explicit', providerId: choice as SpeechProviderId, language }
     const registered = this.config.autoOrder.flatMap(id => this.providers.get(id as SpeechProviderId)?.provider ?? [])
     const phase = (provider: SpeechProvider) => provider.preparation?.snapshot().phase ?? 'ready'
@@ -163,29 +173,43 @@ export default class SpeechToText extends Service {
   }
 
   /** The saved language hint, or `auto` when no registered provider lists it, as after its provider is removed. */
-  private savedLanguage(): string {
-    const language = this.config.language.get()
+  private savedLanguage(defaults?: { readonly defaultProvider?: string; readonly language?: string }): string {
+    const language = defaults?.language ?? this.config.language.get()
     for (const { provider } of this.providers.values()) if (provider.info.languages.includes(language)) return language
     return AUTO
+  }
+
+  /** Read account-scoped speech settings without changing the shared live Loader Config. */
+  private scopedDefaults(scopeKey?: string): { readonly defaultProvider?: string; readonly language?: string } | undefined {
+    const entry = this.entryId
+    if (scopeKey === undefined || entry === undefined) return undefined
+    const settings = this.ctx.get('settings') as SettingsForms | undefined
+    const section = settings?.accountScopeSection(entry, scopeKey)
+    return section === undefined ? undefined : {
+      ...typeof section.defaultProvider === 'string' ? { defaultProvider: section.defaultProvider } : {},
+      ...typeof section.language === 'string' ? { language: section.language } : {},
+    }
   }
 
   /**
    * Persist changed selection fields into this plugin's profile entry. The language must be listed by at least one
    * registered provider; a provider that does not list it receives `auto` when it transcribes.
    * @param patch - explicit provider, `auto`, or language changes.
+   * @param scopeKey - verified tenant-and-user key used to validate the current selection.
    * @returns after the profile write and the live update it applies.
    */
-  async configure(patch: SpeechSelectionPatch): Promise<void> {
+  async configure(patch: SpeechSelectionPatch, scopeKey?: string): Promise<void> {
     const settings = this.ctx.get('settings')
     const entry = this.entryId
     if (settings === undefined || entry === undefined) throw new Error('Speech selection requires the settings service and a profile entry')
-    const choice = patch.providerId ?? this.config.defaultProvider.get()
+    const defaults = this.scopedDefaults(scopeKey)
+    const choice = patch.providerId ?? defaults?.defaultProvider ?? this.config.defaultProvider.get()
     if (choice === AUTO) {
       if (this.config.autoOrder.length === 0) throw new Error('Automatic speech provider selection requires a non-empty autoOrder')
     } else {
       this.registered(choice as SpeechProviderId)
     }
-    this.knownLanguage(patch.language ?? this.config.language.get())
+    this.knownLanguage(patch.language ?? defaults?.language ?? this.config.language.get())
     await settings.update(entry, { ...patch.providerId === undefined ? {} : { defaultProvider: patch.providerId },
       ...patch.language === undefined ? {} : { language: patch.language } })
   }
@@ -206,22 +230,45 @@ export default class SpeechToText extends Service {
    * Start or join provider-owned preparation.
    * @param id - exact registered provider identity.
    * @param options - task-local source selection validated by the provider.
+   * @param scopeKey - verified account and tenant scope allowed to cancel this preparation.
    */
-  prepare(id: SpeechProviderId, options?: SpeechPreparationOptions): void {
+  prepare(id: SpeechProviderId, options?: SpeechPreparationOptions, scopeKey?: string): void {
     const registration = this.providers.get(id)
     if (!registration) throw new Error(`Speech provider is unavailable: ${id}`)
-    registration.provider.preparation?.prepare(options)
+    const preparation = registration.provider.preparation
+    if (preparation === undefined) return
+    const phase = preparation.snapshot().phase
+    if (phase !== 'ready' && !ACTIVE_PREPARATION.has(phase)) this.preparationOwners.set(id, { scopeKey })
+    try {
+      preparation.prepare(options)
+    } catch (error) {
+      this.preparationOwners.delete(id)
+      throw error
+    }
   }
 
   /**
    * Explicitly cancel provider preparation without tying it to a browser connection.
    * @param id - exact registered provider identity.
-   * @returns after the preparation task settles.
+   * @param scopeKey - verified account and tenant scope that must own the task; omission is the Host owner.
+   * @returns whether this scope may cancel the preparation, after it settles when admitted.
    */
-  async cancelPreparation(id: SpeechProviderId): Promise<void> {
+  async cancelPreparation(id: SpeechProviderId, scopeKey?: string): Promise<boolean> {
     const registration = this.providers.get(id)
     if (!registration) throw new Error(`Speech provider is unavailable: ${id}`)
-    await registration.provider.preparation?.cancel()
+    const preparation = registration.provider.preparation
+    if (preparation === undefined) return true
+    const owner = this.preparationOwners.get(id)
+    if (scopeKey !== undefined && owner?.scopeKey !== scopeKey) return false
+    await preparation.cancel()
+    this.preparationOwners.delete(id)
+    return true
+  }
+
+  /** Forget ownership after preparation reaches a state with no cancellable task. */
+  private preparationChanged(provider: SpeechProvider): void {
+    const phase = provider.preparation?.snapshot().phase
+    if (phase !== undefined && !ACTIVE_PREPARATION.has(phase)) this.preparationOwners.delete(provider.info.id)
   }
 
   /**
@@ -229,14 +276,17 @@ export default class SpeechToText extends Service {
    * lists fail explicitly; a saved hint no registered provider lists becomes `auto`. The captured provider receives the
    * hint when it lists it and `auto` otherwise.
    * @param request - complete recording and optional selection.
+   * @param scopeKey - verified tenant-and-user key used when the request omits provider or language.
    * @returns provider-pinned input for transcribe().
    */
-  resolve(request: SpeechRequest): SpeechSpec {
-    if (request.providerId === undefined && this.config.defaultProvider.get() === AUTO && this.config.autoOrder.length === 0) {
+  resolve(request: SpeechRequest, scopeKey?: string): SpeechSpec {
+    const defaults = this.scopedDefaults(scopeKey)
+    const choice = defaults?.defaultProvider ?? this.config.defaultProvider.get()
+    if (request.providerId === undefined && choice === AUTO && this.config.autoOrder.length === 0) {
       throw new Error('Automatic speech provider selection requires a non-empty autoOrder')
     }
-    const provider = this.registered(request.providerId ?? this.selection().providerId)
-    const language = request.language === undefined ? this.savedLanguage() : this.knownLanguage(request.language)
+    const provider = this.registered(request.providerId ?? this.selection(scopeKey).providerId)
+    const language = request.language === undefined ? this.savedLanguage(defaults) : this.knownLanguage(request.language)
     return { provider, audio: request.audio, language: provider.info.languages.includes(language) ? language : AUTO }
   }
 

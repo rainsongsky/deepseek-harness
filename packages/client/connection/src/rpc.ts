@@ -154,12 +154,14 @@ export interface ConnectionFetchRoute {
    * a request body in either mode.
    */
   readonly requestBody: ConnectionRequestBodyMode
+  /** Route-owned admission for a non-owner Peer; absent routes remain owner-only. */
+  readonly authorize?: (request: Request, peer: PeerScope) => boolean | Promise<boolean>
   /**
    * Handle one request after the physical carrier has applied its trust and
-   * authentication policy. Only owner Peers reach an exact route; the shared
-   * handler answers 403 for every other principal.
+   * authentication policy and any route-owned admission callback has allowed it.
+   * Connection supplies the admitted Peer; direct in-process calls may omit it.
    */
-  readonly fetch: (request: Request) => Promise<Response>
+  readonly fetch: (request: Request, peer?: PeerScope) => Promise<Response>
 }
 
 /** Host registry for exact Fetch routes that cannot use JSON Remote invocation. */

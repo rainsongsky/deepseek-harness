@@ -149,10 +149,13 @@ export class ModelDirectory {
     this.syncInputs()
   }
 
-  /** Refresh model availability after a Host model input changes. */
-  refreshCatalog(): void {
+  /**
+   * Refresh model availability after a Host model input changes.
+   * @param clearPrevious - whether to hide values from the previous Host generation.
+   */
+  refreshCatalog(clearPrevious: boolean = false): void {
     if (this.disposed) return
-    this.catalog.refresh()
+    this.catalog.refresh(clearPrevious)
   }
 
   /** Scope teardown: late settlements lose write access to the store. */

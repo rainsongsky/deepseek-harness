@@ -40,7 +40,7 @@ kind: "package-reference"
 
 ### 浏览器加载什么
 
-application combo 脚本只携带每个插件的 `client.js` 入口，并在启动时仅注册一次这些 factory；模块主体仍保持惰性，只在首次 import 或物化时运行。经 tsdown 拆分的源码 `import()` 会编译为 `require.async("./client.<name>.js")`；只有执行该表达式时，对应的带版本同级脚本才会到达。同一个包的 chunk 之间可以同步引用：chunk 的登记信息用 `deps` 列出这些 chunk，模块系统会先递归、并行地下载并登记它们，再运行该 chunk。构建会加上 `{ deps }` 选项，列出所请求 chunk 所在分组的其余 chunk，使整组一轮下载完；入口同步引用的 chunk 会被移进入口的 `client.js`，在入口之前登记。共享 combo URL 的 row 共用一个进行中的脚本任务。`<script>` 加载失败的 combo 会再请求一次；加载成功但没有注册某条 row 的 combo 绝不会重新执行，因为批量脚本按顺序注册各个包，重放会在第一个重复注册处停止。两种情况下，每条仍缺失的 row 随后加载自己的单资源 combo URL，因此一个失败的 batch 对每条缺失 row 最多花费三次请求，且不影响它已经注册的 row。模块系统按 row 记录最后一次 import 失败（传输、注册、依赖级联或 factory 执行）；Web 启动审计按条目报告该文本。传输失败的文本按首次出现的顺序把每个失败的尝试写一次，重复的尝试以次数结尾，例如 `(2 attempts)`；尝试的原因已含其 URL 时，不再以该 URL 开头。HMR（热模块替换）会让一条发生变化的 row 改用带 revision 的单资源 combo URL。`<id>/client` 与裸 id 解析到同一组导出，因为插件 bundle 就是其包的客户端半侧。
+application combo 脚本只携带每个插件的 `client.js` 入口，并在启动时仅注册一次这些 factory；模块主体仍保持惰性，只在首次 import 或物化时运行。经 tsdown 拆分的源码 `import()` 会编译为 `require.async("./client.<name>.js")`；只有执行该表达式时，对应的带版本同级脚本才会到达。同一个包的 chunk 之间可以同步引用：chunk 的登记信息用 `deps` 列出这些 chunk，模块系统会先递归、并行地下载并登记它们，再运行该 chunk。构建会加上 `{ deps }` 选项，列出所请求 chunk 所在分组的其余 chunk，使整组一轮下载完；入口同步引用的 chunk 会被移进入口的 `client.js`，在入口之前登记。共享 combo URL 的 row 共用一个进行中的脚本任务。`<script>` 加载失败的 combo 会再请求一次；加载成功但没有注册某条 row 的 combo 绝不会重新执行，因为批量脚本按顺序注册各个包，重放会在第一个重复注册处停止。两种情况下，每条仍缺失的 row 随后加载自己的单资源 combo URL，因此一个失败的 batch 对每条缺失 row 最多花费三次请求，且不影响它已经注册的 row。模块系统按 row 记录最后一次 import 失败（传输、注册、依赖级联或 factory 执行）；Web 启动审计按条目报告该文本。传输失败的文本按首次出现的顺序把每个失败的尝试写一次，重复的尝试以次数结尾，例如 `(2 attempts)`；尝试的原因已含其 URL 时，不再以该 URL 开头。HMR（热模块替换）会让一条发生变化的 row 改用带 revision 的单资源 combo URL。客户端应用新图期间，Host 会继续提供上一代图的 batch 与单资源 combo URL，因此失败的 batch 仍可回退到原 row 公告的 URL。`<id>/client` 与裸 id 解析到同一组导出，因为插件 bundle 就是其包的客户端半侧。
 
 ### 插件动态组合
 
@@ -189,7 +189,7 @@ bundle 路由随注入的 `webServer` 生命周期注册：服务就绪时注册
 - **源码启动时 Host 半侧没有构建步骤**——从 TypeScript 源码启动的 Host 读取 `pnpm run dev:web` 放入其环境的 commit；没有该值的源码启动只发布版本号。
 - **Bootstrap 与代码替换限制**——页面保留 modules bootstrap 和静态平台模块的身份。移除或替换 bootstrap 需要刷新页面；动态替换请求会报告页面本地错误，并保留其 fiber 与导出；替换包代码及其所有现有消费者不属于普通启停同步。
 - **替换提供方 row 会留下其模块的两个实例**——替换一个包会丢弃它提供的模块 id，重建后的脚本再重新提供。已经 require 过其中某个 id 的 bundle 保留它拿到的导出，此后物化的 bundle 拿到重建后的模块。因此在已打开的页面中重建 `ui-react` 后，页面会运行两个 React 实例，后一类 bundle 的组件在第一次调用 hook 时失败，直到页面重新加载。
-- **惰性提供会保留已请求的 body**——Host 在内存中保留每个 bundle 与惰性响应计划；脚本或 map body 在首次 `GET` 后保留缓存，HMR 还会保留上一代启动响应。内存仅随客户端实际请求的响应 body 增长，同时保留一代竞态容忍。
+- **惰性提供会保留已请求的 body**——Host 在内存中保留每个 bundle 与惰性响应计划；脚本或 map body 在首次 `GET` 后保留缓存，HMR 还会保留上一代图中的 batch 与单资源 combo 响应。内存仅随客户端实际请求的响应 body 增长，同时保留一代竞态容忍。
 - **从未请求的上一代 map 会读取当前 map 文件**——combo revision 跟踪可执行 bundle，而不跟踪调试产物。若 HMR 在保留的旧 URL 首次收到 map `GET` 前重建 map，该响应会把当前 authored map 与旧 bundle offset 组合；在重建前请求 map 会固定该 URL 的响应。
 - **仅编辑 manifest 不会被察觉**——Host 在包的 Loader 条目启动或重启时读取包 manifest；只编辑 `package.json` 要到下一次条目重启或 Host 重启时才生效。资源路由经 Node 的包配置缓存解析，因此原地修改的 `./assets/*` 导出要等 boot HMR 让该包的缓存失效、或 Host 重启后才生效。
 - **脚本隔离是不稳定的测试开关**——Realm 是同源 iframe，不是安全边界：隔离 bundle 中的裸 `window`、`document`、计时器与事件目标属于 iframe 自身，因此页面级监听、选区以及针对页面构造器的 `instanceof` 检查观察不到主文档。

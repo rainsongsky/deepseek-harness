@@ -9,7 +9,7 @@ import { apply, inject } from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { SidebarRootInjected, SidebarSectionInjected, UseSectionScroller } from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { TrackProductEvent } from '@deepseek-ai/dsh-client-product-analytics/client'
-import { HeaderLeadingControls } from '../src/client/HeaderLeadingControls.tsx'
+import { ConversationHeaderLeading } from '../src/client/ConversationHeaderLeading.tsx'
 import { apply as hostApply } from '../src/index.ts'
 
 const owners = new Set<Fiber>()
@@ -36,6 +36,7 @@ async function bench(declare = true) {
   const layout = { toggleSidebar: vi.fn(), selectPanel: vi.fn() }
   const uiWorkspace = { startSession: vi.fn() }
   ctx.provide('shortcuts', { catalog: createSnapshotStore([]) } as never)
+  ctx.provide('uiResponsive', {})
   ctx.provide('layout', layout)
   ctx.provide('uiWorkspace', uiWorkspace as never)
   ctx.provide('locale', new LocaleRuntime(ctx))
@@ -46,6 +47,7 @@ async function bench(declare = true) {
         'sidebar': { kind: 'single', scope: 'root' },
         'main': { kind: 'keyed', scope: 'root' },
         'shell.leading': { kind: 'single', scope: 'root' },
+        'conversation.header.leading': { kind: 'single', scope: 'root' },
       } },
       SidebarFrame,
     )
@@ -59,7 +61,7 @@ describe('ui-sidebar apply', () => {
   })
 
   it('declares only the services it uses', () => {
-    expect(inject).toEqual(['slots', 'layout', 'uiWorkspace', 'locale', 'shortcuts'])
+    expect(inject).toEqual(['slots', 'layout', 'uiWorkspace', 'locale', 'shortcuts', 'uiResponsive'])
   })
 
   it('registers the shell and declares its child seats', async () => {
@@ -79,12 +81,15 @@ describe('ui-sidebar apply', () => {
     expect(b.slots.spec('sidebar.panellist')).toEqual({ kind: 'list', scope: 'root' })
     // Copy rides the standard locale seat, not the inject face.
     expect(b.slots.entries('sidebar')[0]!.locale).toBe('sidebar')
-    // The window-chrome occupant reuses the shell's inject face and locale.
+    // The frame's optional window-chrome seat has no built-in occupant.
     const leading = b.slots.entries('shell.leading')
-    expect(leading).toHaveLength(1)
-    expect(leading[0]!.component).toBe(HeaderLeadingControls)
-    expect(leading[0]!.locale).toBe('sidebar')
-    expect(leading[0]!.inject).toBe(b.slots.entries('sidebar')[0]!.inject)
+    expect(leading).toHaveLength(0)
+    // Narrow frames render the opener in the conversation header row.
+    const headerLeading = b.slots.entries('conversation.header.leading')
+    expect(headerLeading).toHaveLength(1)
+    expect(headerLeading[0]!.component).toBe(ConversationHeaderLeading)
+    expect(headerLeading[0]!.locale).toBe('sidebar')
+    expect(headerLeading[0]!.inject).toBe(b.slots.entries('sidebar')[0]!.inject)
     const injected = (b.slots.entries('sidebar')[0]!.inject as () => SidebarRootInjected)()
     expect(Object.keys(injected)).toEqual(['startSession', 'toggleSidebar', 'selectPanel', 'setPinned', 'trackEntryClick', 'hooks'])
     expect(injected.hooks.panels.getSnapshot()).toEqual([])
@@ -119,10 +124,6 @@ describe('ui-sidebar apply', () => {
     injected.selectPanel('schedules' as MainPanelId)
     expect(b.layout.selectPanel.mock.calls).toEqual([['plugins'], ['schedules']])
     expect(track).toHaveBeenCalledOnce()
-    // The window-chrome occupant shares the same reporting callback.
-    const leading = (b.slots.entries('shell.leading')[0]!.inject as () => SidebarRootInjected)()
-    leading.trackEntryClick({ menu_name: 'cron', position: 'sidebar_more' })
-    expect(track).toHaveBeenLastCalledWith('sidebar_menu_click', { menu_name: 'cron', position: 'sidebar_more' })
   })
 
   it('waits for the sidebar declaration before registering', async () => {

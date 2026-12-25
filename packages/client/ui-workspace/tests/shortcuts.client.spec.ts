@@ -92,7 +92,7 @@ describe('workspace shortcut ownership', () => {
     ['session.rename', 'KeyG'], ['session.fork', 'KeyF'], ['session.archive', 'KeyA'],
   ])('allows %s from the drawer and blocks it behind another dialog', async (id, code) => {
     const b = await bench('web')
-    const gesture = key(code, { alt: code !== 'KeyF', shift: code === 'KeyF' })
+    const gesture = key(code, { alt: code !== 'KeyF' && code !== 'KeyK', shift: code === 'KeyF' })
     expect(b.registry.dispatch(gesture, { ...context, modal: 'settings' }, vi.fn()).status).toBe('blocked')
     expect(b.registry.dispatch(gesture, { ...context, modal: 'sidebar' }, vi.fn()).status).toBe('handled')
     expect(b.commands.get(id)!.modals).toContain('sidebar')
@@ -107,7 +107,7 @@ describe('workspace shortcut ownership', () => {
     expect(b.registry.catalog.getSnapshot().every(row => row.keys.length > 0)).toBe(true)
     const web = await bench('web')
     expect(web.registry.catalog.getSnapshot().map(row => row.aria)).toEqual([
-      'Alt+Meta+N', 'Alt+Meta+K', 'Alt+Meta+O', 'Alt+Meta+G', 'Shift+Meta+F', 'Alt+Meta+A',
+      'Alt+Meta+N', 'Meta+K', 'Alt+Meta+O', 'Alt+Meta+G', 'Shift+Meta+F', 'Alt+Meta+A',
       'Shift+Meta+U',
     ])
     await b.fiber.dispose()

@@ -11,9 +11,14 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Type-only: pulls the Session root standard-props merge.
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+// Type-only: pulls the conversation header leading slot declaration.
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+// Type-only: pulls the `useMediaQuery` standard prop merge.
+import type {} from '@deepseek-ai/dsh-client-ui-responsive/client'
 import type { SidebarPanelMetadata, SidebarRootInjected, SidebarSectionInjected, ShellTopbarInjected } from './contract/slots.ts'
 import { createPanelPins } from './panel-pins.ts'
-import { HeaderLeadingControls } from './HeaderLeadingControls.tsx'
+import { ConversationHeaderLeading } from './ConversationHeaderLeading.tsx'
+import { MainPanelHeaderLeading } from './MainPanelHeaderLeading.tsx'
 import { SidebarRoot } from './SidebarRoot.tsx'
 import { ShellTopBar } from './ShellTopBar.tsx'
 import { PanelIcon, PanelTrailing } from './PanelIcon.tsx'
@@ -49,7 +54,7 @@ interface WorkspaceNavigation {
 }
 
 /** Services required by the sidebar plugin. */
-export const inject = ['slots', 'layout', 'uiWorkspace', 'locale', 'shortcuts']
+export const inject = ['slots', 'layout', 'uiWorkspace', 'locale', 'shortcuts', 'uiResponsive']
 
 /** Registers the sidebar shell and its service callbacks.
  * @param ctx - Client root context.
@@ -103,6 +108,9 @@ export function apply(ctx: ClientContext): void {
       name: 'sidebar.panel.trailing', scope: 'root', inline: true,
       children: { 'sidebar.panellist.trailing': { kind: 'list', scope: 'root', inline: true } },
     }, PanelTrailing)
+    yield ctx.slots.registerFactory({
+      name: 'sidebar.main.header.leading', scope: 'root', locale: NS, inject: injectProps,
+    }, MainPanelHeaderLeading)
     yield ctx.slots.register({
       name: 'sidebar',
       locale: NS,
@@ -130,14 +138,12 @@ export function apply(ctx: ClientContext): void {
     },
     inject: topbarInjected,
   }, ShellTopBar))
-  // macOS desktop hides the collapsed sidebar entirely, so the open/New
-  // Session controls move into the frame's window-chrome seat beside the
-  // traffic lights; the occupant reuses the shell's injected actions, and
-  // the AppFrame mounts the seat only while the column is fully hidden.
-  ctx.slots.inject('shell.leading', () => ctx.slots.register({
-    name: 'shell.leading',
+  // Narrow drawers and collapsed macOS sidebars put the opener in the
+  // conversation header, beside the right-panel expand control.
+  ctx.slots.inject('conversation.header.leading', () => ctx.slots.register({
+    name: 'conversation.header.leading',
     locale: NS,
     inject: injectProps,
-  }, HeaderLeadingControls))
+  }, ConversationHeaderLeading))
   syncPanels()
 }

@@ -200,6 +200,30 @@ describe('RemoteAccessService registrations', () => {
 })
 
 describe('RemoteAccessService.decide', () => {
+  it('requires policy-derived caller resources in addition to each call resource', async () => {
+    const { ctx, access } = await setup()
+    access.registerPolicy('test-guest', {
+      bindings: () => [
+        { role: READER, resource: GLOBAL },
+        { role: SHELF_READER, resource: ROOM },
+      ],
+      requiredResources: () => [ROOM],
+    })
+    await expect(call(ctx, GUEST, 'read')).resolves.toBe('read')
+    expect(access.decide(ask(GUEST, 'notes/read', GLOBAL))).toEqual({ kind: 'allow' })
+    await expect(call(ctx, GUEST, 'rooms')).resolves.toEqual(['r1'])
+    expect(access.decide(ask(GUEST, 'notes/read', ROOM2))).toEqual({ kind: 'deny', reason: 'no-allow' })
+  })
+
+  it('contains a required-resource policy failure as a denied decision', async () => {
+    const { access } = await setup()
+    access.registerPolicy('test-guest', {
+      bindings: () => [{ role: READER, resource: GLOBAL }],
+      requiredResources: () => { throw new Error('scope lookup failed') },
+    })
+    expect(access.decide(ask(GUEST, 'notes/read', GLOBAL))).toEqual({ kind: 'deny', reason: 'policy-failed' })
+  })
+
   it('allows the owner without any policy and refuses a kind without a policy', async () => {
     const { ctx, access } = await setup()
     expect(access.decide(ask(OWNER, 'notes/hidden', ROOM))).toEqual({ kind: 'allow' })

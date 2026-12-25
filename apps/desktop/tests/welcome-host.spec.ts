@@ -17,6 +17,9 @@ function transport(preference?: string) {
     }
     let value: unknown
     if (method === 'account/getState') value = { links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out', attempt: null }
+    else if (method === 'uouoworkAccount/createOfficeSessionHandoff') value = {
+      ticket: 'T'.repeat(43), verifier: 'V'.repeat(43), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }
     else if (method === 'settings/describe') value = { namespaces }
     else if (method === 'llm/listConfigurableProviders') value = [{ settingsNs: 'llm-pi-ai', settingsPath: ['profiles', 'example'] }]
     else if (method === 'productAnalytics/enabled') value = true
@@ -32,6 +35,18 @@ const url = 'http://127.0.0.1:19387/'
 const cookie = 'dsh-auth-fixture=signed'
 
 describe('desktop welcome Web operations', () => {
+  it('validates and returns only an opaque Office session handoff', async () => {
+    const host = transport()
+    const account = connectDesktopWelcome(url, cookie, host.send).account
+    await expect(account.createOfficeSessionHandoff()).resolves.toEqual({
+      ticket: 'T'.repeat(43), verifier: 'V'.repeat(43), expiresAt: expect.any(String),
+    })
+    const [input, init] = host.send.mock.calls[0]!
+    expect(input).toBe('http://127.0.0.1:19387/api/uouoworkAccount/createOfficeSessionHandoff')
+    expect(init?.headers).toMatchObject({ cookie })
+    expect(init?.body).toContain('"args":{}')
+  })
+
   it.each(['light', 'dark', 'system'] as const)('reads the live %s theme in the existing settings request', async (preference) => {
     const host = transport()
     host.namespaces.push({ ns: 'ui-theme', value: { preference } })

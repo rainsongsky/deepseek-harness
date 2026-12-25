@@ -8,6 +8,7 @@
  * @module @deepseek-ai/dsh-credentials
  */
 
+import { createHash } from 'node:crypto'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
@@ -46,6 +47,20 @@ export function credentialRef(value: string): CredentialRef {
  */
 export function isCredentialRefName(value: string): boolean {
   return REF_PATTERN.test(value)
+}
+
+/**
+ * Derive the per-account credential reference for one logical reference.
+ * The account scope is hashed into a valid reference name so values stored by
+ * different tenant+user accounts never share the same credential record.
+ * @param ref - logical reference a model provider configuration names.
+ * @param scopeKey - canonical account scope key.
+ * @returns a deterministic reference inside the credential-reference grammar.
+ */
+export function accountScopedCredentialRef(ref: string, scopeKey: string): CredentialRef {
+  const branded = credentialRef(ref)
+  const digest = createHash('sha256').update(scopeKey).update('\0').update(branded).digest('hex').slice(0, 32)
+  return credentialRef(`account_${digest}_${branded}`)
 }
 
 /**

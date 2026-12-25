@@ -27,7 +27,7 @@ declare module '@deepseek-ai/cordis' {
 /** Double-Escape interval while the Host sends none; equals the Host schema default. */
 const ABSENT_STOP_SEQUENCE_MS = 500
 
-/** Cordis keyboard provider; Desktop startup requires its native keyboard bridge. */
+/** Cordis keyboard provider; embedded Host pages without the trusted bridge use Web input handling. */
 export default class ShortcutsService extends Service implements Shortcuts {
   static inject = ['locale']
   readonly runtime: Shortcuts['runtime']
@@ -48,10 +48,8 @@ export default class ShortcutsService extends Service implements Shortcuts {
    * @param config - Host-synced sequence timing, read whenever `stopSequenceMs` is read.
    */
   constructor(ctx: Context, config: SyncedConfig<ShortcutsConfig>) {
-    const environment = detectEnvironment(document, navigator)
-    const keyboard = environment.runtime === 'desktop'
-      ? (window as Window & { dshDesktop?: { keyboard?: DesktopKeyboardApi } }).dshDesktop?.keyboard : undefined
-    if (environment.runtime === 'desktop' && keyboard === undefined) throw new Error('Desktop keyboard bridge unavailable')
+    const keyboard = (window as Window & { dshDesktop?: { keyboard?: DesktopKeyboardApi } }).dshDesktop?.keyboard
+    const environment = detectEnvironment(document, navigator, keyboard !== undefined)
     super(ctx, 'shortcuts')
     this.keyboard = keyboard
     this.runtime = environment.runtime

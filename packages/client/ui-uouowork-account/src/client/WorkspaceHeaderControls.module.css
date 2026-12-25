@@ -8,11 +8,12 @@
 .tenantAvatarBlue, .tenantAvatarPurple { background: linear-gradient(135deg, var(--dsw-alias-state-business-primary), color-mix(in srgb, var(--dsw-alias-state-business-primary) 78%, var(--dsw-alias-bg-layer-1))); }
 .tenantAvatarGreen { background: linear-gradient(135deg, #147b5d, #2a9f7b); }
 .tenantAvatarOrange { background: linear-gradient(135deg, #c2791a, #e09a3c); }
-.tenantDetails { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 1px; }
+.tenantDetails { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 0; }
 .tenantName, .brandName { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tenantName { color: var(--dsw-alias-label-primary); font-weight: 500; }
 .brandName { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 14px; }
-.tenantButton > svg { flex: none; color: var(--dsw-alias-label-tertiary); }
+.tenantChevron { flex: none; color: var(--dsw-alias-label-tertiary); transition: transform .18s ease, color .15s ease; }
+.tenantChevronOpen { transform: rotate(180deg); }
 .tenantMenu {
   width: min(280px, calc(100vw - 24px));
   min-width: min(280px, calc(100vw - 24px));
@@ -33,30 +34,35 @@
 .adminPortal { flex: none; margin-left: auto; padding: 3px 7px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: transparent; color: var(--dsw-alias-state-business-primary); font: inherit; font-size: 11px; line-height: 15px; white-space: nowrap; cursor: pointer; }
 .adminPortal:hover { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent); }
 .groupDivider { flex: none; width: 1px; height: 26px; margin-inline: 2px; background: var(--dsw-alias-border-l2); }
-.modeSwitch { box-sizing: border-box; display: inline-flex; flex: none; align-items: center; gap: 2px; height: 40px; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-interactive-bg-hover); }
+.modeSwitch { box-sizing: border-box; display: inline-flex; flex: none; align-items: center; gap: 2px; height: 40px; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-interactive-bg-hover); transition: background .2s ease; }
 .activeMode, .officeButton { height: 32px; padding-inline: 12px; border-radius: var(--dsw-radius-sm); }
 .activeMode { color: var(--dsw-alias-state-business-primary); background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-soft); font-weight: 500; }
 .officeButton { background: transparent; }
+.officeButton > svg, .activeMode > svg { display: block; flex: none; width: 16px; height: 16px; }
 .modeLabel { display: inline; }
 .officeButton:focus-visible, .tenantButton:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 1px; }
 @media (hover: hover) {
   .tenantButton:not(:disabled):hover, .officeButton:not(:disabled):hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 }
-@container shell-topbar-leading (max-width: 560px) {
-  .modeSwitch { gap: 8px; padding: 0; background: transparent; }
+.spotlightOverlay { position: fixed; inset: 0; z-index: 100000; }
+.spotlightFrame { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+
+/* Mobile topbar mirrors the uouo.work office topbar at the same breakpoints. */
+@media (max-width: 1024px) {
+  .tenantName { max-width: 110px; }
+}
+@media (max-width: 720px) {
+  .root { gap: 8px; }
+  .tenantAvatar { width: 28px; height: 28px; font-size: 12px; border-radius: 8px; }
+  .tenantName { max-width: 112px; }
+  .modeSwitch { height: 32px; gap: 4px; padding: 0; background: transparent; border-radius: 0; }
   .modeLabel { display: none; }
-  .activeMode, .officeButton { width: 32px; padding-inline: 0; }
+  .activeMode, .officeButton { width: 34px; height: 30px; padding-inline: 0; gap: 0; }
 }
-@media (pointer: coarse), (max-width: 560px) {
-  .modeSwitch { gap: 8px; padding: 0; background: transparent; }
-  .modeLabel { display: none; }
-  .activeMode, .officeButton { width: 32px; padding-inline: 0; }
+@media (max-width: 480px) {
+  .tenantButton { gap: 5px; }
 }
-@container shell-topbar-leading (max-width: 430px) {
-  .tenantButton { max-width: 176px; }
-  .tenantName, .brandName { max-width: 110px; }
-}
-@media (max-width: 430px) {
-  .tenantButton { max-width: 176px; }
-  .tenantName, .brandName { max-width: 110px; }
+@media (max-width: 360px) {
+  .tenantButton { max-width: 150px; gap: 5px; }
+  .tenantName { max-width: 76px; }
 }

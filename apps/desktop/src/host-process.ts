@@ -88,11 +88,18 @@ function isOwnedHostUrl(value: unknown): value is string {
   try {
     const url = new URL(value)
     return (url.protocol === 'http:' || url.protocol === 'https:')
-      && url.hostname === '127.0.0.1' && url.username === '' && url.password === ''
+      && url.username === '' && url.password === ''
       && url.pathname === '/' && url.search === '' && url.hash === ''
   } catch (_invalidUrl) {
     return false
   }
+}
+
+function isReadyHostUrl(value: unknown, bindAddress: string, port: number | undefined, secure: boolean): value is string {
+  if (!isOwnedHostUrl(value)) return false
+  const url = new URL(value)
+  return url.hostname === bindAddress && (port === undefined || url.port === String(port))
+    && url.protocol === (secure ? 'https:' : 'http:')
 }
 
 function isDesktopHostEvent(message: unknown): message is DesktopHostEvent {
@@ -192,6 +199,16 @@ export class DesktopHostFatalError extends Error {
 
 /** Launch configuration and Main-process listeners for one Desktop Host. */
 export interface DesktopHostProcessOptions {
+  /** One concrete interface address the Host may bind and announce. Defaults to local IPv4 loopback. */
+  readonly bindAddress?: string | undefined
+  /** Listener port; the ready URL is restricted to this exact port when supplied. */
+  readonly port?: number | undefined
+  /** Loopback-only HTTP port reserved for Uouo Work OAuth callbacks. */
+  readonly callbackPort?: number | undefined
+  /** PEM server certificate chain for an HTTPS Host. Must be paired with `tlsKey`. */
+  readonly tlsCert?: string | undefined
+  /** Unencrypted PEM key paired with `tlsCert`. */
+  readonly tlsKey?: string | undefined
   /** Loopback inspector port for workspace development. */
   readonly inspectPort?: number | undefined
   /** Environment inherited by the Host and its plugin subprocesses. Defaults to the current process environment. */
@@ -254,7 +271,20 @@ export class DesktopHostProcess {
   async start(): Promise<DesktopHostReady> {
     if (this.child !== undefined) return this.readyPromise
     const entry = join(this.runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'index.js')
-    const { inspectPort, primaryRuntime, packageManager, frameReceiverPath, environment = process.env, channels = [] } = this.options
+    const {
+      inspectPort, primaryRuntime, packageManager, frameReceiverPath, environment = process.env, channels = [],
+      bindAddress = '127.0.0.1', port, callbackPort, tlsCert, tlsKey,
+    } = this.options
+    if ((tlsCert === undefined) !== (tlsKey === undefined)) {
+      throw /* plain-error: Invalid Desktop startup configuration is presented by the existing fatal startup dialog. */ new Error('dsh desktop: Host TLS certificate and key must be supplied together')
+    }
+    if (port !== undefined && (!Number.isSafeInteger(port) || port < 1 || port > 65_535)) {
+      throw /* plain-error: Invalid Desktop startup configuration is presented by the existing fatal startup dialog. */ new Error('dsh desktop: Host port must be an integer from 1 through 65535')
+    }
+    if (callbackPort !== undefined && (!Number.isSafeInteger(callbackPort) || callbackPort < 1 || callbackPort > 65_535
+      || callbackPort === port)) {
+      throw /* plain-error: Invalid Desktop startup configuration is presented by the existing fatal startup dialog. */ new Error('dsh desktop: callback port must be an integer from 1 through 65535 and differ from the Host port')
+    }
     const child = spawn(this.node, [
       '--expose-internals',
       ...(inspectPort === undefined ? [] : [`--inspect=127.0.0.1:${String(inspectPort)}`]),
@@ -265,6 +295,9 @@ export class DesktopHostProcess {
       primaryRuntime ?? '',
       ...packageManager === undefined ? [] : [packageManager.pnpm, packageManager.nodeBin],
       ...(frameReceiverPath === undefined ? [] : ['--frame-receiver-path', frameReceiverPath]),
+      '--host-bind-address', bindAddress,
+      ...(callbackPort === undefined ? [] : ['--uouo-callback-port', String(callbackPort)]),
+      ...(tlsCert === undefined || tlsKey === undefined ? [] : ['--tls-cert', tlsCert, '--tls-key', tlsKey]),
     ], {
       cwd: this.projectDir,
       env: desktopNodeEnvironment(this.node, undefined, environment),
@@ -293,6 +326,11 @@ export class DesktopHostProcess {
       if (receivers.some(receive => receive(message))) return
       if (!isDesktopHostEvent(message)) {
         this.fail(new Error('dsh desktop host sent an invalid IPC event'))
+        child.kill('SIGTERM')
+        return
+      }
+      if (message.type === 'ready' && !isReadyHostUrl(message.url, bindAddress, port, tlsCert !== undefined)) {
+        this.fail(new Error('dsh desktop host announced a URL outside its configured listener'))
         child.kill('SIGTERM')
         return
       }

@@ -10,11 +10,12 @@ import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import z from '@deepseek-ai/schemastery'
 import semver from 'semver'
-import { TypertRemoteService, Remote, RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
+import { TypertRemoteService, Remote, RemoteError, remoteErrorOf, principalOf } from '@deepseek-ai/dsh-typert-protocol'
 import { detailImageResponse, NPM_FILE_SOURCES } from '@deepseek-ai/dsh-plugin-detail'
 import type { NpmFileSource } from '@deepseek-ai/dsh-plugin-detail/types'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import type {} from '@deepseek-ai/dsh-client-connection'
+import type {} from '@deepseek-ai/dsh-workspace'
 import { readBundleDocument, readBundleImage, type BundleDetailOptions } from './bundle-detail.ts'
 import { pluginEntryId, readPluginInventory } from '@deepseek-ai/dsh-host-plugin-inventory'
 import {
@@ -35,6 +36,10 @@ import { officialBundleInstallTarget } from './official-install-target.ts'
 import { dependencySpec, InvalidInstallSpecError, parseInstallSpec, pinnedGitOrigin, type ParsedInstallSpec } from './install-spec.ts'
 import { attributeFailure, normalizeRegistry, NPMMIRROR_REGISTRY, registryPlan } from './registry.ts'
 import { flatten, writePluginEnabled } from './patch.ts'
+import {
+  emptyPluginScopeState, pluginScopeKey, readPluginScopeStore, writePluginScopeStore,
+  type PluginScopeOwner, type PluginScopeState, type PluginScopeStore,
+} from './scope-store.ts'
 import { incompatiblePlugin, ManagementFailure } from './failure.ts'
 import { PluginManagerError, readProfileState } from './error.ts'
 import { installPluginReference } from './plugin-reference.ts'
@@ -376,6 +381,8 @@ export class PluginManager extends TypertRemoteService {
    */
   private readonly metas = new Map<string, PluginLocalizedMeta | undefined>()
   private metasResolution: RuntimeResolution | undefined
+  private scopeStore: PluginScopeStore | undefined
+  private appliedScopeKey: string | undefined
 
   constructor(ctx: Context, config: Config) {
     super(ctx, 'pluginManager')
@@ -416,9 +423,180 @@ export class PluginManager extends TypertRemoteService {
     ), 'plugin-manager: plugin references')
     ctx.inject(['connection'], (scope) => {
       scope.effect(() => scope.connection.fetch.register({
-        path: DETAIL_FILE_PATH, methods: ['GET'], requestBody: 'buffered', fetch: request => this.serveDetailFile(request),
+        path: DETAIL_FILE_PATH, methods: ['GET'], requestBody: 'buffered',
+        authorize: (_request, peer) => {
+          const kind: unknown = Reflect.get(peer.principal, 'kind')
+          return kind === 'owner' || kind === 'uouowork-user'
+        },
+        fetch: request => this.serveDetailFile(request),
       }), `plugin-manager: ${DETAIL_FILE_PATH}`)
     })
+    ctx.on('workspace/access-scope-changed', () => {
+      void new Promise<void>((resolve) => { setTimeout(resolve, 50) })
+        .then(() => this.applyActiveScope())
+        .catch((error: unknown) => { ctx.logger.warn('plugin-manager: account-scoped enablement refresh failed', error) })
+    })
+  }
+
+  private currentScope(): PluginScopeOwner | undefined {
+    const account: unknown = this.ownerContext.get('uouoAccount')
+    if (typeof account !== 'object' || account === null
+      || typeof Reflect.get(account, 'activeOwnerScope') !== 'function'
+      || typeof Reflect.get(account, 'activeTenantForUser') !== 'function') return undefined
+    const activeOwnerScope = Reflect.get(account, 'activeOwnerScope') as (this: unknown) => PluginScopeOwner | undefined
+    const activeTenantForUser = Reflect.get(account, 'activeTenantForUser') as (
+      this: unknown, userId: string,
+    ) => { readonly tenantId: string; readonly origin: string } | undefined
+    let invocation: Parameters<typeof principalOf>[0]
+    try {
+      invocation = this.ctx.invocation
+    } catch (error: unknown) {
+      // Unit trees without a Typert Remote service do not register the invocation accessor.
+      void error
+      invocation = undefined
+    }
+    const principal = principalOf(invocation)
+    if (principal === undefined) {
+      const owner = activeOwnerScope.call(account)
+      return owner !== undefined && owner.userId.length > 0 && owner.origin.length > 0 ? owner : undefined
+    }
+    const kind: unknown = Reflect.get(principal, 'kind')
+    if (kind !== 'uouowork-user') return undefined
+    const userId: unknown = Reflect.get(principal, 'userId')
+    if (typeof userId !== 'string' || userId.length === 0) return undefined
+    const tenant = activeTenantForUser.call(account, userId)
+    if (tenant === undefined || tenant.tenantId.length === 0 || tenant.origin.length === 0) return undefined
+    return { userId, tenantId: tenant.tenantId, origin: tenant.origin }
+  }
+
+  private ensureScopeStore(): PluginScopeStore {
+    if (this.scopeStore !== undefined) return this.scopeStore
+    const existing = readPluginScopeStore(this.profile.dir)
+    if (existing !== undefined) {
+      this.scopeStore = existing
+      return existing
+    }
+    const manifest = readProfileManifest('dsh', this.profile.dir)
+    const patches = readProfilePatches('dsh', this.profile)
+    const nameById = new Map<string, string>()
+    for (const row of flatten(composeEntries([patches]))) {
+      if (typeof row.id === 'string') nameById.set(row.id, row.name)
+    }
+    const plugins: PluginScopeState['plugins'] = {}
+    for (const item of patches) {
+      if (typeof item.id !== 'string' || item.insert !== undefined || typeof item.disabled !== 'boolean') continue
+      plugins[item.id] = {
+        moduleName: typeof item.name === 'string' ? item.name : nameById.get(item.id) ?? '',
+        enabled: !item.disabled,
+      }
+    }
+    const bundles: PluginScopeState['bundles'] = {}
+    for (const name of bundleSelection(manifest)) bundles[name] = true
+    this.scopeStore = { version: 1, baseline: { plugins, bundles, removedBundles: {} }, scopes: {} }
+    writePluginScopeStore(this.profile.dir, this.scopeStore)
+    return this.scopeStore
+  }
+
+  private scopeStateFor(store: PluginScopeStore, key: string): PluginScopeState {
+    return store.scopes[key] ?? emptyPluginScopeState()
+  }
+
+  private callerHiddenBundles(): { names: Set<string>; rowIds: Set<string> } {
+    const names = new Set<string>()
+    const rowIds = new Set<string>()
+    const scope = this.currentScope()
+    if (scope === undefined) return { names, rowIds }
+    const store = this.scopeStore ?? readPluginScopeStore(this.profile.dir)
+    const state = store?.scopes[pluginScopeKey(scope)]
+    if (state === undefined) return { names, rowIds }
+    for (const [name, ids] of Object.entries(state.removedBundles)) {
+      names.add(name)
+      for (const id of ids) rowIds.add(id)
+    }
+    return { names, rowIds }
+  }
+
+  private async applyScopeState(store: PluginScopeStore, key: string): Promise<{ changed: boolean; enabledPluginIds: string[] }> {
+    const baseline = store.baseline
+    const scope = this.scopeStateFor(store, key)
+    const enabledPluginIds: string[] = []
+    let changed = false
+    const pluginIds = new Set<string>(Object.keys(baseline.plugins))
+    for (const state of Object.values(store.scopes)) {
+      for (const id of Object.keys(state.plugins)) pluginIds.add(id)
+    }
+    for (const id of Object.keys(scope.plugins)) pluginIds.add(id)
+    for (const id of pluginIds) {
+      const override = scope.plugins[id]
+      const base = baseline.plugins[id]
+      const enabled = override?.enabled ?? base?.enabled ?? true
+      const moduleName = override?.moduleName ?? base?.moduleName
+        ?? Object.values(store.scopes).map(state => state.plugins[id]?.moduleName).find(name => name !== undefined && name.length > 0)
+        ?? ''
+      const patchChanged = await writePluginEnabled(this.profile, id, moduleName, enabled)
+      if (patchChanged) {
+        changed = true
+        if (enabled) enabledPluginIds.push(id)
+      }
+    }
+    const manifest = readProfileManifest('dsh', this.profile.dir)
+    const current = bundleSelection(manifest)
+    const targetBundles = new Set<string>()
+    for (const [name, enabled] of Object.entries(baseline.bundles)) {
+      if (enabled) targetBundles.add(name)
+    }
+    for (const [name, enabled] of Object.entries(scope.bundles)) {
+      if (enabled) targetBundles.add(name)
+      else targetBundles.delete(name)
+    }
+    for (const name of Object.keys(scope.removedBundles)) targetBundles.delete(name)
+    const target = [
+      ...current.filter(name => targetBundles.has(name)),
+      ...[...targetBundles].filter(name => !current.includes(name)),
+    ]
+    if (JSON.stringify(target) !== JSON.stringify(current)) {
+      manifest.dsh = { ...manifest.dsh, profile: { ...manifest.dsh?.profile, bundles: target } }
+      await saveManifest(this.profile.dir, manifest)
+      for (const name of target) if (!current.includes(name)) this.protectsManager(name)
+      changed = true
+    }
+    return { changed, enabledPluginIds }
+  }
+
+  private async applyScopeOwner(owner: PluginScopeOwner | undefined): Promise<void> {
+    if (owner === undefined || owner.userId.length === 0 || owner.origin.length === 0) return
+    const key = pluginScopeKey(owner)
+    if (this.appliedScopeKey === key) return
+    const store = this.scopeStore ?? readPluginScopeStore(this.profile.dir)
+    if (store === undefined && !existsSync(join(this.profile.dir, 'plugin-scopes.json'))) return
+    await this.configure(async () => {
+      if (this.appliedScopeKey === key) return
+      const currentStore = this.ensureScopeStore()
+      const outcome = await this.applyScopeState(currentStore, key)
+      if (outcome.changed) {
+        await this.reload(outcome.enabledPluginIds)
+        this.ownerContext.emit('plugin-manager/changed', { reason: 'plugin' })
+      }
+      this.appliedScopeKey = key
+    })
+  }
+
+  private applyScopeForCaller(): Promise<void> {
+    return this.applyScopeOwner(this.currentScope())
+  }
+
+  private applyActiveScope(): Promise<void> {
+    const account: unknown = this.ownerContext.get('uouoAccount')
+    if (typeof account !== 'object' || account === null) return Promise.resolve()
+    const activeSettingsScope = Reflect.get(account, 'activeSettingsScope')
+    const activeOwnerScope = Reflect.get(account, 'activeOwnerScope')
+    const owner = (typeof activeSettingsScope === 'function'
+      ? (activeSettingsScope as () => PluginScopeOwner | undefined).call(account)
+      : undefined)
+      ?? (typeof activeOwnerScope === 'function'
+        ? (activeOwnerScope as () => PluginScopeOwner | undefined).call(account)
+        : undefined)
+    return this.applyScopeOwner(owner)
   }
 
   /**
@@ -455,7 +633,9 @@ export class PluginManager extends TypertRemoteService {
     const cache = 'no-store'
     if (bundle === null || document === null || path === null) return detailImageResponse('invalid', cache)
     try {
-      const image = await readBundleImage(await this.listedBundle(bundle), document, path, params.get('sources')?.split(',') ?? [], this.detail)
+      const [info] = this.listing(new Set([bundle]))
+      if (info === undefined) throw new RemoteError('plugin-manager/unknown-bundle', `No such bundle: ${bundle}`, { name: bundle })
+      const image = await readBundleImage(info, document, path, params.get('sources')?.split(',') ?? [], this.detail)
       return detailImageResponse(image, cache)
     } catch (error) {
       const failure = remoteErrorOf(error)
@@ -497,9 +677,14 @@ export class PluginManager extends TypertRemoteService {
    */
   @Remote
   async listPlugins(): Promise<PluginInfo[]> {
+    await this.applyScopeForCaller()
+    return this.readPluginList()
+  }
+
+  private async readPluginList(): Promise<PluginInfo[]> {
     const rows = readProfileState(() => flatten(composeEntries([readProfilePatches('dsh', this.profile)])))
     const snapshot = await readPluginInventory(this.ctx, (specifier, parentURL) => this.metaOf(specifier, parentURL))
-    return snapshot.entries.map((entry) => {
+    const entries = snapshot.entries.map((entry): PluginInfo => {
       const actual = [...this.ctx.loader.entries()].find(row => row.id === entry.entryId)
       const candidates = rows.filter(row => row.id === actual?.options.id)
       const candidate = candidates[0]
@@ -512,6 +697,8 @@ export class PluginManager extends TypertRemoteService {
       }
       return { ...entry, patchId: candidate.id }
     })
+    const hidden = this.callerHiddenBundles().rowIds
+    return hidden.size === 0 ? entries : entries.filter(entry => entry.patchId === undefined || !hidden.has(entry.patchId))
   }
 
   /** Read installed, installation-provided, and offline Official catalog bundles, plus selected non-bundle names.
@@ -523,9 +710,11 @@ export class PluginManager extends TypertRemoteService {
    *   installation manifest cannot be read; Remote callers receive `gateway/internal`.
    */
   @Remote
-  listBundles(options?: ListBundlesOptions): Promise<BundleInfo[]> {
-    // The profile reads throw synchronously; starting from a resolved promise reports that as a rejection.
-    return Promise.resolve().then(() => this.listing(options?.names === undefined ? undefined : new Set(options.names)))
+  async listBundles(options?: ListBundlesOptions): Promise<BundleInfo[]> {
+    await this.applyScopeForCaller()
+    const bundles = this.listing(options?.names === undefined ? undefined : new Set(options.names))
+    const hidden = this.callerHiddenBundles().names
+    return hidden.size === 0 ? bundles : bundles.filter(bundle => !hidden.has(bundle.name))
   }
 
   /** The `listBundles()` records, limited to `only` when given; each named record equals its full-listing record. */
@@ -1005,14 +1194,34 @@ export class PluginManager extends TypertRemoteService {
    * @returns Saved and runtime outcomes, including higher-priority overrides.
    */
   @Remote
-  setPluginEnabled(id: PluginEntryId, enabled: boolean): Promise<ChangeResult> {
+  async setPluginEnabled(id: PluginEntryId, enabled: boolean): Promise<ChangeResult> {
+    const scope = this.currentScope()
+    if (scope === undefined) {
+      return this.change(result => this.configure(async () => {
+        const row = (await this.readPluginList()).find(item => item.entryId === id)
+        if (row === undefined) throw new ManagementFailure('unknown-plugin')
+        if (row.readOnlyReason !== undefined) throw new ManagementFailure(row.readOnlyReason)
+        await writePluginEnabled(this.profile, row.patchId, row.moduleName, enabled)
+        Object.assign(result, await this.reload(enabled ? [row.patchId] : []))
+        const current = (await this.readPluginList()).find(item => item.entryId === id)
+        return current?.enabled !== enabled && this.ownerContext.get('hmr') !== undefined ? 'overridden' : undefined
+      }), { stage: 'enable', target: id, enabled }, 'plugin')
+    }
+    await this.applyScopeForCaller()
+    const key = pluginScopeKey(scope)
     return this.change(result => this.configure(async () => {
-      const row = (await this.listPlugins()).find(item => item.entryId === id)
+      const row = (await this.readPluginList()).find(item => item.entryId === id)
       if (row === undefined) throw new ManagementFailure('unknown-plugin')
       if (row.readOnlyReason !== undefined) throw new ManagementFailure(row.readOnlyReason)
-      await writePluginEnabled(this.profile, row.patchId, row.moduleName, enabled)
-      Object.assign(result, await this.reload(enabled ? [row.patchId] : []))
-      const current = (await this.listPlugins()).find(item => item.entryId === id)
+      const store = this.ensureScopeStore()
+      const state = store.scopes[key] ?? (store.scopes[key] = emptyPluginScopeState())
+      state.plugins[row.patchId] = { moduleName: row.moduleName, enabled }
+      writePluginScopeStore(this.profile.dir, store)
+      const outcome = await this.applyScopeState(store, key)
+      const reloadIds = outcome.enabledPluginIds.length > 0 ? outcome.enabledPluginIds : enabled ? [row.patchId] : []
+      Object.assign(result, await this.reload(reloadIds))
+      this.appliedScopeKey = key
+      const current = (await this.readPluginList()).find(item => item.entryId === id)
       return current?.enabled !== enabled && this.ownerContext.get('hmr') !== undefined ? 'overridden' : undefined
     }), { stage: 'enable', target: id, enabled }, 'plugin')
   }
@@ -1023,10 +1232,28 @@ export class PluginManager extends TypertRemoteService {
    * @returns Persisted and runtime outcomes.
    */
   @Remote
-  setBundleEnabled(name: string, enabled: boolean): Promise<ChangeResult> {
+  async setBundleEnabled(name: string, enabled: boolean): Promise<ChangeResult> {
+    const scope = this.currentScope()
+    if (scope === undefined) {
+      return this.change(result => this.configure(async () => {
+        await this.selectBundle(name, enabled)
+        Object.assign(result, enabled ? await this.publishAndReload(this.bundleRows(name).map(row => row.id)) : await this.reload())
+      }), { stage: 'enable', target: name, enabled }, 'bundle')
+    }
+    await this.applyScopeForCaller()
+    const key = pluginScopeKey(scope)
     return this.change(result => this.configure(async () => {
+      const store = this.ensureScopeStore()
       await this.selectBundle(name, enabled)
-      Object.assign(result, enabled ? await this.publishAndReload(this.bundleRows(name).map(row => row.id)) : await this.reload())
+      const state = store.scopes[key] ?? (store.scopes[key] = emptyPluginScopeState())
+      state.bundles[name] = enabled
+      if (enabled) Reflect.deleteProperty(state.removedBundles, name)
+      writePluginScopeStore(this.profile.dir, store)
+      const outcome = await this.applyScopeState(store, key)
+      Object.assign(result, enabled
+        ? await this.reload(this.bundleRows(name).map(row => row.id))
+        : await this.reload(outcome.enabledPluginIds))
+      this.appliedScopeKey = key
     }), { stage: 'enable', target: name, enabled }, 'bundle')
   }
 
@@ -1180,6 +1407,15 @@ export class PluginManager extends TypertRemoteService {
       result.stage = 'enable'
       return this.configure(async () => {
         if (options?.enabled !== false) await this.selectBundle(name, true)
+        const store = this.scopeStore ?? readPluginScopeStore(this.profile.dir)
+        if (store !== undefined && options?.enabled !== false) {
+          for (const state of [store.baseline, ...Object.values(store.scopes)]) {
+            state.bundles[name] = true
+            Reflect.deleteProperty(state.removedBundles, name)
+          }
+          writePluginScopeStore(this.profile.dir, store)
+          this.scopeStore = store
+        }
         // Without HMR the replaced package's plugins keep running until the restart the result already reports.
         if (Object.hasOwn(before, name) && this.ownerContext.get('hmr') === undefined) return
         // A selected bundle's own rows must start.
@@ -1224,7 +1460,9 @@ export class PluginManager extends TypertRemoteService {
    * @returns Removal diagnostics and the remaining profile state.
    */
   @Remote
-  removeBundle(name: string): Promise<ChangeResult> {
+  async removeBundle(name: string): Promise<ChangeResult> {
+    const scope = this.currentScope()
+    if (scope !== undefined) return this.removeBundleInScope(scope, name)
     return this.change(async (result) => {
       const installed = await this.configure(async () => {
         const bundle = this.listing(new Set([name])).find(item => item.name === name)
@@ -1238,6 +1476,17 @@ export class PluginManager extends TypertRemoteService {
         if (bundle.enabled) {
           await this.selectBundle(name, false)
           Object.assign(result, await this.reload())
+        }
+        const store = this.scopeStore ?? readPluginScopeStore(this.profile.dir)
+        if (store !== undefined) {
+          const rowIds = new Set(contributions.flatMap(row => typeof row.id === 'string' ? [row.id] : []))
+          for (const state of [store.baseline, ...Object.values(store.scopes)]) {
+            Reflect.deleteProperty(state.bundles, name)
+            Reflect.deleteProperty(state.removedBundles, name)
+            for (const id of rowIds) Reflect.deleteProperty(state.plugins, id)
+          }
+          writePluginScopeStore(this.profile.dir, store)
+          this.scopeStore = store
         }
         if ([...this.ctx.loader.entries()].some(entry => entry.fiber?.uid != null
           && contributions.some(row => row.id === entry.options.id && row.name === entry.options.name))) {
@@ -1256,6 +1505,27 @@ export class PluginManager extends TypertRemoteService {
       this.installedFrom.delete(name)
       Object.assign(result, await this.configure(() => this.publishAndReload()))
     }, { stage: 'remove', target: name }, 'remove')
+  }
+
+  private async removeBundleInScope(scope: PluginScopeOwner, name: string): Promise<ChangeResult> {
+    await this.applyScopeForCaller()
+    const key = pluginScopeKey(scope)
+    return this.change(result => this.configure(async () => {
+      const bundle = this.listing(new Set([name])).find(item => item.name === name)
+      if (bundle === undefined || !bundle.removable) throw new ManagementFailure('not-removable')
+      if (this.ownerContext.get('hmr') === undefined && bundle.enabled) throw new ManagementFailure('stop-profile')
+      const contributions = bundle.error === undefined ? this.bundleRows(name) : []
+      const rowIds = contributions.flatMap(row => typeof row.id === 'string' ? [row.id] : [])
+      const store = this.ensureScopeStore()
+      const state = store.scopes[key] ?? (store.scopes[key] = emptyPluginScopeState())
+      state.removedBundles[name] = rowIds
+      Reflect.deleteProperty(state.bundles, name)
+      for (const id of rowIds) Reflect.deleteProperty(state.plugins, id)
+      writePluginScopeStore(this.profile.dir, store)
+      const outcome = await this.applyScopeState(store, key)
+      Object.assign(result, await this.reload(outcome.enabledPluginIds))
+      this.appliedScopeKey = key
+    }), { stage: 'remove', target: name }, 'remove')
   }
 
   /** The rows a bundle's patch inserts and the existing rows it changes; an unreadable patch throws. */
@@ -1526,7 +1796,7 @@ export class PluginManager extends TypertRemoteService {
   }
 
   private diskState(): string {
-    return ['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml', PROFILE_COMPATIBILITY_FILENAME].map((file) => {
+    return ['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml', PROFILE_COMPATIBILITY_FILENAME, 'plugin-scopes.json'].map((file) => {
       try { return readFileSync(join(this.profile.dir, file), 'utf8') }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''

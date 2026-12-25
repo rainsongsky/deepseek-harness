@@ -14,5 +14,5 @@ export const loginHintDomainSpec = defineDomain({
   name: 'uouo_login_hint',
   version: 1,
   layout: 'per-record',
-  tables: { emails: domainTable<typeof LAST_LOGIN_EMAIL_KEY, string>(loginHintEmailSchema) },
+  tables: { emails: domainTable<string, string>(loginHintEmailSchema) },
 })

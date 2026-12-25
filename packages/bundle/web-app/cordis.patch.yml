@@ -19,17 +19,22 @@
     personaPrefix: >-
       You are a coding agent powered by the {{model}} model.
 
-# Uouo Work's OAuth return address follows the canonical browser URL so a
+# Uouo Work's Web OAuth return address follows the canonical browser URL so a
 # prefix-stripping HTTPS proxy can deliver the callback back to this Host.
-# Development and test environments use https://dev.uouo.work:5174; production
-# releases use https://app.uouo.work. Deployments can copy the project template
-# at deploy/templates/uouowork-web.patch.yml and edit its HTTPS origin.
+# Desktop uses a loopback-only HTTP callback listener so native sign-in returns
+# to the Host that owns its PKCE attempt without exposing the callback on LAN.
+# DSH_UOUO_ORIGIN overrides the environment default; a profile patch can also
+# set uouoOrigin directly. Development and test environments otherwise use
+# https://dev.uouo.work:5174; production releases use https://app.uouo.work.
+# Deployments can copy the project template at
+# deploy/templates/uouowork-web.patch.yml and edit its HTTPS origin.
 - id: uouowork-account
   inject: [webApp]
   config:
-    uouoOrigin: !!js "process.env.NODE_ENV === 'production' || (ctx.get('profileContext')?.name === 'desktop' && process.env.DSH_DESKTOP_DEV_APP !== '1') ? 'https://app.uouo.work' : 'https://dev.uouo.work:5174'"
+    uouoOrigin: !!js "process.env.DSH_UOUO_ORIGIN ?? (process.env.NODE_ENV === 'production' || (ctx.get('profileContext')?.name === 'desktop' && process.env.DSH_DESKTOP_DEV_APP !== '1') ? 'https://app.uouo.work' : 'https://dev.uouo.work:5174')"
     apiPathPrefix: '/platform-api'
-    callbackBaseUrl: !!js ctx.webApp.getAdvertisedUrl()
+    callbackBaseUrl: !!js "ctx.get('profileContext')?.name === 'desktop' ? process.env.DSH_DESKTOP_HOST_CALLBACK_URL : ctx.webApp.getAdvertisedUrl()"
+    desktopCallback: !!js "ctx.get('profileContext')?.name === 'desktop'"
 
 # Full-text session search is opt-in (the base row's `openAt: never`). This
 # restatement keeps the Web values on one ephemeral in-memory index; a
@@ -214,6 +219,7 @@
         host: !!js ctx.webStartup.host ?? '127.0.0.1'
         port: !!js ctx.webStartup.port ?? 3080
         tls: !!js ctx.webStartup.tls
+        loopbackHttpPort: !!js "process.env.DSH_DESKTOP_HOST_CALLBACK_PORT === undefined || process.env.DSH_DESKTOP_HOST_CALLBACK_PORT === '' ? undefined : Number(process.env.DSH_DESKTOP_HOST_CALLBACK_PORT)"
         compression: gzip
         compressionLevel: 1
         compressionThresholdBytes: 1024

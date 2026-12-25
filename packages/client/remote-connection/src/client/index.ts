@@ -150,21 +150,24 @@ export async function apply(ctx: Context): Promise<void> {
       sync()
       return unsubscribe
     }, 'remote-connection: login connection')
-    scope.slots.inject('settings.section', () => scope.slots.register({
-      name: 'settings.section', id: 'remote-connection', order: 25,
-      label: () => t('title'),
-      inject: () => ({ visit }),
-      children: {
-        'settings.remoteConnection.content': { kind: 'single', scope: 'root', inject: face },
-        'settings.remoteConnection.extensions': { kind: 'list', scope: 'root', inject: face },
-      },
-    }, RemoteConnectionSettings))
-    scope.slots.inject('settings.remoteConnection.content', () => scope.slots.register({
-      name: 'settings.remoteConnection.content', locale: 'remoteConnection',
-    }, RemoteConnectionSection))
-    scope.slots.inject('shell.overlay', () => scope.slots.register({
-      name: 'shell.overlay', id: 'remote-connection-copy', locale: 'remoteConnection', inject: () => linkFace,
-    }, LoginLinkToast))
+    // The owner manages all browser access; signed tenant users may create account-scoped QR logins.
+    scope.remoteAccess.whenAccess('remoteConnection/status', function* () {
+      yield scope.slots.inject('settings.section', () => scope.slots.register({
+        name: 'settings.section', id: 'remote-connection', order: 25,
+        label: () => t('title'),
+        inject: () => ({ visit }),
+        children: {
+          'settings.remoteConnection.content': { kind: 'single', scope: 'root', inject: face },
+          'settings.remoteConnection.extensions': { kind: 'list', scope: 'root', inject: face },
+        },
+      }, RemoteConnectionSettings))
+      yield scope.slots.inject('settings.remoteConnection.content', () => scope.slots.register({
+        name: 'settings.remoteConnection.content', locale: 'remoteConnection',
+      }, RemoteConnectionSection))
+      yield scope.slots.inject('shell.overlay', () => scope.slots.register({
+        name: 'shell.overlay', id: 'remote-connection-copy', locale: 'remoteConnection', inject: () => linkFace,
+      }, LoginLinkToast))
+    })
     scope.remoteAccess.whenAccess('remoteConnection/pairingRequests', function* () {
       approval.activate()
       yield () => { approval.dispose() }

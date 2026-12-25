@@ -1,9 +1,10 @@
 /**
  * Authenticated GET/HEAD /api/file reads bounded file responses through
- * the composed filesystem provider. Paths and MIME types do not restrict access;
- * the connection service authenticates requests before this handler. A request
- * without the current `v` version is redirected, uncached, to the versioned URL,
- * whose response is cacheable indefinitely.
+ * the composed filesystem provider. The connection service authenticates requests
+ * before this handler; Host-owner requests use the configured filesystem policy,
+ * while Uouo Work users are limited to paths inside their owned Workspaces. A
+ * request without the current `v` version is redirected, uncached, to the
+ * versioned URL, whose response is cacheable indefinitely.
  * @module @deepseek-ai/dsh-api-session-controller/media-references
  */
 
@@ -11,7 +12,8 @@ import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-attachment'
-import { FsError, type FileSystem } from '@deepseek-ai/dsh-fs'
+import type {} from '@deepseek-ai/dsh-workspace'
+import { FsError, type FileSystem, type FsTarget } from '@deepseek-ai/dsh-fs'
 import mime from 'mime-types'
 
 const BASE_HEADERS = {
@@ -23,7 +25,12 @@ const NO_STORE = { ...BASE_HEADERS, 'Cache-Control': 'private, no-store' }
 // A versioned URL names one file version, so its response never changes.
 const VERSIONED = { ...BASE_HEADERS, 'Cache-Control': 'private, max-age=31536000, immutable' }
 
-async function serveFile(request: Request, fs: FileSystem, maxBytes: number): Promise<Response> {
+async function serveFile(
+  request: Request,
+  fs: FileSystem,
+  maxBytes: number,
+  workspacePaths: readonly string[] | undefined,
+): Promise<Response> {
   const fail = (status: number, text: string): Response =>
     new Response(request.method === 'HEAD' ? null : text, { status, headers: NO_STORE })
   const params = new URL(request.url).searchParams
@@ -32,6 +39,9 @@ async function serveFile(request: Request, fs: FileSystem, maxBytes: number): Pr
   if (path.includes('\0') || !isAbsolute(path)) return fail(400, 'absolute path required')
   try {
     const target = await fs.resolve(path, { signal: request.signal })
+    if (workspacePaths !== undefined && !(await isInsideWorkspace(fs, target, workspacePaths, request.signal))) {
+      return fail(403, 'forbidden')
+    }
     const info = await fs.stat(target, request.signal)
     if (info === undefined) return fail(404, 'not found')
     if (info.type !== 'file') return fail(403, 'not a regular file')
@@ -66,19 +76,73 @@ async function serveFile(request: Request, fs: FileSystem, maxBytes: number): Pr
   }
 }
 
+/** Resolve canonical workspace roots in the same filesystem provider as the requested file. */
+async function isInsideWorkspace(
+  fs: FileSystem,
+  target: FsTarget,
+  workspacePaths: readonly string[],
+  signal: AbortSignal,
+): Promise<boolean> {
+  for (const path of workspacePaths) {
+    const root = await fs.resolve(path, { signal })
+    if (fs.contains(root, target)) return true
+  }
+  return false
+}
+
 /**
  * File-display contribution. The connection service supplies authentication;
  * `ctx.fs` supplies the execution world's paths, reads, and access policy.
  */
 export const SessionMediaReferences = {
-  inject: ['connection', 'fs', 'attachments'],
+  inject: ['connection', 'fs', 'attachments', 'workspaceRegistry'],
   apply(ctx: Context): void {
     const maxBytes = ctx.attachments.imageLimits.maxImageBytes
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/file',
       methods: ['GET', 'HEAD'],
       requestBody: 'buffered',
-      fetch: request => serveFile(request, ctx.fs, maxBytes),
+      authorize: (_request, peer) => {
+        const kind: unknown = Reflect.get(peer.principal, 'kind')
+        return kind === 'uouowork-user'
+      },
+      fetch: (request, peer) => {
+        const principal = peer?.principal
+        const kind: unknown = principal === undefined ? undefined : Reflect.get(principal, 'kind')
+        if (principal === undefined || kind === 'owner') {
+          return serveFile(request, ctx.fs, maxBytes, undefined)
+        }
+        if (kind !== 'uouowork-user') {
+          return Promise.resolve(new Response('forbidden', { status: 403 }))
+        }
+        const userId: unknown = Reflect.get(principal, 'userId')
+        if (typeof userId !== 'string' || userId.length === 0) {
+          return Promise.resolve(new Response('forbidden', { status: 403 }))
+        }
+        const tenant = activeTenantForUser(ctx, userId)
+        if (tenant === undefined) return Promise.resolve(new Response('forbidden', { status: 403 }))
+        const paths = ctx.workspaceRegistry.list()
+          .filter(workspace => workspace.ownerUserId === userId
+            && workspace.ownerTenantId === tenant.tenantId && workspace.ownerOrigin === tenant.origin)
+          .map(workspace => workspace.path)
+        return serveFile(request, ctx.fs, maxBytes, paths)
+      },
     }), 'session-controller: /api/file')
   },
+}
+
+/** Account-owned tenant lookup shared with Workspace authorization. */
+interface ActiveTenantProvider {
+  /** @param userId - authenticated user identifier from the Peer principal. @returns active tenant and origin. */
+  activeTenantForUser(userId: string): { readonly tenantId: string; readonly origin: string } | undefined
+}
+
+function activeTenantForUser(ctx: Context, userId: string): { readonly tenantId: string; readonly origin: string } | undefined {
+  const account: unknown = ctx.get('uouoAccount')
+  return isActiveTenantProvider(account) ? account.activeTenantForUser(userId) : undefined
+}
+
+function isActiveTenantProvider(value: unknown): value is ActiveTenantProvider {
+  return typeof value === 'object' && value !== null
+    && typeof Reflect.get(value, 'activeTenantForUser') === 'function'
 }
