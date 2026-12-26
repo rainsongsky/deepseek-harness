@@ -12,6 +12,8 @@ export interface Planes {
   stored?: Record<string, string>
   /** Account service stand-in. */
   account?: DeepSeekAccount
+  /** Active account settings scope; mounts a `settings` stand-in when provided. */
+  scopeKey?: string
 }
 
 const mounted: Context[] = []
@@ -38,6 +40,9 @@ export async function mount(planes: Planes = {}): Promise<Context> {
     } as never)
   }
   if (planes.account !== undefined) ctx.provide('deepseekAccount', planes.account)
+  if (planes.scopeKey !== undefined) {
+    ctx.provide('settings', { accountScopeKey: () => planes.scopeKey } as never)
+  }
   await ctx.plugin(DeepSeekAuth)
   return ctx
 }

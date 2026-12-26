@@ -41,6 +41,17 @@ describe('attempt classification', () => {
     expect(await outcome((_request, response) => { response.writeHead(401).end() })).toEqual({ kind: 'credentials-rejected', diagnostic: 'HTTP 401' })
   })
 
+  it('classifies authentication errors on non-401 statuses as credential rejection', async () => {
+    const body = { error: { message: 'Authentication Fails, Your api key: ****hwyf is invalid',
+      type: 'authentication_error', code: 'authentication_error' } }
+    expect(await outcome(json(550, body))).toEqual({
+      kind: 'credentials-rejected',
+      diagnostic: 'HTTP 550: Authentication Fails, Your api key: ****hwyf is invalid',
+    })
+    expect(await outcome(json(403, { error: { message: 'bad key', type: 'authentication_error' } })))
+      .toEqual({ kind: 'credentials-rejected', diagnostic: 'HTTP 403: bad key' })
+  })
+
   it('bounds the response body and stops reading at the limit', async () => {
     expect(await outcome(recognized('x'.repeat(200)), { maxResponseBytes: 100 }))
       .toEqual({ kind: 'failed', code: 'service-error', diagnostic: 'response exceeds 100 bytes' })

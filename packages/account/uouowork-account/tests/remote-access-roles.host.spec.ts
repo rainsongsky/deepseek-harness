@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { RemoteAccessResource } from '@deepseek-ai/dsh-api-remote-access'
+import type { RemoteAccessAction, RemoteAccessResource } from '@deepseek-ai/dsh-api-remote-access'
 import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
 import type { PrincipalMap } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
@@ -9,8 +9,9 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId, WorkspaceOwnerId, WorkspaceOwnerTenantId } from '@deepseek-ai/dsh-workspace/types'
 import type {} from '../src/index.ts'
 import {
-  OWN_SESSION_ROLE, OWN_WORKSPACE_ROLE, USER_ACCOUNT_SCOPE_ROLE, USER_GLOBAL_ROLE, USER_TENANT_GLOBAL_ROLE,
-  uouoworkAccountScopeId, workspaceBindingsForTenant,
+  OWN_SESSION_ROLE, OWN_SESSION_WORKSPACE_FILES_ROLE, OWN_WORKSPACE_ROLE,
+  USER_ACCOUNT_SCOPE_ROLE, USER_GLOBAL_ROLE, USER_TENANT_GLOBAL_ROLE,
+  uouoworkAccountScopeId, workspaceBindingsForTenant, workspaceFilesCondition,
 } from '../src/access-roles.ts'
 import type { UouoUserId } from '../src/types.ts'
 
@@ -53,6 +54,7 @@ describe('Uouo Work access roles', () => {
       'pluginManager/listPlugins',
       'pluginInventory/list',
       'pluginRegistryProbe/fastest',
+      'pluginEvents/follow',
     ]))
     expect(USER_GLOBAL_ROLE.actions).not.toEqual(expect.arrayContaining([
       'pluginManager/installBundle', 'pluginManager/updateBundle', 'pluginManager/removeBundle',
@@ -218,5 +220,50 @@ describe('Uouo Work access roles', () => {
     })
 
     expect(ctx.remoteAccess.decide({ principal, action: 'session/create', resources })).toEqual({ kind: 'allow' })
+  })
+
+  it('confines owned-session file previews to the account Workspace directories', async () => {
+    const ctx = new Context()
+    roots.push(ctx)
+    await ctx.plugin(TypertRegistry)
+    await ctx.plugin(RemoteAccessService)
+
+    const userId = brandString<UouoUserId>('user-2')
+    const sessionId = brandString<SessionId>('owned-session')
+    const scopeId = uouoworkAccountScopeId(userId, 'tenant-a', 'https://uouo.example')
+    const principal: PrincipalMap['uouowork-user'] = { kind: 'uouowork-user', userId }
+    const root = '/Users/me/Documents/harness/accounts/key/tenants/tenant-a'
+    const condition = workspaceFilesCondition([`${root}/default-workspace`, root])
+    ctx.remoteAccess.registerPolicy('uouowork-user', {
+      bindings: () => [
+        { role: OWN_SESSION_ROLE, resource: { kind: 'session', id: sessionId } },
+        { role: OWN_SESSION_WORKSPACE_FILES_ROLE, resource: { kind: 'session', id: sessionId }, condition },
+        { role: USER_ACCOUNT_SCOPE_ROLE, resource: { kind: 'uouoworkAccountScope', id: scopeId } },
+      ],
+      requiredResources: () => [{ kind: 'uouoworkAccountScope', id: scopeId }],
+    })
+
+    const ask = (path: string, action: RemoteAccessAction = 'workspaceFiles/read') => ctx.remoteAccess.decide({
+      principal, action,
+      resources: [{ kind: 'session', id: sessionId }],
+      args: { workspaceFileScopeId: sessionId, path },
+    })
+    expect(ask(`${root}/default-workspace/report.md`)).toEqual({ kind: 'allow' })
+    expect(ask('default-workspace/report.md')).toEqual({ kind: 'allow' })
+    expect(ask(`${root}/default-workspace/report.md`, 'workspaceFiles/readBytes')).toEqual({ kind: 'allow' })
+    expect(ask(`${root}/default-workspace/report.md`, 'officeKit/render')).toEqual({ kind: 'allow' })
+    expect(ask('/etc/passwd')).toEqual({ kind: 'deny', reason: 'outside-workspace' })
+    expect(ask(`${root}/../other-tenant/report.md`)).toEqual({ kind: 'deny', reason: 'outside-workspace' })
+    expect(ask('../../etc/passwd')).toEqual({ kind: 'deny', reason: 'outside-workspace' })
+    expect(ctx.remoteAccess.decide({
+      principal, action: 'workspaceFiles/search',
+      resources: [{ kind: 'session', id: sessionId }],
+      args: { workspaceFileScopeId: sessionId, request: { query: 'report' } },
+    })).toEqual({ kind: 'allow' })
+    expect(ctx.remoteAccess.decide({
+      principal, action: 'workspaceFiles/read',
+      resources: [{ kind: 'session', id: brandString<SessionId>('other-session') }],
+      args: { workspaceFileScopeId: 'other-session', path: `${root}/default-workspace/report.md` },
+    })).toEqual({ kind: 'deny', reason: 'no-allow' })
   })
 })

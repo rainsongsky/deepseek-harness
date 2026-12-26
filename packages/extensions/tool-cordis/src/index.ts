@@ -25,7 +25,8 @@ export function apply(ctx: Context): void {
     host: 'independent',
     description: 'Inspect runtime APIs before writing or configuring plugins. Omit query to discover providers, methods, and input schemas; '
       + 'then query an exact entry from that directory. Read-only: cannot invoke business Service methods or modify the runtime. '
-      + 'Client queries require a connected page.',
+      + 'Do not use this tool for Uouo Work business data (schedules, sales, products, partners, etc.): call `uouowork_capability` '
+      + 'with an exact capability ID instead. Client queries require a connected page.',
     parameters: {
       query: {
         type: 'object', additionalProperties: false,
@@ -45,6 +46,8 @@ export function apply(ctx: Context): void {
     isConcurrencySafe: () => true,
     async execute({ query }, exec): Promise<JsonValue> {
       if (query === undefined) return { providers: ctx.cordisInspect.list() } as unknown as JsonValue
+      const redirect = uouoworkCapabilityRedirect(query)
+      if (redirect !== undefined) return redirect
       const data = await ctx.cordisInspect.query(
         query.platform,
         query.provider,
@@ -57,4 +60,24 @@ export function apply(ctx: Context): void {
     },
     presentCall: presentInspectCall,
   }))
+}
+
+/** Redirect the frequent `provider: "uouowork"` misrouting to the tenant-scoped capability tool. */
+function uouoworkCapabilityRedirect(query: {
+  platform: 'host' | 'client'
+  provider: string
+  method: string
+  input?: JsonValue
+}): JsonValue | undefined {
+  if (query.provider !== 'uouowork') return undefined
+  const capabilityId = `uouowork.${query.method}`
+  return {
+    status: 'use_uouowork_capability',
+    reason: '"uouowork" is not a Cordis inspect provider; it is the Uouo Work capability provider.',
+    use_tool: 'uouowork_capability',
+    capability_id: capabilityId,
+    input: query.input ?? {},
+    next_step: `Call uouowork_capability with capability_id "${capabilityId}" and input matching that capability's schema. `
+      + 'Do not call cordis_inspect for Uouo Work business data.',
+  }
 }

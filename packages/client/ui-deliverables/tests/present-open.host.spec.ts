@@ -274,3 +274,22 @@ it('queries handlers only after file authorization and forwards explicit applica
   expect((await handler.fetch(new Request(url), browserPeer)).status).toBe(422)
   expect(applications).toHaveBeenCalledOnce()
 })
+
+it('admits Uouo Work accounts to read-only metadata and changes, keeping native opening owner-only', async () => {
+  const { ctx, handler, opener } = await fixture()
+  const decide = vi.fn(() => ({ kind: 'allow' }))
+  ctx.provide('remoteAccess', { decide } as never)
+  ctx.provide('workspaceChanges', { summary: () => undefined } as never)
+  const peer = ctx.connection.createPeer({ principal: { kind: 'uouowork-user', userId: 'u2' } })
+  const openUrl = 'http://localhost/api/present.open?sessionId=owner&seq=7&index=0'
+
+  expect(await (await handler.fetch(new Request('http://localhost/api/present.host'), peer)).json())
+    .toEqual({ name: '', available: false, fileManager: null })
+  expect((await handler.fetch(new Request('http://localhost/api/changes.summary?sessionId=owner&seq=7'), peer)).status)
+    .toBe(204)
+  expect(decide).toHaveBeenCalledWith(expect.objectContaining({
+    action: 'session/events', resources: [{ kind: 'session', id: 'owner' }],
+  }))
+  expect((await handler.fetch(new Request(openUrl, { method: 'POST' }), peer)).status).toBe(403)
+  expect(opener).not.toHaveBeenCalled()
+})

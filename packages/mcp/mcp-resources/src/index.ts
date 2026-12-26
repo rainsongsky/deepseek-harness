@@ -5,7 +5,7 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
-import { createScope, NamedEntries, ScopedLayers, scopeOf, type ScopeKey, type ScopeLayer } from '@deepseek-ai/dsh-scope'
+import { contributionGateOf, contributionOriginOf, contributionVisible, createScope, NamedEntries, ScopedLayers, scopeOf, type ContributionOrigin, type ScopeKey, type ScopeLayer } from '@deepseek-ai/dsh-scope'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { ToolArgsError, type ToolExecution } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-system-prompt'
@@ -53,6 +53,8 @@ export class McpResourceRuntime extends Service {
   private readonly layers = new ScopedLayers(() => new ResourceLayer(), () => undefined)
   /** Shared tool registrations outlive any one server's registering context. */
   private readonly selfCtx: Context
+  /** Owning Loader row of each registered resource provider. */
+  private readonly origins = new WeakMap<McpResourceProvider, ContributionOrigin>()
 
   constructor(ctx: Context) {
     super(ctx, 'mcpResources')
@@ -64,7 +66,7 @@ export class McpResourceRuntime extends Service {
         order: inner.systemPrompt.getSectionOrder('MCP_SERVERS'),
         interpolate: false,
         text: ({ scope }) => {
-          const names = [...this.layers.merge(scope, layer => layer.servers).keys()].sort()
+          const names = [...this.serversFor(scope).keys()].sort()
           return names.length === 0 ? '' : '## MCP resource servers\n\n'
             + 'Use list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names '
             + `as the server argument: ${JSON.stringify(names)}.`
@@ -82,6 +84,8 @@ export class McpResourceRuntime extends Service {
    */
   register(server: string, provider: McpResourceProvider): () => void {
     const ctx = this.ctx
+    const origin = contributionOriginOf(ctx)
+    if (origin !== undefined) this.origins.set(provider, origin)
     const scope = scopeOf(ctx)
     const dispose = ctx.effect(function* (this: McpResourceRuntime) {
       let disposal: void | Promise<void>
@@ -121,9 +125,19 @@ export class McpResourceRuntime extends Service {
     }.bind(this), 'mcpResources.tools')
   }
 
+  /** Resource servers whose contributing plugin the viewing scope enables. */
+  private serversFor(scope: ScopeKey | undefined): Map<string, McpResourceProvider> {
+    const merged = this.layers.merge(scope, layer => layer.servers)
+    const gate = contributionGateOf(this.selfCtx)
+    for (const [name, provider] of merged) {
+      if (!contributionVisible(gate, scope, this.origins.get(provider))) merged.delete(name)
+    }
+    return merged
+  }
+
   /** Resolve the caller-visible server before starting any network operation. */
   private request(server: string, request: McpResourceRequest, exec: ToolExecution): Promise<JsonValue> {
-    const provider = this.layers.merge(exec.agent, layer => layer.servers).get(server)
+    const provider = this.serversFor(exec.agent).get(server)
     if (!provider) throw new ToolArgsError([`server: MCP resource server "${server}" is unavailable in this agent's scope`])
     return provider.request(request, exec)
   }

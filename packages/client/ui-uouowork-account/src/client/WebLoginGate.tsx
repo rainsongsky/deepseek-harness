@@ -1,5 +1,5 @@
 /** Block the Web workspace until its Host-owned Uouo Work account is signed in, except during sign-out navigation. */
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Modal, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -13,6 +13,8 @@ export interface UouoWebLoginGateInjected {
   hooks: { account: ObservableSnapshot<UouoAccountUiState> }
   /** True when the Desktop carrier owns the separate welcome and login flow. */
   isDesktop: boolean
+  /** True when the Web workspace was launched from Uouo Work Agent mode and can silently re-authorize. */
+  autoRecover?: boolean
   /** @param openBrowser - redirects a tab opened by the initiating user gesture to Uouo Work sign-in. */
   requestLogin: (openBrowser: (url: string) => void) => Promise<void>
   /** Cancel the active Host-owned authorization attempt. */
@@ -24,16 +26,46 @@ export type UouoWebLoginGateProps = PropsRuntime<'shell.overlay'>
   & InjectFace<UouoWebLoginGateInjected>
   & PropsLocale<'uouowork.account'>
 
+const AUTO_RECOVERY_KEY = 'uouo.dshWebAutoRecover'
+
 /** Render a neutral blocker while the Web account loads, then a sign-in dialog for confirmed signed-out accounts.
  * Suppress the dialog while Web sign-out is navigating to Uouo Work.
  * @param props - account state, login actions, and localized copy.
  * @returns null for Desktop, signed-in Web accounts, or pending sign-out; otherwise a blocking account loader or sign-in dialog.
  */
-export function UouoWebLoginGate({ useAccount, isDesktop, requestLogin, cancelLogin, t }: UouoWebLoginGateProps) {
+export function UouoWebLoginGate({ useAccount, isDesktop, autoRecover = false, requestLogin, cancelLogin, t }: UouoWebLoginGateProps) {
   const account = useAccount(value => value)
   const [busy, setBusy] = useState(false)
   const [loginFailure, setLoginFailure] = useState(false)
   const [loginFailureCode, setLoginFailureCode] = useState<string | null>(null)
+  const [recovering, setRecovering] = useState(false)
+  const recoveryStarted = useRef(false)
+  const signedIn = account.snapshot?.status === 'signed-in'
+    && account.error !== 'connection'
+
+  useEffect(() => {
+    if (signedIn) {
+      recoveryStarted.current = false
+      try { window.sessionStorage.removeItem(AUTO_RECOVERY_KEY) } catch { /* storage unavailable */ }
+      return
+    }
+    if (!autoRecover || isDesktop || account.logoutPending || account.loading || recovering) return
+    if (account.snapshot?.status !== 'signed-out' || account.error !== null) return
+    if (recoveryStarted.current) return
+    let attempted = false
+    try { attempted = window.sessionStorage.getItem(AUTO_RECOVERY_KEY) === '1' } catch { /* storage unavailable */ }
+    if (attempted) return
+    recoveryStarted.current = true
+    try { window.sessionStorage.setItem(AUTO_RECOVERY_KEY, '1') } catch { /* storage unavailable */ }
+    setRecovering(true)
+    void requestLogin((url) => { window.location.assign(url) }).catch(() => {
+      try { window.sessionStorage.removeItem(AUTO_RECOVERY_KEY) } catch { /* storage unavailable */ }
+      setRecovering(false)
+    })
+  }, [
+    account.error, account.loading, account.logoutPending, account.snapshot?.status,
+    autoRecover, isDesktop, recovering, requestLogin, signedIn,
+  ])
   const start = useCallback((): void => {
     if (busy || account.loading) return
     setBusy(true)
@@ -58,10 +90,8 @@ export function UouoWebLoginGate({ useAccount, isDesktop, requestLogin, cancelLo
   }, [busy, cancelLogin])
   const closeModal = useCallback((): void => {}, [])
   const reload = useCallback((): void => { window.location.reload() }, [])
-  const signedIn = account.snapshot?.status === 'signed-in'
-    && account.error !== 'connection'
   if (isDesktop || signedIn || account.logoutPending) return null
-  if (account.loading) {
+  if (account.loading || recovering) {
     return <Modal
       open
       headless

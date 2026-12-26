@@ -71,3 +71,16 @@ it.each([null, {}, { platform: 'host', provider: 'Service' }, { platform: 'other
     expect(dispatch).not.toHaveBeenCalled()
   },
 )
+
+it.each(['host', 'client'])('redirects a misrouted %s uouowork query to uouowork_capability', async (platform) => {
+  const { ctx, tool, exec } = await fixture()
+  const dispatch = vi.spyOn(ctx.cordisInspect, 'query')
+  const query = { platform, provider: 'uouowork', method: 'schedule.search', input: { limit: 50, offset: 0, period: 'upcoming' } }
+  expect(await tool.execute({ query }, exec)).toMatchObject({
+    status: 'use_uouowork_capability',
+    use_tool: 'uouowork_capability',
+    capability_id: 'uouowork.schedule.search',
+    input: query.input,
+  })
+  expect(dispatch).not.toHaveBeenCalled()
+})

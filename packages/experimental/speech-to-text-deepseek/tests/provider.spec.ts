@@ -1,6 +1,6 @@
 /** Registration, credential order and readiness through `ctx.deepseekAuth`, failure classes, and disposal. */
 import { Context } from '@deepseek-ai/cordis'
-import { credentialKey, credentialRef } from '@deepseek-ai/dsh-credentials'
+import { accountScopedCredentialRef, credentialKey, credentialRef } from '@deepseek-ai/dsh-credentials'
 import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth'
 import type { DeepSeekAccount } from '@deepseek-ai/dsh-deepseek-account'
 import SpeechToText, { SpeechTranscriptionError } from '@deepseek-ai/dsh-experimental-speech-to-text'
@@ -51,6 +51,8 @@ interface Setup {
   readonly accountConnection?: () => { baseURL: string }
   /** Credential store failure on every read. */
   readonly storeFailure?: Error
+  /** Active account settings scope for account-scoped API-key credentials. */
+  readonly scopeKey?: string
 }
 
 async function host(setup: Setup) {
@@ -64,6 +66,7 @@ async function host(setup: Setup) {
     describe: (ref: string) => read({ configured: (stored.get(ref)?.length ?? 0) > 0 }),
   } as never)
   if (setup.account !== undefined) ctx.provide('deepseekAccount', setup.account)
+  if (setup.scopeKey !== undefined) ctx.provide('settings', { accountScopeKey: () => setup.scopeKey } as never)
   await ctx.plugin(DeepSeekAuth)
   ctx.deepseekAuth.connect('account', 'deepseek-account', setup.accountConnection ?? (() => ({ baseURL: setup.baseURL })))
   ctx.deepseekAuth.connect('api-key', 'deepseek-official', () => ({ baseURL: setup.baseURL, reference: KEY }))
@@ -102,6 +105,16 @@ it('falls back to the API key without a signed-in account', async () => {
   expect(requests[0]!.headers['x-dsh-auth-token']).toBeUndefined()
   expect(requests[0]!.headers).not.toHaveProperty('x-client-platform')
   expect(requests[0]!.headers).not.toHaveProperty('x-client-version')
+})
+
+it('uses the account-scoped DeepSeek API key written by the web Models settings', async () => {
+  const { baseURL, requests } = await serviceDouble(recognized('scoped'))
+  const scopeKey = '["https://dev.uouo.work:5174","tenant-1","user-1"]'
+  const scoped = accountScopedCredentialRef(KEY, scopeKey)
+  const { state, dictate } = await host({ baseURL, scopeKey, stored: { [scoped]: 'sk-scoped' } })
+  await vi.waitFor(() => { expect(state()).toEqual({ phase: 'ready' }) })
+  expect(await dictate(wave(3200))).toMatchObject({ text: 'scoped', audioSeconds: 0.1 })
+  expect(requests[0]!.headers.authorization).toBe('Bearer sk-scoped')
 })
 
 it('waits for a credential without contacting the service and follows credential and account-service changes', async () => {

@@ -1,5 +1,6 @@
 /** Remote access roles for one verified Uouo Work user. */
-import type { RemoteAccessRole } from '@deepseek-ai/dsh-api-remote-access'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
+import type { RemoteAccessCondition, RemoteAccessRole } from '@deepseek-ai/dsh-api-remote-access'
 import type { RemoteAccessBinding } from '@deepseek-ai/dsh-api-remote-access'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Workspace, WorkspaceOwnerId, WorkspaceOwnerTenantId } from '@deepseek-ai/dsh-workspace/types'
@@ -18,6 +19,8 @@ const USER_GLOBAL_ACTIONS = [
   'pluginManager/readBundleDetail', 'pluginManager/listPlugins', 'pluginManager/listBundles',
   'pluginManager/registries', 'pluginManager/inspect', 'pluginManager/listVersions',
   'pluginInventory/list', 'pluginRegistryProbe/fastest',
+  // Browser clients follow the public client-module graph so tenant-scoped plugin changes apply without a reload.
+  'pluginEvents/follow',
 ] satisfies readonly RemoteAccessAction[]
 
 const USER_ACCOUNT_ACTIONS = [
@@ -102,6 +105,46 @@ export const OWN_SESSION_ROLE: RemoteAccessRole<'session'> = {
   ],
 }
 
+/**
+ * File preview actions granted on owned Sessions, confined to the account's
+ * Workspace directories by {@link workspaceFilesCondition}. Kept separate from
+ * `OWN_SESSION_ROLE` so the account-scope role cannot widen it.
+ */
+export const OWN_SESSION_WORKSPACE_FILES_ROLE: RemoteAccessRole<'session'> = {
+  name: 'uouowork-account:owned-session-workspace-files', resource: 'session', actions: [
+    'workspaceFiles/read', 'workspaceFiles/readBytes', 'workspaceFiles/stat', 'workspaceFiles/list',
+    'workspaceFiles/changes', 'workspaceFiles/search', 'officeKit/render',
+  ],
+}
+
+/**
+ * Confine file reads to Workspaces owned by the verified account and tenant.
+ * @param roots - absolute paths of owned Workspace directories.
+ * @returns a condition admitting only paths inside one of those roots.
+ */
+export function workspaceFilesCondition(
+  roots: readonly string[],
+): RemoteAccessCondition<'session'> {
+  const allowedRoots = roots.map(root => resolve(root))
+  return ({ action, args }) => {
+    // Snapshot grants and Session list filtering ask without call arguments;
+    // `workspaceFiles/search` stays inside the addressed Session's root by construction.
+    if (args === undefined || action === 'workspaceFiles/search') return { kind: 'allow' }
+    const path = args['path']
+    if (typeof path !== 'string' || path.length === 0 || path.includes('\0')) {
+      return { kind: 'deny', reason: 'outside-workspace' }
+    }
+    for (const root of allowedRoots) {
+      const candidate = isAbsolute(path) ? resolve(path) : resolve(root, path)
+      const descent = relative(root, candidate)
+      if (descent !== '..' && !descent.startsWith(`..${sep}`) && !isAbsolute(descent)) {
+        return { kind: 'allow' }
+      }
+    }
+    return { kind: 'deny', reason: 'outside-workspace' }
+  }
+}
+
 /** Actions granted on Workspaces owned by this user. */
 export const OWN_WORKSPACE_ROLE: RemoteAccessRole<'workspace'> = {
   name: 'uouowork-account:owned-workspace', resource: 'workspace', actions: [
@@ -110,12 +153,17 @@ export const OWN_WORKSPACE_ROLE: RemoteAccessRole<'workspace'> = {
   ],
 }
 
-/** Account, Session, and Workspace actions still require this verified user and active tenant when one exists. */
+/**
+ * Account, Session, and Workspace actions still require this verified user and
+ * active tenant when one exists. Session file actions are additionally confined
+ * to owned Workspace directories by their Session binding's condition.
+ */
 export const USER_ACCOUNT_SCOPE_ROLE: RemoteAccessRole<'uouoworkAccountScope'> = {
   name: 'uouowork-account:user-tenant', resource: 'uouoworkAccountScope', actions: [
     ...USER_GLOBAL_ACTIONS,
     ...USER_TENANT_GLOBAL_ACTIONS,
     ...OWN_SESSION_ROLE.actions,
+    ...OWN_SESSION_WORKSPACE_FILES_ROLE.actions,
     ...OWN_WORKSPACE_ROLE.actions,
   ],
 }

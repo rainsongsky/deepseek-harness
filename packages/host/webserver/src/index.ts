@@ -432,11 +432,7 @@ async function writeResponse(res: ServerResponse, response: Response, head: bool
 export class WebServer extends Service {
   static Config: z<Config> = z.object({
     host: z.transform(z.string(), (value) => {
-      const parsed = parseIpLiteral(value)
-      if (parsed === undefined) throw notLiteralError(value)
-      if (isWildcardAddress(parsed)) {
-        throw new Error(`webserver: host ${JSON.stringify(value)} is an unspecified (wildcard) address, which is not supported: binding every interface would expose remote code execution to the network; bind one concrete IPv4 or IPv6 address of a local interface instead`)
-      }
+      if (parseIpLiteral(value) === undefined) throw notLiteralError(value)
       return value
     }).required(),
     port: z.natural().max(65535).required(),

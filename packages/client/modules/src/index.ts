@@ -732,7 +732,42 @@ export class ClientModuleRegistry extends Service {
    * @returns the graph served to that Peer at first render and in plugin-events frames.
    */
   graphFor(principal: Principal | undefined): WebBootGraph {
-    return this.syncedConfig.graphFor(this.composed, principal)
+    const hidden = this.principalHiddenEntries(principal)
+    const graph = hidden === undefined || hidden.size === 0 ? this.composed : this.withoutEntries(this.composed, hidden)
+    return this.syncedConfig.graphFor(graph, principal)
+  }
+
+  /**
+   * Publish the current graph again so followers recompute their principal-filtered view after a scoped
+   * enablement change that did not alter the Host's shared plugin set.
+   */
+  refreshPrincipalGraphs(): void {
+    this.notifyGraphChanged()
+  }
+
+  private principalHiddenEntries(principal: Principal | undefined): ReadonlySet<string> | undefined {
+    const services = this.ctx as unknown as { get(name: string): unknown }
+    const pluginManager = services.get('pluginManager') as {
+      hiddenClientEntriesForPrincipal?: (principal: Principal | undefined) => ReadonlySet<string> | undefined
+    } | undefined
+    try {
+      return pluginManager?.hiddenClientEntriesForPrincipal?.(principal)
+    } catch (error) {
+      this.ctx.logger.warn(error)
+      return undefined
+    }
+  }
+
+  private withoutEntries(graph: WebBootGraph, hidden: ReadonlySet<string>): WebBootGraph {
+    const entries = graph.entries.filter(entry => !hidden.has(entry.id))
+    if (entries.length === graph.entries.length) return graph
+    const batches = graph.batches
+      .map((batch) => {
+        const kept = batch.entries.filter(id => !hidden.has(id))
+        return kept.length === batch.entries.length ? batch : { ...batch, entries: kept }
+      })
+      .filter(batch => batch.entries.length > 0)
+    return { ...graph, entries, batches, rev: shortHash(JSON.stringify({ entries, batches })) }
   }
 
   /**

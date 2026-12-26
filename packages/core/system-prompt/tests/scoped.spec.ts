@@ -324,3 +324,76 @@ describe('scoped assemble dispatch', () => {
   })
 
 })
+
+describe('plugin contribution policy', () => {
+  interface Row { readonly options: { readonly id?: string; readonly name?: string } }
+
+  /** Mount one fake Loader row so contributions registered through it carry that row's origin. */
+  async function registerRow(
+    ctx: Context,
+    options: Row['options'],
+    root: boolean,
+    loaderEntries: unknown[],
+    setup: (inner: Context) => void,
+  ): Promise<void> {
+    await ctx.plugin(Object.assign((inner: Context) => {
+      const entry = { options }
+      ;(inner.fiber as unknown as { entry?: unknown }).entry = entry
+      if (root) loaderEntries.push(entry)
+      setup(inner)
+    }, { inject: ['systemPrompt'] }))
+  }
+
+  it('hides sections, contexts, variables, and tool providers disabled for the session scope', async () => {
+    const ctx = await mount()
+    const loaderEntries: unknown[] = []
+    ctx.provide('loader', { entries: () => loaderEntries })
+    ctx.provide('pluginManager', {
+      contributionAllowed(scope: unknown, origin: { id?: string; root?: boolean }): boolean {
+        if (origin.root === false) return true
+        return !(scope as { id?: string }).id?.startsWith('u2') || origin.id !== 'tool-bash'
+      },
+    })
+    await registerRow(ctx, { id: 'preset-core', name: './preset.js' }, false, loaderEntries, (inner) => {
+      inner.systemPrompt.section({ name: 'preset:core', order: 1, text: 'Preset core instructions.' })
+      inner.systemPrompt.context({ name: 'preset_ctx', order: 1, text: 'Preset context.' })
+      inner.systemPrompt.variable('preset_var', () => 'preset')
+      inner.systemPrompt.tools(() => ({ schemas: [schema('preset_tool')] }))
+    })
+    await registerRow(ctx, { id: 'tool-bash', name: './tool-bash.js' }, true, loaderEntries, (inner) => {
+      inner.systemPrompt.section({ name: 'bash:guidance', order: 2, text: 'Bash plugin instructions.' })
+      inner.systemPrompt.context({ name: 'bash_ctx', order: 2, text: 'Bash plugin context.' })
+      inner.systemPrompt.variable('bash_var', () => 'bash')
+      inner.systemPrompt.tools(() => ({ schemas: [schema('bash')] }))
+    })
+
+    const u1 = { id: 'u1:session' }
+    const u2 = { id: 'u2:session' }
+    const first = await ctx.systemPrompt.assemble({ scope: u1 })
+    const second = await ctx.systemPrompt.assemble({ scope: u2 })
+
+    const sectionNames = (assembly: typeof first): string[] => assembly.sections.map(section => section.name)
+    const contextNames = (assembly: typeof first): string[] => assembly.contexts.map(entry => entry.name)
+    expect(sectionNames(first)).toEqual(expect.arrayContaining(['bash:guidance', 'preset:core']))
+    expect(sectionNames(second)).toContain('preset:core')
+    expect(sectionNames(second)).not.toContain('bash:guidance')
+    expect(first.tools.map(t => t.name)).toEqual(expect.arrayContaining(['bash', 'preset_tool']))
+    expect(second.tools.map(t => t.name)).toContain('preset_tool')
+    expect(second.tools.map(t => t.name)).not.toContain('bash')
+    expect(contextNames(first)).toEqual(expect.arrayContaining(['bash_ctx', 'preset_ctx']))
+    expect(contextNames(second)).toContain('preset_ctx')
+    expect(contextNames(second)).not.toContain('bash_ctx')
+    expect(first.variables['bash_var']).toBe('bash')
+    expect(second.variables['bash_var']).toBeUndefined()
+    expect(first.variables['preset_var']).toBe('preset')
+    expect(second.variables['preset_var']).toBe('preset')
+
+    // Re-admitting an accepted assembly under another scope withdraws that scope's disabled contexts.
+    const refreshed = ctx.systemPrompt.refreshContext(first, { scope: u2 })
+    expect(contextNames(refreshed)).toContain('preset_ctx')
+    expect(contextNames(refreshed)).not.toContain('bash_ctx')
+    // Unscoped assembly keeps every host-union contribution.
+    const unscoped = await ctx.systemPrompt.assemble()
+    expect(sectionNames(unscoped)).toEqual(expect.arrayContaining(['bash:guidance', 'preset:core']))
+  })
+})

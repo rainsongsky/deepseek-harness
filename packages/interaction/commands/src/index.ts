@@ -10,7 +10,8 @@ import { AttachmentError, admitEncodedImages } from '@deepseek-ai/dsh-attachment
 import type { EncodedImageAttachment, FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment/types'
 import type { FileBlock, ImageBlock } from '@deepseek-ai/dsh-llm'
 import { NamedEntries, ScopedLayers } from '@deepseek-ai/dsh-scope'
-import type { ScopeKey, ScopeLayer } from '@deepseek-ai/dsh-scope'
+import { contributionGateOf, contributionOriginOf, contributionVisible } from '@deepseek-ai/dsh-scope'
+import type { ContributionOrigin, ScopeKey, ScopeLayer } from '@deepseek-ai/dsh-scope'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionEventMap } from '@deepseek-ai/dsh-session'
 import { TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
@@ -272,6 +273,8 @@ export class CommandRuntime extends TypertRemoteService {
   private readonly instanceToken = randomUUID().slice(0, 8)
   /** Optional provider installed by the Session upload owner. */
   private readonly fileReceipts: { resolver: CommandFileReceiptResolver | undefined } = { resolver: undefined }
+  /** Owning Loader row of each registered command. */
+  private readonly origins = new WeakMap<object, ContributionOrigin>()
 
   constructor(ctx: Context) {
     super(ctx, 'commands')
@@ -284,6 +287,8 @@ export class CommandRuntime extends TypertRemoteService {
    */
   register(definition: CommandDefinition): () => void {
     const registered = normalizeDefinition(definition)
+    const origin = contributionOriginOf(this.ctx)
+    if (origin !== undefined) this.origins.set(registered, origin)
     return this.layers.effect(
       this.ctx,
       layer => layer.commands.insert(registered.definition.name, registered),
@@ -468,7 +473,14 @@ export class CommandRuntime extends TypertRemoteService {
 
   /** Resolve global definitions followed by exact scoped shadows. */
   private view(agent: Agent): Map<string, RegisteredCommand> {
-    return this.layers.merge(agent, layer => layer.commands)
+    const gate = contributionGateOf(this.ctx)
+    const view = new Map<string, RegisteredCommand>()
+    for (const layer of [this.layers.global, ...this.layers.chainLayers(agent)]) {
+      for (const [name, command] of layer.commands.entries()) {
+        if (contributionVisible(gate, agent, this.origins.get(command))) view.set(name, command)
+      }
+    }
+    return view
   }
 
   /** Notify every registry observer without making UI refresh load-bearing. */

@@ -292,6 +292,12 @@ describe('Inspect query failure codes', () => {
     await expect(host('Service', 'listService')).rejects.toMatchObject({
       name: 'InspectError', code: 'INSPECT_FAILED', message: 'Host Cordis inspect Service.listService failed: provider exploded', cause: providerFailure,
     })
+    await expect(host('uouowork', 'schedule.search')).rejects.toMatchObject({
+      name: 'InspectError', code: 'INSPECT_PROVIDER_NOT_FOUND', message: expect.stringContaining('uouowork_capability'),
+    })
+    await expect(registry.query('client', 'uouowork', 'schedule.search', {}, AGENT_A, signal)).rejects.toMatchObject({
+      name: 'InspectError', code: 'INSPECT_PROVIDER_NOT_FOUND', message: expect.stringContaining('uouowork_capability'),
+    })
   })
 
   it('keeps a Host provider HarnessError and its cancellation, and still classifies a distinct late failure', async () => {

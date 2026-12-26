@@ -45,6 +45,22 @@ describe('Uouo Work capability catalog protocol', () => {
     expect(DIRECT_EXECUTABLE_CAPABILITY_IDS.has('uouowork.product.search')).toBe(true)
     expect(normalizeCapabilityId('uouowork.product.search')).toBe('business.products.search')
     expect(normalizeCapabilityId('uouowork.product.match')).toBe('product.search')
+    expect(DIRECT_EXECUTABLE_CAPABILITY_IDS.has('uouowork.message.unread_list')).toBe(true)
+    expect(normalizeCapabilityId('uouowork.message.unread_list')).toBe('room.unread.list')
+    expect(parseCapabilityResult('uouowork.message.unread_list', { total: 0, rooms: [], truncated: false }))
+      .toEqual({ capabilityId: 'uouowork.message.unread_list', kind: 'capability-result',
+        data: { total: 0, rooms: [], truncated: false } })
+    expect(DIRECT_EXECUTABLE_CAPABILITY_IDS.has('uouowork.message.group_filter')).toBe(true)
+    expect(normalizeCapabilityId('uouowork.message.group_filter')).toBe('room.group.filter')
+    expect(parseCapabilityResult('uouowork.message.group_filter', { filter: 'unread', total: 0, counts: {}, matched: 0, rooms: [], truncated: false, limit: 20, offset: 0 }))
+      .toEqual({ capabilityId: 'uouowork.message.group_filter', kind: 'capability-result',
+        data: { filter: 'unread', total: 0, counts: {}, matched: 0, rooms: [], truncated: false, limit: 20, offset: 0 } })
+    expect(normalizeCapabilityId('uouowork.organization.summary')).toBe('business.organization.summary')
+    expect(DIRECT_EXECUTABLE_CAPABILITY_IDS.has('uouowork.organization.summary')).toBe(true)
+    expect(DIRECT_EXECUTABLE_CAPABILITY_IDS.has('business.organization.summary')).toBe(true)
+    expect(parseCapabilityResult('uouowork.organization.summary', { employeeCount: 2, departmentCount: 0 }))
+      .toEqual({ capabilityId: 'uouowork.organization.summary', kind: 'capability-result',
+        data: { employeeCount: 2, departmentCount: 0 } })
     expect(parseCapabilityResult('uouowork.schedule.create', {
       scheduleId: 'schedule-1', title: '拜访 Ready Mat',
     })).toEqual({ capabilityId: 'uouowork.schedule.create', kind: 'capability-result',
@@ -179,5 +195,30 @@ describe('Direct ERP capabilities in the Harness Session', () => {
       'finance.invoice.submit.approved', 'procurement.submit.approved',
     ]
     expect(approvalIds.every(id => DIRECT_HUMAN_APPROVAL_CAPABILITY_IDS.has(id))).toBe(true)
+  })
+})
+
+describe('Scheduled video meeting capability in the Harness Session', () => {
+  it('maps canonical meeting creation and preserves booked schedule fields', () => {
+    expect(normalizeCapabilityId('uouowork.meeting.create')).toBe('video.meeting.create')
+    expect(DIRECT_EXECUTABLE_CAPABILITY_IDS.has('uouowork.meeting.create')).toBe(true)
+    expect(DIRECT_WRITE_CAPABILITY_IDS.has('uouowork.meeting.create')).toBe(true)
+
+    const payload = {
+      roomId: '!room:uouo.work',
+      title: '产品评审',
+      invitedUserIds: ['@u2:uouo.work'],
+      failedUserIds: [],
+      inviteOutcomeUnknown: false,
+      scheduleId: '11111111-1111-4111-8111-111111111111',
+      startsAt: '2026-12-30T01:00:00.000Z',
+      endsAt: '2026-12-30T02:00:00.000Z',
+      timezone: 'Asia/Shanghai',
+      viewUrl: 'https://dev.uouo.work:5174/?topbar_action=open-tab&tab=schedules&schedule_id=11111111-1111-4111-8111-111111111111',
+    }
+    const parsed = parseCapabilityResult('uouowork.meeting.create', payload)
+    expect(parsed.kind).toBe('capability-result')
+    if (parsed.kind !== 'capability-result') throw new Error('unexpected kind')
+    expect(parsed.data).toEqual(payload)
   })
 })

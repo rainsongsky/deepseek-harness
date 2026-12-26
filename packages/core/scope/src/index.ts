@@ -155,6 +155,114 @@ export function scopeOf(ctx: Context): ScopeKey | undefined {
   return (ctx as Context & { [kScope]?: ScopeKey })[kScope]
 }
 
+/** Loader row identity that owns a contribution registered through a plugin context. */
+export interface ContributionOrigin {
+  /** The row id the owning Loader entry was configured with, when any. */
+  readonly id?: string
+  /** The module specifier the owning Loader entry names, when any. */
+  readonly name?: string
+  /** Whether the owning entry belongs to the Host root Loader tree; false for an agent-preset mount. */
+  readonly root?: boolean
+}
+
+/** Service that decides whether a contribution is visible to one viewing scope. */
+export interface ContributionGate {
+  /**
+   * @param scope - viewing scope (an Agent, Session, or Session identity).
+   * @param origin - owning Loader row of the registered contribution.
+   * @returns whether the scope's account-and-tenant policy enables that contribution.
+   */
+  contributionAllowed(scope: unknown, origin: ContributionOrigin): boolean
+}
+
+/** Structural view of the Loader entry Cordis attaches to a plugin fiber. */
+interface FiberLoaderEntry {
+  readonly options?: { readonly id?: unknown; readonly name?: unknown }
+}
+
+function fiberLoaderEntryOf(fiber: Fiber): FiberLoaderEntry | undefined {
+  return (fiber as unknown as { entry?: FiberLoaderEntry }).entry
+}
+
+/** Whether `entry` is listed by the Host root Loader tree. */
+function rootEntryOf(ctx: Context, entry: object): boolean | undefined {
+  try {
+    const loader = (ctx as unknown as { get?: (name: string) => unknown }).get?.('loader') as
+      { entries?: () => Iterable<unknown> } | undefined
+    if (typeof loader?.entries !== 'function') return undefined
+    for (const candidate of loader.entries()) {
+      if (candidate === entry) return true
+    }
+    return false
+  } catch (_error) {
+    return undefined
+  }
+}
+
+/**
+ * Resolve the Loader row that owns the plugin context making a registration. The nearest enclosing entry with an id
+ * or module name identifies the plugin; scoped child contexts and injected contexts keep their owning row in the fiber
+ * chain. Contributions made outside any Loader entry return `undefined` and remain unattributed.
+ * @param ctx - registering context.
+ * @returns the owning row identity, or `undefined` when no enclosing entry names one.
+ */
+export function contributionOriginOf(ctx: Context): ContributionOrigin | undefined {
+  let fiber: Fiber | undefined
+  try { fiber = ctx.fiber } catch (_error) { fiber = undefined }
+  while (fiber !== undefined) {
+    const entry = fiberLoaderEntryOf(fiber)
+    const options = entry?.options
+    if (entry !== undefined && options !== undefined) {
+      const id = typeof options.id === 'string' && options.id.length > 0 ? options.id : undefined
+      const name = typeof options.name === 'string' && options.name.length > 0 ? options.name : undefined
+      if (id !== undefined || name !== undefined) {
+        const root = rootEntryOf(ctx, entry)
+        return {
+          ...id === undefined ? {} : { id },
+          ...name === undefined ? {} : { name },
+          ...root === undefined ? {} : { root },
+        }
+      }
+    }
+    const parent = fiber.parent?.fiber
+    if (parent === undefined || parent === fiber) break
+    fiber = parent
+  }
+  return undefined
+}
+
+/**
+ * Resolve the optional plugin-manager contribution gate visible from `ctx`.
+ * @param ctx - context used for the service lookup.
+ * @returns the gate, or `undefined` when no plugin manager is composed.
+ */
+export function contributionGateOf(ctx: Context): ContributionGate | undefined {
+  try {
+    const service = (ctx as unknown as { get?: (name: string) => unknown }).get?.('pluginManager') as
+      Partial<ContributionGate> | undefined
+    return typeof service?.contributionAllowed === 'function' ? service as ContributionGate : undefined
+  } catch (_error) {
+    return undefined
+  }
+}
+
+/**
+ * Whether a registered contribution is visible to `scope`. Unattributed contributions, unscoped reads, compositions
+ * without a plugin manager, and gate failures stay visible.
+ * @param gate - resolved gate from {@link contributionGateOf}, when the caller caches it.
+ * @param scope - viewing scope, or `undefined` for the unscoped view.
+ * @param origin - owning Loader row of the contribution.
+ * @returns whether the contribution participates in this view.
+ */
+export function contributionVisible(gate: ContributionGate | undefined, scope: unknown, origin: ContributionOrigin | undefined): boolean {
+  if (origin === undefined || scope === undefined || gate === undefined) return true
+  try {
+    return gate.contributionAllowed(scope, origin) !== false
+  } catch (_error) {
+    return true
+  }
+}
+
 /**
  * Build an opaque receiver that preserves the base filter, admits untagged
  * listeners globally, and admits tagged listeners for a matching key or any

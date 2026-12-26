@@ -1303,3 +1303,46 @@ describe('SkillRegistry scoped layers', () => {
     await preset.dispose()
   })
 })
+
+describe('SkillRegistry plugin contribution policy', () => {
+  it('hides skills contributed by a plugin row the session scope disables and recomputes on policy revision', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SkillRegistry)
+    const loaderEntries: unknown[] = []
+    let allowU2 = false
+    let revision = 0
+    ctx.provide('loader', { entries: () => loaderEntries })
+    ctx.provide('pluginManager', {
+      contributionRevision: () => revision,
+      contributionAllowed(scope: unknown, origin: { id?: string; root?: boolean }): boolean {
+        if (origin.root === false) return true
+        return (scope as { id?: string }).id !== 'u2:session' || allowU2 || origin.id !== 'skill-bundle'
+      },
+    })
+    registerProvider(ctx, new MemoryProvider([memorySkill('base-skill', 'Base', 100)]))
+    await ctx.plugin(Object.assign((inner: Context) => {
+      const entry = { options: { id: 'skill-bundle', name: './skill-bundle.js' } }
+      ;(inner.fiber as unknown as { entry?: unknown }).entry = entry
+      loaderEntries.push(entry)
+      scopedSkills(inner).registerProvider(() => {
+        const provider = new MemoryProvider([{ ...memorySkill('plugin-skill', 'Plugin', 200), provider: 'plugin-memory' }])
+        Object.defineProperty(provider, 'name', { value: 'plugin-memory' })
+        return provider
+      })
+    }, { inject: ['skills'] }))
+
+    const u1 = { id: 'u1:session' }
+    const u2 = { id: 'u2:session' }
+    expect((await ctx.skills.list({ scope: u1 })).map(skill => skill.name)).toEqual(['base-skill', 'plugin-skill'])
+    expect((await ctx.skills.list({ scope: u2 })).map(skill => skill.name)).toEqual(['base-skill'])
+    expect(await ctx.skills.get('plugin-skill', { scope: u2 })).toBeUndefined()
+    expect((await ctx.skills.get('plugin-skill', { scope: u1 }))?.content).toBe('plugin-skill body.')
+    // The unscoped read keeps the host-union catalog.
+    expect((await ctx.skills.list()).map(skill => skill.name)).toEqual(['base-skill', 'plugin-skill'])
+
+    // Switching the account scope on without changing registrations invalidates the cached catalog.
+    allowU2 = true
+    revision += 1
+    expect((await ctx.skills.list({ scope: u2 })).map(skill => skill.name)).toEqual(['base-skill', 'plugin-skill'])
+  })
+})

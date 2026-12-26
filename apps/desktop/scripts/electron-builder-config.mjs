@@ -2,9 +2,9 @@ import { readInstallerLocales, renderInstallerStrings } from './installer-locale
 import { officePackageDirectories } from '../../../scripts/libreoffice-packages.mjs'
 import { sharedTextureAddonNames, verifySharedTextureAddons } from './verify-shared-texture.mjs'
 import { X509Certificate } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
-import { join, relative, sep } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { copyFile, readFile, writeFile } from 'node:fs/promises'
+import { join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -38,6 +38,21 @@ import {
   verifyMacOSAppUpdateConfig,
   writeMacOSAppUpdateConfig,
 } from './macos-app-update-config.mjs'
+
+/**
+ * Stage the single shared Uouo Work service-unavailable page for packaged builds.
+ * Source of truth: uouo.work.chat/apps/desktop/service-unavailable.html.
+ */
+async function syncSharedServiceUnavailablePage() {
+  const desktopDir = fileURLToPath(new URL('..', import.meta.url))
+  const shared = resolve(desktopDir, '../../../uouo.work.chat/apps/desktop/service-unavailable.html')
+  const target = join(desktopDir, 'renderer', 'service-unavailable.html')
+  if (!existsSync(shared)) {
+    if (existsSync(target)) return
+    throw new Error(`Shared service-unavailable page not found: ${shared}`)
+  }
+  await copyFile(shared, target)
+}
 
 /**
  * Create electron-builder configuration from one release environment.
@@ -135,6 +150,7 @@ export function createElectronBuilderConfig(
     electronDist: buildPaths.electron,
     electronFuses: { runAsNode: true },
     beforeBuild: async () => {
+      await syncSharedServiceUnavailablePage()
       if (resolvedPlatform !== 'win32') return true
       await promisify(execFile)('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
         fileURLToPath(new URL('./prepare-windows-installer.ps1', import.meta.url)),

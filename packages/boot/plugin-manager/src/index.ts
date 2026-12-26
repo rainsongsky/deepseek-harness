@@ -329,6 +329,30 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+/** Loader row that owns a plugin contribution, as reported by the scope registry. */
+interface ContributionOrigin {
+  readonly id?: string
+  readonly name?: string
+  readonly root?: boolean
+}
+
+/** Resolve the Session identity a viewing scope stands for; scopes are Agents, Sessions, or Session ids. */
+function sessionIdOfScope(scope: unknown): string | undefined {
+  if (typeof scope === 'string') return scope.length > 0 ? scope : undefined
+  if (typeof scope !== 'object' || scope === null) return undefined
+  const record = scope as Record<string, unknown>
+  for (const field of ['id', 'sessionId']) {
+    const value = record[field]
+    if (typeof value === 'string' && value.length > 0) return value
+  }
+  const session = record['session']
+  if (typeof session === 'object' && session !== null) {
+    const id = (session as Record<string, unknown>)['id']
+    if (typeof id === 'string' && id.length > 0) return id
+  }
+  return undefined
+}
+
 /** Manage profile files and apply their declared reload lifecycle. */
 export class PluginManager extends TypertRemoteService {
   static inject = ['loader', 'profileContext']
@@ -382,7 +406,16 @@ export class PluginManager extends TypertRemoteService {
   private readonly metas = new Map<string, PluginLocalizedMeta | undefined>()
   private metasResolution: RuntimeResolution | undefined
   private scopeStore: PluginScopeStore | undefined
-  private appliedScopeKey: string | undefined
+  private appliedScopeSignature: string | undefined
+  /** Bumped whenever a scope write changes what sessions of that scope may see. */
+  private contributionEpoch = 0
+  private readonly contributionCache = new Map<string, boolean>()
+  private bundleFactsCache: {
+    store: PluginScopeStore
+    selection: string
+    modules: Map<string, string[]>
+    rows: Map<string, string[]>
+  } | undefined
 
   constructor(ctx: Context, config: Config) {
     super(ctx, 'pluginManager')
@@ -494,6 +527,7 @@ export class PluginManager extends TypertRemoteService {
     for (const name of bundleSelection(manifest)) bundles[name] = true
     this.scopeStore = { version: 1, baseline: { plugins, bundles, removedBundles: {} }, scopes: {} }
     writePluginScopeStore(this.profile.dir, this.scopeStore)
+    this.invalidateContributionPolicy()
     return this.scopeStore
   }
 
@@ -501,58 +535,290 @@ export class PluginManager extends TypertRemoteService {
     return store.scopes[key] ?? emptyPluginScopeState()
   }
 
+  private uouoAccountService(): unknown {
+    return this.ownerContext.get('uouoAccount')
+  }
+
+  /** Resolve a principal's account scope without trusting caller-supplied tenant data. */
+  private scopeOwnerForPrincipal(principal: ReturnType<typeof principalOf>): PluginScopeOwner | undefined {
+    const account = this.uouoAccountService()
+    if (typeof account !== 'object' || account === null) return undefined
+    const activeOwnerScope = Reflect.get(account, 'activeOwnerScope')
+    const activeTenantForUser = Reflect.get(account, 'activeTenantForUser')
+    if (typeof activeOwnerScope !== 'function' || typeof activeTenantForUser !== 'function') return undefined
+    const kind: unknown = principal === undefined ? 'owner' : Reflect.get(principal, 'kind')
+    if (kind === 'owner') {
+      const owner = (activeOwnerScope as () => PluginScopeOwner | undefined).call(account)
+      return owner !== undefined && owner.userId.length > 0 && owner.origin.length > 0 ? owner : undefined
+    }
+    if (kind !== 'uouowork-user') return undefined
+    const userId: unknown = Reflect.get(principal as object, 'userId')
+    if (typeof userId !== 'string' || userId.length === 0) return undefined
+    const tenant = (activeTenantForUser as (
+      this: unknown, userId: string,
+    ) => { readonly tenantId: string; readonly origin: string } | undefined).call(account, userId)
+    if (tenant === undefined || tenant.tenantId.length === 0 || tenant.origin.length === 0) return undefined
+    return { userId, tenantId: tenant.tenantId, origin: tenant.origin }
+  }
+
+  private effectiveBundleEnabled(store: PluginScopeStore, scope: PluginScopeState, name: string): boolean {
+    if (scope.removedBundles[name] !== undefined) return false
+    const override = scope.bundles[name]
+    if (override !== undefined) return override
+    return store.baseline.bundles[name] === true
+  }
+
+  /** Module and row ownership per bundle, cached until the scope store or bundle selection changes. */
+  private bundleFacts(store: PluginScopeStore | undefined): { modules: Map<string, string[]>; rows: Map<string, string[]> } {
+    const selection = bundleSelection(readProfileManifest('dsh', this.profile.dir)).join('\u0000')
+    if (store !== undefined && this.bundleFactsCache !== undefined
+      && this.bundleFactsCache.store === store && this.bundleFactsCache.selection === selection) {
+      return this.bundleFactsCache
+    }
+    const names = new Set<string>()
+    if (store !== undefined) {
+      for (const name of Object.keys(store.baseline.bundles)) names.add(name)
+      for (const state of Object.values(store.scopes)) {
+        for (const name of Object.keys(state.bundles)) names.add(name)
+        for (const name of Object.keys(state.removedBundles)) names.add(name)
+      }
+    }
+    for (const name of bundleSelection(readProfileManifest('dsh', this.profile.dir))) names.add(name)
+    const modules = new Map<string, string[]>()
+    const rows = new Map<string, string[]>()
+    const add = (map: Map<string, string[]>, key: string, name: string): void => {
+      const holders = map.get(key)
+      if (holders === undefined) map.set(key, [name])
+      else if (!holders.includes(name)) holders.push(name)
+    }
+    for (const name of names) {
+      let bundleEntries: EntryOptions[]
+      try {
+        bundleEntries = this.bundleRows(name)
+      } catch (_error) {
+        continue
+      }
+      for (const row of bundleEntries) {
+        if (typeof row.id === 'string' && row.id.length > 0) add(rows, row.id, name)
+        if (typeof row.name !== 'string' || row.name.length === 0) continue
+        add(modules, row.name, name)
+      }
+    }
+    if (store !== undefined) {
+      this.bundleFactsCache = { store, selection, modules, rows }
+      return this.bundleFactsCache
+    }
+    return { modules, rows }
+  }
+
+  /** Module specifiers contributed by each known bundle, for scope-aware browser graph filtering. */
+  private bundleModules(store: PluginScopeStore | undefined): Map<string, string[]> {
+    return this.bundleFacts(store).modules
+  }
+
+  /**
+   * Browser modules one principal's plugin scope excludes from its client graph.
+   * The Host runs the union of every scope so concurrent accounts never unload each other's plugins, while each
+   * account's page only receives the rows its own account-and-tenant scope enables.
+   */
+  hiddenClientEntriesForPrincipal(principal: ReturnType<typeof principalOf>): ReadonlySet<string> | undefined {
+    const owner = this.scopeOwnerForPrincipal(principal)
+    if (owner === undefined) return undefined
+    const store = this.scopeStore ?? readPluginScopeStore(this.profile.dir)
+    if (store === undefined) return undefined
+    const key = pluginScopeKey(owner)
+    const kind: unknown = principal === undefined ? 'owner' : Reflect.get(principal, 'kind')
+    // Owner pages without a recorded scope keep the legacy profile-manifest behaviour.
+    if (kind !== 'uouowork-user' && store.scopes[key] === undefined) return undefined
+    const scope = this.scopeStateFor(store, key)
+    const hidden = new Set<string>()
+    const modules = this.bundleModules(store)
+    for (const [moduleName, bundles] of modules) {
+      if (!bundles.some(name => this.effectiveBundleEnabled(store, scope, name))) hidden.add(moduleName)
+    }
+    const pluginIds = new Set([...Object.keys(store.baseline.plugins), ...Object.keys(scope.plugins)])
+    for (const id of pluginIds) {
+      const override = scope.plugins[id]
+      const base = store.baseline.plugins[id]
+      const enabled = override !== undefined ? override.enabled : base !== undefined ? base.enabled : true
+      if (enabled) continue
+      const moduleName = override?.moduleName ?? base?.moduleName ?? ''
+      if (moduleName.length > 0) hidden.add(moduleName)
+    }
+    return hidden
+  }
+
+  /** Monotonic revision of account-scoped contribution policy, so derived caches can key on it. */
+  contributionRevision(): number {
+    return this.contributionEpoch
+  }
+
+  /**
+   * Whether a contribution registered by one Loader row participates in a conversation view.
+   * The Host runs the union of every account scope so concurrent accounts keep each other's plugins loaded;
+   * this filters each Session's view to its owning account-and-tenant scope. Rows mounted under an agent
+   * preset are governed by the preset composition, not by profile plugin toggles.
+   * @param scope - viewing scope: an Agent, a Session, or a Session id.
+   * @param origin - owning Loader row of the registered contribution.
+   * @returns false only when the scope's saved policy excludes the contribution.
+   */
+  contributionAllowed(scope: unknown, origin: ContributionOrigin): boolean {
+    if (origin.id === undefined && origin.name === undefined) return true
+    const owner = this.scopeOwnerForSessionScope(scope)
+    if (owner === undefined) return true
+    const store = this.scopeStore ?? readPluginScopeStore(this.profile.dir)
+    if (store === undefined) return true
+    const key = pluginScopeKey(owner)
+    const cacheKey = JSON.stringify([key, origin.root !== false, origin.id ?? '', origin.name ?? ''])
+    const cached = this.contributionCache.get(cacheKey)
+    if (cached !== undefined) return cached
+    const allowed = this.computeContributionAllowed(store, key, origin)
+    this.contributionCache.set(cacheKey, allowed)
+    return allowed
+  }
+
+  /** Resolve the account-and-tenant owner bound to the Session a viewing scope names. */
+  private scopeOwnerForSessionScope(scope: unknown): PluginScopeOwner | undefined {
+    const sessionId = sessionIdOfScope(scope)
+    if (sessionId === undefined) return undefined
+    const account = this.uouoAccountService()
+    if (typeof account !== 'object' || account === null) return undefined
+    const sessionOwnerScope = Reflect.get(account, 'sessionOwnerScope')
+    if (typeof sessionOwnerScope !== 'function') return undefined
+    const owner = (sessionOwnerScope as (this: unknown, sessionId: string) => PluginScopeOwner | undefined).call(account, sessionId)
+    if (owner === undefined || owner.tenantId === null
+      || owner.userId.length === 0 || owner.tenantId.length === 0 || owner.origin.length === 0) return undefined
+    return { userId: owner.userId, tenantId: owner.tenantId, origin: owner.origin }
+  }
+
+  private computeContributionAllowed(store: PluginScopeStore, key: string, origin: ContributionOrigin): boolean {
+    const state = this.scopeStateFor(store, key)
+    const moduleName = origin.name
+    // Agent-preset rows share ids with host-plane rows but are composed per Session preset, not by profile toggles.
+    if (origin.root !== false) {
+      // A bundle this scope switches off is the master switch: its rows stay invisible regardless of row overrides.
+      if (moduleName !== undefined) {
+        const holders = this.bundleModules(store).get(moduleName)
+        if (holders !== undefined && holders.length > 0
+          && !holders.some(name => this.effectiveBundleEnabled(store, state, name))) return false
+      }
+      if (origin.id !== undefined) {
+        const override = state.plugins[origin.id]
+        const base = store.baseline.plugins[origin.id]
+        const applies = (entry: { moduleName: string } | undefined): entry is { moduleName: string; enabled: boolean } =>
+          entry !== undefined && (moduleName === undefined || entry.moduleName.length === 0 || entry.moduleName === moduleName)
+        if (applies(override)) return override.enabled
+        if (applies(base)) return base.enabled
+      }
+      if (origin.id === undefined && moduleName !== undefined) {
+        let seen = false
+        let enabled = false
+        for (const [id, base] of Object.entries(store.baseline.plugins)) {
+          if (base.moduleName !== moduleName) continue
+          seen = true
+          if ((state.plugins[id]?.enabled ?? base.enabled)) { enabled = true; break }
+        }
+        if (seen && !enabled) return false
+      }
+    }
+    return true
+  }
+
+  /** Drop cached contribution decisions after any scope write. */
+  private invalidateContributionPolicy(): void {
+    this.contributionEpoch += 1
+    this.contributionCache.clear()
+    this.bundleFactsCache = undefined
+  }
+
+  /** The caller's persisted plugin scope for read views without switching the Host's shared runtime. */
+  private callerScopeState(): { store: PluginScopeStore; scope: PluginScopeState } | undefined {
+    const owner = this.currentScope()
+    if (owner === undefined) return undefined
+    const store = this.scopeStore ?? readPluginScopeStore(this.profile.dir)
+    if (store === undefined) return undefined
+    return { store, scope: this.scopeStateFor(store, pluginScopeKey(owner)) }
+  }
+
   private callerHiddenBundles(): { names: Set<string>; rowIds: Set<string> } {
     const names = new Set<string>()
     const rowIds = new Set<string>()
-    const scope = this.currentScope()
-    if (scope === undefined) return { names, rowIds }
-    const store = this.scopeStore ?? readPluginScopeStore(this.profile.dir)
-    const state = store?.scopes[pluginScopeKey(scope)]
-    if (state === undefined) return { names, rowIds }
-    for (const [name, ids] of Object.entries(state.removedBundles)) {
+    const view = this.callerScopeState()
+    if (view === undefined) return { names, rowIds }
+    for (const [name, ids] of Object.entries(view.scope.removedBundles)) {
       names.add(name)
       for (const id of ids) rowIds.add(id)
     }
     return { names, rowIds }
   }
 
-  private async applyScopeState(store: PluginScopeStore, key: string): Promise<{ changed: boolean; enabledPluginIds: string[] }> {
-    const baseline = store.baseline
-    const scope = this.scopeStateFor(store, key)
-    const enabledPluginIds: string[] = []
-    let changed = false
-    const pluginIds = new Set<string>(Object.keys(baseline.plugins))
-    for (const state of Object.values(store.scopes)) {
+  /** Union of every account scope's enablement: the shared runtime runs every plugin any scope enables. */
+  private unionScopeState(store: PluginScopeStore): PluginScopeState {
+    const scopes = Object.values(store.scopes)
+    const modules = this.bundleModules(store)
+    const pluginIds = new Set<string>(Object.keys(store.baseline.plugins))
+    for (const state of scopes) {
       for (const id of Object.keys(state.plugins)) pluginIds.add(id)
     }
-    for (const id of Object.keys(scope.plugins)) pluginIds.add(id)
+    const plugins: PluginScopeState['plugins'] = {}
     for (const id of pluginIds) {
-      const override = scope.plugins[id]
-      const base = baseline.plugins[id]
-      const enabled = override?.enabled ?? base?.enabled ?? true
-      const moduleName = override?.moduleName ?? base?.moduleName
-        ?? Object.values(store.scopes).map(state => state.plugins[id]?.moduleName).find(name => name !== undefined && name.length > 0)
-        ?? ''
-      const patchChanged = await writePluginEnabled(this.profile, id, moduleName, enabled)
+      const base = store.baseline.plugins[id]
+      let moduleName = base?.moduleName ?? ''
+      let enabled = base?.enabled === true
+      for (const state of scopes) {
+        const override = state.plugins[id]
+        if (override !== undefined) {
+          if (override.moduleName.length > 0) moduleName = override.moduleName
+          if (override.enabled) enabled = true
+          continue
+        }
+        if (base !== undefined) {
+          if (base.enabled) enabled = true
+          continue
+        }
+        const holders = modules.get(moduleName)
+        if (holders === undefined || holders.length === 0
+          || holders.some(name => this.effectiveBundleEnabled(store, state, name))) enabled = true
+      }
+      if (moduleName.length === 0) continue
+      plugins[id] = { moduleName, enabled }
+    }
+    const bundles: Record<string, boolean> = {}
+    const bundleNames = new Set<string>()
+    for (const name of Object.keys(store.baseline.bundles)) bundleNames.add(name)
+    for (const state of scopes) {
+      for (const name of Object.keys(state.bundles)) bundleNames.add(name)
+    }
+    for (const name of bundleNames) {
+      let enabled = store.baseline.bundles[name] === true
+      for (const state of scopes) {
+        if (state.bundles[name] === true) enabled = true
+      }
+      if (enabled) bundles[name] = true
+    }
+    return { plugins, bundles, removedBundles: {} }
+  }
+
+  private async applyScopeState(store: PluginScopeStore): Promise<{ changed: boolean; enabledPluginIds: string[] }> {
+    this.invalidateContributionPolicy()
+    const union = this.unionScopeState(store)
+    const enabledPluginIds: string[] = []
+    let changed = false
+    for (const [id, state] of Object.entries(union.plugins)) {
+      const patchChanged = await writePluginEnabled(this.profile, id, state.moduleName, state.enabled)
       if (patchChanged) {
         changed = true
-        if (enabled) enabledPluginIds.push(id)
+        if (state.enabled) enabledPluginIds.push(id)
       }
     }
     const manifest = readProfileManifest('dsh', this.profile.dir)
     const current = bundleSelection(manifest)
-    const targetBundles = new Set<string>()
-    for (const [name, enabled] of Object.entries(baseline.bundles)) {
-      if (enabled) targetBundles.add(name)
-    }
-    for (const [name, enabled] of Object.entries(scope.bundles)) {
-      if (enabled) targetBundles.add(name)
-      else targetBundles.delete(name)
-    }
-    for (const name of Object.keys(scope.removedBundles)) targetBundles.delete(name)
+    const targetBundles = Object.entries(union.bundles)
+      .filter(([, enabled]) => enabled)
+      .map(([name]) => name)
     const target = [
-      ...current.filter(name => targetBundles.has(name)),
-      ...[...targetBundles].filter(name => !current.includes(name)),
+      ...current.filter(name => targetBundles.includes(name)),
+      ...targetBundles.filter(name => !current.includes(name)),
     ]
     if (JSON.stringify(target) !== JSON.stringify(current)) {
       manifest.dsh = { ...manifest.dsh, profile: { ...manifest.dsh?.profile, bundles: target } }
@@ -563,21 +829,35 @@ export class PluginManager extends TypertRemoteService {
     return { changed, enabledPluginIds }
   }
 
+  /** Ask the client-modules service to publish per-principal graphs after a scope write that left the union unchanged. */
+  private refreshClientGraphs(): void {
+    const services = this.ownerContext as unknown as { get(name: string): unknown }
+    const clientModules = services.get('clientModules') as { refreshPrincipalGraphs?: () => void } | undefined
+    try {
+      clientModules?.refreshPrincipalGraphs?.()
+    } catch (error) {
+      this.ownerContext.logger.warn('plugin-manager: client graph refresh failed', error)
+    }
+  }
+
+  private scopeSignature(store: PluginScopeStore): string {
+    return JSON.stringify({ baseline: store.baseline, scopes: store.scopes })
+  }
+
   private async applyScopeOwner(owner: PluginScopeOwner | undefined): Promise<void> {
     if (owner === undefined || owner.userId.length === 0 || owner.origin.length === 0) return
-    const key = pluginScopeKey(owner)
-    if (this.appliedScopeKey === key) return
     const store = this.scopeStore ?? readPluginScopeStore(this.profile.dir)
     if (store === undefined && !existsSync(join(this.profile.dir, 'plugin-scopes.json'))) return
     await this.configure(async () => {
-      if (this.appliedScopeKey === key) return
       const currentStore = this.ensureScopeStore()
-      const outcome = await this.applyScopeState(currentStore, key)
+      const signature = this.scopeSignature(currentStore)
+      if (this.appliedScopeSignature === signature) return
+      const outcome = await this.applyScopeState(currentStore)
+      this.appliedScopeSignature = signature
       if (outcome.changed) {
         await this.reload(outcome.enabledPluginIds)
         this.ownerContext.emit('plugin-manager/changed', { reason: 'plugin' })
       }
-      this.appliedScopeKey = key
     })
   }
 
@@ -678,7 +958,26 @@ export class PluginManager extends TypertRemoteService {
   @Remote
   async listPlugins(): Promise<PluginInfo[]> {
     await this.applyScopeForCaller()
-    return this.readPluginList()
+    const entries = await this.readPluginList()
+    const view = this.callerScopeState()
+    if (view === undefined) return entries
+    const rowIdByEntryId = new Map<string, string>()
+    for (const entry of this.ctx.loader.entries()) {
+      if (typeof entry.options.id === 'string') rowIdByEntryId.set(entry.id, entry.options.id)
+    }
+    const rowOwners = this.bundleFacts(view.store).rows
+    return entries.map((entry) => {
+      const rowId = rowIdByEntryId.get(entry.entryId) ?? entry.patchId
+      const owners = rowId === undefined ? undefined : rowOwners.get(rowId)
+      if (owners !== undefined && owners.length > 0
+        && !owners.some(name => this.effectiveBundleEnabled(view.store, view.scope, name))) {
+        return { ...entry, enabled: false, fiberPhase: null }
+      }
+      if (entry.patchId === undefined) return entry
+      const override = view.scope.plugins[entry.patchId]
+      const base = view.store.baseline.plugins[entry.patchId]
+      return { ...entry, enabled: override?.enabled ?? base?.enabled ?? true }
+    })
   }
 
   private async readPluginList(): Promise<PluginInfo[]> {
@@ -714,7 +1013,19 @@ export class PluginManager extends TypertRemoteService {
     await this.applyScopeForCaller()
     const bundles = this.listing(options?.names === undefined ? undefined : new Set(options.names))
     const hidden = this.callerHiddenBundles().names
-    return hidden.size === 0 ? bundles : bundles.filter(bundle => !hidden.has(bundle.name))
+    const visible = hidden.size === 0 ? bundles : bundles.filter(bundle => !hidden.has(bundle.name))
+    const view = this.callerScopeState()
+    if (view === undefined) return visible
+    return visible.map((bundle) => {
+      const enabled = this.effectiveBundleEnabled(view.store, view.scope, bundle.name)
+      if (enabled) return { ...bundle, enabled }
+      // A bundle this scope leaves off contributes no live entries, even while another scope keeps it loaded.
+      return {
+        ...bundle,
+        enabled,
+        rows: bundle.rows.map(({ entryId: _entryId, ...row }) => row),
+      }
+    })
   }
 
   /** The `listBundles()` records, limited to `only` when given; each named record equals its full-listing record. */
@@ -1217,10 +1528,11 @@ export class PluginManager extends TypertRemoteService {
       const state = store.scopes[key] ?? (store.scopes[key] = emptyPluginScopeState())
       state.plugins[row.patchId] = { moduleName: row.moduleName, enabled }
       writePluginScopeStore(this.profile.dir, store)
-      const outcome = await this.applyScopeState(store, key)
+      const outcome = await this.applyScopeState(store)
       const reloadIds = outcome.enabledPluginIds.length > 0 ? outcome.enabledPluginIds : enabled ? [row.patchId] : []
       Object.assign(result, await this.reload(reloadIds))
-      this.appliedScopeKey = key
+      this.appliedScopeSignature = this.scopeSignature(store)
+      this.refreshClientGraphs()
       const current = (await this.readPluginList()).find(item => item.entryId === id)
       return current?.enabled !== enabled && this.ownerContext.get('hmr') !== undefined ? 'overridden' : undefined
     }), { stage: 'enable', target: id, enabled }, 'plugin')
@@ -1249,11 +1561,12 @@ export class PluginManager extends TypertRemoteService {
       state.bundles[name] = enabled
       if (enabled) Reflect.deleteProperty(state.removedBundles, name)
       writePluginScopeStore(this.profile.dir, store)
-      const outcome = await this.applyScopeState(store, key)
+      const outcome = await this.applyScopeState(store)
       Object.assign(result, enabled
         ? await this.reload(this.bundleRows(name).map(row => row.id))
         : await this.reload(outcome.enabledPluginIds))
-      this.appliedScopeKey = key
+      this.appliedScopeSignature = this.scopeSignature(store)
+      this.refreshClientGraphs()
     }), { stage: 'enable', target: name, enabled }, 'bundle')
   }
 
@@ -1274,6 +1587,7 @@ export class PluginManager extends TypertRemoteService {
   @Remote
   installBundle(spec: string, options?: InstallBundleOptions): Promise<ChangeResult> {
     const requestId = options?.requestId
+    const installer = this.currentScope()
     const control: InstallControl = { abort: new AbortController(), phase: 'installing', result: Promise.resolve(null) }
     const stopped = (): boolean => control.abort.signal.aborted || this.abort.signal.aborted
     if (requestId !== undefined) this.installs.set(requestId, control)
@@ -1409,12 +1723,15 @@ export class PluginManager extends TypertRemoteService {
         if (options?.enabled !== false) await this.selectBundle(name, true)
         const store = this.scopeStore ?? readPluginScopeStore(this.profile.dir)
         if (store !== undefined && options?.enabled !== false) {
-          for (const state of [store.baseline, ...Object.values(store.scopes)]) {
-            state.bundles[name] = true
-            Reflect.deleteProperty(state.removedBundles, name)
-          }
+          // Activation belongs to the installing account's scope; other accounts keep their own choice.
+          const state = installer === undefined
+            ? store.baseline
+            : (store.scopes[pluginScopeKey(installer)] ??= emptyPluginScopeState())
+          state.bundles[name] = true
+          Reflect.deleteProperty(state.removedBundles, name)
           writePluginScopeStore(this.profile.dir, store)
           this.scopeStore = store
+          this.invalidateContributionPolicy()
         }
         // Without HMR the replaced package's plugins keep running until the restart the result already reports.
         if (Object.hasOwn(before, name) && this.ownerContext.get('hmr') === undefined) return
@@ -1487,6 +1804,7 @@ export class PluginManager extends TypertRemoteService {
           }
           writePluginScopeStore(this.profile.dir, store)
           this.scopeStore = store
+          this.invalidateContributionPolicy()
         }
         if ([...this.ctx.loader.entries()].some(entry => entry.fiber?.uid != null
           && contributions.some(row => row.id === entry.options.id && row.name === entry.options.name))) {
@@ -1522,9 +1840,10 @@ export class PluginManager extends TypertRemoteService {
       Reflect.deleteProperty(state.bundles, name)
       for (const id of rowIds) Reflect.deleteProperty(state.plugins, id)
       writePluginScopeStore(this.profile.dir, store)
-      const outcome = await this.applyScopeState(store, key)
+      const outcome = await this.applyScopeState(store)
       Object.assign(result, await this.reload(outcome.enabledPluginIds))
-      this.appliedScopeKey = key
+      this.appliedScopeSignature = this.scopeSignature(store)
+      this.refreshClientGraphs()
     }), { stage: 'remove', target: name }, 'remove')
   }
 

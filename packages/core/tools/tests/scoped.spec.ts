@@ -751,3 +751,77 @@ describe('scoped execution dispatch', () => {
     ]))
   })
 })
+
+describe('plugin contribution policy', () => {
+  interface Row { readonly options: { readonly id?: string; readonly name?: string } }
+
+  /** Mount one fake Loader row so the tools it registers carry that row's origin. */
+  async function registerRow(
+    ctx: Context,
+    options: Row['options'],
+    root: boolean,
+    loaderEntries: unknown[],
+    setup: (inner: Context) => void,
+  ): Promise<void> {
+    await ctx.plugin(Object.assign((inner: Context) => {
+      const entry = { options }
+      ;(inner.fiber as unknown as { entry?: unknown }).entry = entry
+      if (root) loaderEntries.push(entry)
+      setup(inner)
+    }, { inject: ['tools'] }))
+  }
+
+  it('hides tools a session scope disables while keeping preset rows visible', async () => {
+    const ctx = await mount()
+    const loaderEntries: unknown[] = []
+    ctx.provide('loader', { entries: () => loaderEntries })
+    ctx.provide('pluginManager', {
+      contributionAllowed(scope: unknown, origin: { id?: string; root?: boolean }): boolean {
+        if (origin.root === false) return true
+        return !(scope as { id?: string }).id?.startsWith('u2') || origin.id !== 'tool-bash'
+      },
+    })
+    await registerRow(ctx, { id: 'tool-bash', name: './tool-bash.js' }, true, loaderEntries, (inner) => {
+      inner.tools.register({ ...tool('bash'), description: 'plugin bash' })
+    })
+    await registerRow(ctx, { id: 'tool-preset', name: './preset.js' }, false, loaderEntries, (inner) => {
+      inner.tools.register({ ...tool('report'), description: 'preset report' })
+    })
+
+    const u1 = { id: 'u1:session' as SessionId } as Agent
+    const u2 = { id: 'u2:session' as SessionId } as Agent
+    expect(ctx.tools.getAll(u1).map(item => item.name).sort()).toEqual(['bash', 'report'])
+    expect(ctx.tools.getAll(u2).map(item => item.name)).toEqual(['report'])
+    expect(ctx.tools.get('bash', u2)).toBeUndefined()
+    expect(ctx.tools.get('report', u2)?.description).toBe('preset report')
+    expect(await run(ctx, 'bash', u1)).toBe('ran:bash')
+    expect(await run(ctx, 'bash', u2)).toBe('Error: unknown tool "bash"')
+    expect(await run(ctx, 'report', u2)).toBe('ran:report')
+    // Unscoped reads keep the whole host-union surface.
+    expect(ctx.tools.getAll().map(item => item.name).sort()).toEqual(['bash', 'report'])
+  })
+
+  it('resolves an ambiguous name to the definitions the session may still use', async () => {
+    const ctx = await mount()
+    const loaderEntries: unknown[] = []
+    ctx.provide('loader', { entries: () => loaderEntries })
+    ctx.provide('pluginManager', {
+      contributionAllowed(scope: unknown, origin: { id?: string; root?: boolean }): boolean {
+        if (origin.root === false) return true
+        return !(scope as { id?: string }).id?.startsWith('u2') || origin.id !== 'tool-a'
+      },
+    })
+    await registerRow(ctx, { id: 'tool-a', name: './a.js' }, true, loaderEntries, (inner) => {
+      inner.tools.register({ ...tool('shared'), description: 'from a' })
+    })
+    await registerRow(ctx, { id: 'tool-b', name: './b.js' }, true, loaderEntries, (inner) => {
+      const source = new NativeToolRegistry.NativeToolRegistry()
+      inner.tools.include(source)
+      source.register({ ...tool('shared'), description: 'from b' })
+    })
+
+    const u2 = { id: 'u2:session' as SessionId } as Agent
+    expect(ctx.tools.get('shared', u2)?.description).toBe('from b')
+    expect(await run(ctx, 'shared', u2)).toBe('ran:shared')
+  })
+})

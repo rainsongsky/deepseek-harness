@@ -1,0 +1,70 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10001;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  box-sizing: border-box;
+  background: #f6f8fc;
+}
+
+.card {
+  width: min(540px, 100%);
+  background: #ffffff;
+  border: 1px solid #dbe3ef;
+  border-radius: 16px;
+  padding: 36px 32px 32px;
+  box-shadow: 0 18px 40px rgba(37, 99, 235, 0.08);
+  text-align: center;
+}
+
+.logo {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 18px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  color: #ffffff;
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 56px;
+}
+
+.card h1 {
+  margin: 0 0 12px;
+  font-size: 22px;
+  line-height: 1.4;
+  color: #0f172a;
+}
+
+.card p {
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #475569;
+}
+
+.actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  margin-top: 26px;
+  flex-wrap: wrap;
+}
+
+.actions button {
+  border: 0;
+  border-radius: 10px;
+  padding: 11px 22px;
+  font-size: 14px;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.actions button:hover { opacity: 0.9; }
+.actions button:active { transform: translateY(1px); }
+.actions button:disabled { opacity: 0.55; cursor: wait; }
+
+.secondary { background: #eef2f9; color: #334155; }
+.primary { background: #2563eb; color: #ffffff; }

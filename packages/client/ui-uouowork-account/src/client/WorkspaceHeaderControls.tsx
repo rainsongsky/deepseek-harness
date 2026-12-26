@@ -7,6 +7,8 @@ import {
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AccountMenuInjected, UouoOfficeAction } from './AccountMenu.tsx'
+import { probeServiceUrl } from './officeServiceAvailability.ts'
+import { ServiceUnavailableOverlay } from './ServiceUnavailableOverlay.tsx'
 import css from './WorkspaceHeaderControls.module.css'
 
 /** Account operations used by the topbar tenant and mode controls. */
@@ -37,6 +39,8 @@ export function WorkspaceHeaderControls({
   const [busy, setBusy] = useState(false)
   const [spotlightUrl, setSpotlightUrl] = useState<string | null>(null)
   const spotlightOriginRef = useRef<string | null>(null)
+  const [officeUnavailable, setOfficeUnavailable] = useState(false)
+  const retryOfficeRef = useRef<(() => Promise<void>) | null>(null)
 
   const run = (action: () => Promise<void>): void => {
     setTenantMenuOpen(false)
@@ -79,15 +83,36 @@ export function WorkspaceHeaderControls({
     })
   }
 
+  const attemptOfficeNavigation = useCallback(async (action?: UouoOfficeAction): Promise<void> => {
+    const url = await openOffice(action)
+    if (url === undefined) return
+    if (!(await probeServiceUrl(url))) {
+      retryOfficeRef.current = () => attemptOfficeNavigation(action)
+      setOfficeUnavailable(true)
+      return
+    }
+    retryOfficeRef.current = null
+    setOfficeUnavailable(false)
+    window.location.assign(url)
+  }, [openOffice])
+  const showOfficeUnavailable = useCallback((action?: UouoOfficeAction): void => {
+    retryOfficeRef.current = () => attemptOfficeNavigation(action)
+    setOfficeUnavailable(true)
+  }, [attemptOfficeNavigation])
+  const retryOffice = useCallback((): void => {
+    const retry = retryOfficeRef.current
+    if (retry === null) return
+    setBusy(true)
+    void retry().catch(() => { showOfficeUnavailable() }).finally(() => { setBusy(false) })
+  }, [showOfficeUnavailable])
+  const leaveOfficeUnavailable = useCallback((): void => {
+    retryOfficeRef.current = null
+    setOfficeUnavailable(false)
+  }, [])
   const switchToOffice = (): void => {
     setTenantMenuOpen(false)
     setBusy(true)
-    void openOffice().then((url) => {
-      if (url === undefined) return
-      window.location.assign(url)
-    }).catch((_error: unknown) => {
-      // The shared account state exposes the localized operation failure.
-    }).finally(() => { setBusy(false) })
+    void attemptOfficeNavigation().catch(() => { showOfficeUnavailable() }).finally(() => { setBusy(false) })
   }
   const handleTenantSelect = useCallback((id: string) => {
     if (id === 'retry-tenants') run(retryTenants)
@@ -106,19 +131,16 @@ export function WorkspaceHeaderControls({
           if (url === undefined) return
           spotlightOriginRef.current = new URL(url).origin
           setSpotlightUrl(url)
-        }).catch((_error: unknown) => {
-          // The shared account state exposes the localized operation failure.
-        }).finally(() => { setBusy(false) })
+        }).catch(() => { showOfficeUnavailable('search') }).finally(() => { setBusy(false) })
         return
       }
-      run(async () => {
-        const url = await openOffice(action)
-        if (url !== undefined) window.location.assign(url)
-      })
+      setTenantMenuOpen(false)
+      setBusy(true)
+      void attemptOfficeNavigation(action).catch(() => { showOfficeUnavailable(action) }).finally(() => { setBusy(false) })
     }
     window.addEventListener('dsh:uouowork-topbar-action', handleOfficeAction)
     return () => { window.removeEventListener('dsh:uouowork-topbar-action', handleOfficeAction) }
-  }, [isDesktop, openOffice, run])
+  }, [isDesktop, openOffice, attemptOfficeNavigation, showOfficeUnavailable])
 
   useEffect(() => {
     const handleSpotlightMessage = (event: MessageEvent): void => {
@@ -232,5 +254,10 @@ export function WorkspaceHeaderControls({
       </div>,
       document.body,
     )}
+    {officeUnavailable && <ServiceUnavailableOverlay
+      onBack={leaveOfficeUnavailable}
+      onRetry={retryOffice}
+      busy={busy}
+    />}
   </>
 }

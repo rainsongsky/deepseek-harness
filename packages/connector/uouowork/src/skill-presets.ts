@@ -1,11 +1,15 @@
 import type { UouoCapabilityCatalog } from '@deepseek-ai/dsh-uouowork-account/types'
 
+/** Organization directory domains are shared baseline data across every business preset. */
+const BASELINE_BUSINESS_DOMAINS = ['member', 'department'] as const
+
 const BUSINESS_DOMAINS_BY_PRESET: Readonly<Record<string, ReadonlySet<string>>> = {
-  'business-sales': new Set(['product', 'partner', 'message', 'group', 'workflow']),
-  'business-production': new Set(['product', 'workflow', 'supply_chain']),
-  'business-supply-chain': new Set(['supply_chain', 'product', 'partner', 'workflow']),
+  'business-sales': new Set(['product', 'partner', 'message', 'group', 'workflow', ...BASELINE_BUSINESS_DOMAINS]),
+  'business-production': new Set(['product', 'workflow', 'supply_chain', ...BASELINE_BUSINESS_DOMAINS]),
+  'business-supply-chain': new Set(['supply_chain', 'product', 'partner', 'workflow', ...BASELINE_BUSINESS_DOMAINS]),
   'business-operations': new Set([
     'schedule', 'meeting', 'message', 'group', 'workflow', 'product', 'partner', 'supply_chain',
+    ...BASELINE_BUSINESS_DOMAINS,
   ]),
 }
 

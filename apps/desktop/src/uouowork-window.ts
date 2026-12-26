@@ -1,12 +1,28 @@
 /** Isolated Uouo Work Office view and OAuth window owned by the Desktop shell. */
 
-import { BrowserWindow, WebContentsView, session, shell, type WebContents } from 'electron'
+import { existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { app, BrowserWindow, WebContentsView, session, shell, type WebContents } from 'electron'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import type { UouoOfficeSessionHandoff, UouoWorkPage } from '@deepseek-ai/dsh-uouowork-account/types'
 import type { DesktopUouoOfficeAction } from './ipc.ts'
 
 /** Uouo browser state persists between Office and account authorization windows. */
 export const UOUOWORK_PARTITION = 'persist:dsh-uouowork'
+
+/** Shared fallback page from uouo.work.chat/apps/desktop/service-unavailable.html. */
+export const UOUO_UNAVAILABLE_PAGE = 'service-unavailable.html'
+/** In-page signal emitted by the fallback page's "Back" button. */
+export const UOUO_UNAVAILABLE_RETURN_HASH = '#uouo-unavailable-return-agent'
+/** In-page signal emitted by the fallback page's "Try again" button. */
+export const UOUO_UNAVAILABLE_RETRY_HASH = '#uouo-unavailable-retry'
+
+/** Resolve the single shared service-unavailable page from the bundled or sibling Uouo Work desktop app. */
+export function resolveUnavailablePagePath(): string {
+  const bundled = join(app.getAppPath(), 'renderer', UOUO_UNAVAILABLE_PAGE)
+  if (existsSync(bundled)) return bundled
+  return resolve(app.getAppPath(), '../../../uouo.work.chat/apps/desktop', UOUO_UNAVAILABLE_PAGE)
+}
 
 /** A native Uouo Work sign-in page failed to load; the waiting attempt remains available. */
 export class UouoAuthorizationPageLoadError extends HarnessError {
@@ -137,13 +153,16 @@ export class DesktopUouoWorkWindows {
   private officeUrl: string | undefined
   private owner: DesktopOwner | undefined
   private releaseOfficeOwner: (() => void) | undefined
+  private showingUnavailable = false
   private disposed = false
 
-  /** @param onModeAction - callback for a validated Uouo-to-Harness mode link.
+  /*   * @param onModeAction - callback for a validated Uouo-to-Harness mode link.
    * @param blocked - whether an owner cannot open a product view under a shell overlay.
+   * @param onRetryOffice - callback to reopen Office with a fresh one-use handoff after a load failure.
    */
   constructor(private readonly onModeAction: (action: UouoModeAction) => void,
-    private readonly blocked: (owner: DesktopOwner) => boolean = () => false) {}
+    private readonly blocked: (owner: DesktopOwner) => boolean = () => false,
+    private readonly onRetryOffice?: () => void) {}
 
   /** Open a fixed Uouo Work page as an isolated view in the current Desktop window.
    * @param owner - Harness window that remains open underneath the Office view.
@@ -235,9 +254,9 @@ export class DesktopUouoWorkWindows {
     updateBounds()
     try { await view.webContents.loadURL(destination) }
     catch (error) {
-      if (this.office === view) this.closeOffice(true)
+      if (this.office !== view) return
       const aborted = error instanceof Error && 'code' in error && error.code === 'ERR_ABORTED'
-      if (!aborted) throw error
+      if (!aborted) await this.showServiceUnavailable(view.webContents, destination, describeLoadError(error))
     }
     if (this.office === view && !view.webContents.isDestroyed() && !owner.isDestroyed()) {
       view.setVisible(true)
@@ -363,8 +382,37 @@ export class DesktopUouoWorkWindows {
     return true
   }
 
+  /** Show a friendly local page instead of a blank Office view when Uouo Work is unreachable. */
+  private async showServiceUnavailable(contents: WebContents, destination: string, reason: string): Promise<void> {
+    if (this.office?.webContents !== contents || contents.isDestroyed() || this.showingUnavailable) return
+    if (contents.getURL().includes(UOUO_UNAVAILABLE_PAGE)) return
+    this.showingUnavailable = true
+    try {
+      await contents.loadFile(resolveUnavailablePagePath())
+      // The shared Uouo Work fallback page reads its state and actions from window.uouoDesktop.
+      const state = {
+        mode: 'office',
+        targetUrl: safeDisplayUrl(destination),
+        error: reason,
+        locale: Intl.DateTimeFormat().resolvedOptions().locale,
+      }
+      await contents.executeJavaScript(`(() => {
+        window.uouoDesktop = {
+          getServiceUnavailableState: async () => ${JSON.stringify(state)},
+          retryServiceUnavailable: () => { window.location.hash = '${UOUO_UNAVAILABLE_RETRY_HASH.slice(1)}' },
+          returnFromServiceUnavailable: () => { window.location.hash = '${UOUO_UNAVAILABLE_RETURN_HASH.slice(1)}' },
+        }
+        if (typeof init === 'function') void init()
+      })()`)
+    } catch (error) {
+      console.warn('desktop Uouo Work unavailable page failed to load', error)
+      if (this.office?.webContents === contents) this.closeOffice(true)
+    }
+  }
+
   /** Close the Office view and optionally focus its owning Harness window. */
   closeOffice(returnToAgent: boolean): void {
+    this.showingUnavailable = false
     const view = this.office
     this.office = undefined
     this.officeUrl = undefined
@@ -498,6 +546,23 @@ export class DesktopUouoWorkWindows {
     }
     contents.on('will-navigate', (event, url) => { if (!allow(url)) event.preventDefault() })
     contents.on('will-redirect', (event, url) => { if (!allow(url)) event.preventDefault() })
+    contents.on('did-start-navigation', (_event, url, _isInPlace, isMainFrame) => {
+      if (isMainFrame && this.office?.webContents === contents && !url.includes(UOUO_UNAVAILABLE_PAGE)) {
+        this.showingUnavailable = false
+      }
+    })
+    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (!isMainFrame || this.office?.webContents !== contents) return
+      if (url.endsWith(UOUO_UNAVAILABLE_RETURN_HASH)) this.closeOffice(true)
+      else if (url.endsWith(UOUO_UNAVAILABLE_RETRY_HASH)) {
+        this.closeOffice(false)
+        this.onRetryOffice?.()
+      }
+    })
+    contents.on('did-fail-load', (_event, code, description, _validatedURL, isMainFrame) => {
+      if (!isMainFrame || code === -3 || this.office?.webContents !== contents) return
+      void this.showServiceUnavailable(contents, this.officeUrl ?? '', `${description || 'load failed'} (${code})`)
+    })
     contents.on('render-process-gone', () => {
       if (this.office?.webContents === contents) this.closeOffice(true)
       if (this.authorization?.webContents === contents) this.closeAuthorization()
@@ -523,6 +588,24 @@ function createOfficeUrl(origin: string, tenantId: string | null | undefined, pa
   if (action !== undefined) url.searchParams.set('topbar_action', action)
   url.hash = new URLSearchParams({ office_ticket: handoff.ticket, office_verifier: handoff.verifier }).toString()
   return url
+}
+
+/** Show only origin + pathname so one-use Office handoff tickets are never displayed. */
+function safeDisplayUrl(value: string): string {
+  try {
+    const parsed = new URL(value)
+    return `${parsed.origin}${parsed.pathname}`
+  } catch {
+    return ''
+  }
+}
+
+function describeLoadError(error: unknown): string {
+  if (error instanceof Error) {
+    const code = 'code' in error && typeof error.code === 'string' ? `${error.code}: ` : ''
+    return `${code}${error.message}`.slice(0, 300)
+  }
+  return String(error ?? '').slice(0, 300)
 }
 
 function isLoopbackHost(hostname: string): boolean {

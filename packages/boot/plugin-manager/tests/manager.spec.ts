@@ -2807,3 +2807,78 @@ it('expands a cited installed bundle into model context before the step', async 
     patchPath: join(dir, 'cordis.patch.yml'),
   })
 })
+
+it('filters conversation contributions by the session account-and-tenant scope', async () => {
+  const { ctx, dir, manager } = await fixture('startup')
+  const sessions: Record<string, { userId: string; tenantId: string; origin: string }> = {
+    'session-u1': { userId: 'user-1', tenantId: 'tenant-a', origin: 'https://work.example' },
+    'session-u2': { userId: 'user-2', tenantId: 'tenant-a', origin: 'https://work.example' },
+  }
+  ctx.provide('uouoAccount', {
+    sessionOwnerScope: (id: string) => sessions[id],
+    activeOwnerScope: () => undefined,
+    activeTenantForUser: () => undefined,
+  } as never)
+  const keyU1 = JSON.stringify(['https://work.example', 'tenant-a', 'user-1'])
+  const managedModule = pathToFileURL(join(dir, 'node_modules/extra/plugin.mjs')).href
+  writeFileSync(join(dir, 'plugin-scopes.json'), JSON.stringify({
+    version: 1,
+    baseline: {
+      plugins: { 'disabled-row': { moduleName: './disabled.mjs', enabled: false } },
+      bundles: { core: true, extra: false },
+      removedBundles: {},
+    },
+    scopes: {
+      [keyU1]: {
+        plugins: { 'disabled-row': { moduleName: './disabled.mjs', enabled: true } },
+        bundles: { extra: true },
+        removedBundles: {},
+      },
+    },
+  }))
+  expect(manager.contributionAllowed({ id: 'session-u1' }, { id: 'disabled-row', name: './disabled.mjs', root: true })).toBe(true)
+  expect(manager.contributionAllowed({ id: 'session-u2' }, { id: 'disabled-row', name: './disabled.mjs', root: true })).toBe(false)
+  expect(manager.contributionAllowed({ id: 'session-u1' }, { id: 'managed', name: managedModule, root: true })).toBe(true)
+  expect(manager.contributionAllowed({ id: 'session-u2' }, { id: 'managed', name: managedModule, root: true })).toBe(false)
+  // Agent-preset rows share ids with host rows but follow their preset composition.
+  expect(manager.contributionAllowed({ id: 'session-u2' }, { id: 'managed', name: managedModule, root: false })).toBe(true)
+  // Sessions without an account binding keep legacy behaviour.
+  expect(manager.contributionAllowed({ id: 'session-owner' }, { id: 'disabled-row', name: './disabled.mjs', root: true })).toBe(true)
+  // String session ids resolve the same owner.
+  expect(manager.contributionAllowed('session-u2', { id: 'managed', name: managedModule, root: true })).toBe(false)
+})
+
+it('lists bundles and plugins from the caller scope without exposing another scope live entries', async () => {
+  const { ctx, dir, manager } = await fixture('startup')
+  const keyU2 = JSON.stringify(['https://work.example', 'tenant-a', 'user-2'])
+  writeFileSync(join(dir, 'plugin-scopes.json'), JSON.stringify({
+    version: 1,
+    baseline: { plugins: {}, bundles: { core: true, extra: true }, removedBundles: {} },
+    scopes: {
+      [keyU2]: { plugins: {}, bundles: { extra: false }, removedBundles: {} },
+    },
+  }))
+  let active = { userId: 'user-2', tenantId: 'tenant-a', origin: 'https://work.example' }
+  ctx.provide('uouoAccount', {
+    activeOwnerScope: () => active,
+    activeSettingsScope: () => active,
+    activeTenantForUser: () => ({ tenantId: 'tenant-a', origin: 'https://work.example' }),
+    sessionOwnerScope: () => undefined,
+  } as never)
+
+  const u2Bundles = await manager.listBundles({})
+  const u2Extra = u2Bundles.find(bundle => bundle.name === 'extra')
+  expect(u2Extra?.enabled).toBe(false)
+  expect(u2Extra?.rows.every(row => row.entryId === undefined)).toBe(true)
+  const u2Plugins = await manager.listPlugins()
+  const u2Managed = u2Plugins.find(plugin => plugin.moduleName.endsWith('/plugin.mjs'))
+  expect(u2Managed).toMatchObject({ enabled: false, fiberPhase: null })
+
+  active = { userId: 'user-1', tenantId: 'tenant-a', origin: 'https://work.example' }
+  const u1Bundles = await manager.listBundles({})
+  const u1Extra = u1Bundles.find(bundle => bundle.name === 'extra')
+  expect(u1Extra?.enabled).toBe(true)
+  expect(u1Extra?.rows[0]?.entryId).toBeDefined()
+  const u1Plugins = await manager.listPlugins()
+  expect(u1Plugins.find(plugin => plugin.moduleName.endsWith('/plugin.mjs'))).toMatchObject({ enabled: true })
+})

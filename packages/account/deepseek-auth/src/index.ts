@@ -5,8 +5,9 @@
  * @module @deepseek-ai/dsh-deepseek-auth
  */
 import { Context, Service } from '@deepseek-ai/cordis'
-import { credentialRef, credentialRefConfigured, normalizeApiKey, resolveCredentialRef } from '@deepseek-ai/dsh-credentials'
+import { accountScopedCredentialRef, credentialRef, credentialRefConfigured, normalizeApiKey, resolveCredentialRef } from '@deepseek-ai/dsh-credentials'
 import type { ApiKeyRejection } from '@deepseek-ai/dsh-credentials'
+import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-deepseek-account'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
@@ -202,25 +203,45 @@ export class DeepSeekAuth extends Service {
     return { baseURL: configured }
   }
 
-  /** The API key read under the connection's reference, sent in the headers the request names. */
+  /**
+   * References tried for one API-key connection: the current account's scoped reference first, then the bare
+   * reference. Settings pages write credentials under the account scope when one is active, while Headless and
+   * owner deployments supply the bare environment variable; both must reach the same DeepSeek consumers.
+   */
+  private apiKeyReferences(connection: DeepSeekAuthConnection): readonly CredentialRef[] {
+    const reference = connection.reference ?? DEEPSEEK_API_KEY
+    const settings = this.ctx.get('settings') as { accountScopeKey?: () => string | undefined } | undefined
+    const scopeKey = settings?.accountScopeKey?.()
+    return scopeKey === undefined ? [reference] : [accountScopedCredentialRef(reference, scopeKey), reference]
+  }
+
+  /** The API key read under the connection's reference (account scope first), sent in the headers the request names. */
   private apiKey(connection: DeepSeekAuthConnection, endpoint: string, request: DeepSeekAuthRequest): DeepSeekAuthCandidate {
     const { ctx } = this
-    const reference = connection.reference ?? DEEPSEEK_API_KEY
     const owner = connection.owner ?? request.consumer
+    const references = this.apiKeyReferences(connection)
     return {
-      kind: 'api-key', endpoint, reference,
-      configured: () => credentialRefConfigured(ctx, reference),
+      kind: 'api-key', endpoint, reference: connection.reference ?? DEEPSEEK_API_KEY,
+      configured: async () => {
+        for (const reference of references) {
+          if (await credentialRefConfigured(ctx, reference)) return true
+        }
+        return false
+      },
       resolve: async (signal) => {
         signal?.throwIfAborted()
-        const raw = await resolveCredentialRef(ctx, reference)
-        if (raw === undefined) return undefined
-        const checked = normalizeApiKey(raw)
-        if (!checked.ok) throw new DeepSeekAuthError(unusableKey(checked.reason, owner, reference), 'INVALID_CREDENTIAL')
-        const headers: Record<string, string> = {}
-        for (const header of request.apiKeyHeaders ?? ['authorization']) {
-          headers[header] = header === 'authorization' ? `Bearer ${checked.value}` : checked.value
+        for (const reference of references) {
+          const raw = await resolveCredentialRef(ctx, reference)
+          if (raw === undefined) continue
+          const checked = normalizeApiKey(raw)
+          if (!checked.ok) throw new DeepSeekAuthError(unusableKey(checked.reason, owner, reference), 'INVALID_CREDENTIAL')
+          const headers: Record<string, string> = {}
+          for (const header of request.apiKeyHeaders ?? ['authorization']) {
+            headers[header] = header === 'authorization' ? `Bearer ${checked.value}` : checked.value
+          }
+          return { kind: 'api-key', endpoint, reference, headers }
         }
-        return { kind: 'api-key', endpoint, reference, headers }
+        return undefined
       },
     }
   }

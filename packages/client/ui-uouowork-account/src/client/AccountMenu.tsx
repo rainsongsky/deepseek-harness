@@ -10,6 +10,8 @@ import type { UouoTenantId, UouoUserId, UouoWorkPage } from '@deepseek-ai/dsh-uo
 import type { UouoAccountUiState } from './account-ui.ts'
 import type { UouoAccountKey } from './locales.ts'
 import { createUouoLoginPageUrl } from './uouo-login-url.ts'
+import { probeServiceUrl } from './officeServiceAvailability.ts'
+import { ServiceUnavailableOverlay } from './ServiceUnavailableOverlay.tsx'
 import css from './AccountMenu.module.css'
 import { AvatarFileError, encodeAvatarFile } from './avatar-file.ts'
 
@@ -192,6 +194,8 @@ export function AccountMenu({
   const [loginOpen, setLoginOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [loginFailure, setLoginFailure] = useState(false)
+  const [officeUnavailable, setOfficeUnavailable] = useState(false)
+  const retryOfficeRef = useRef<(() => Promise<void>) | null>(null)
   const [viewport, setViewport] = useState<Viewport>(viewportNow)
   const avatarInput = useRef<HTMLInputElement>(null)
   const avatarUserId = useRef<UouoUserId | undefined>(user?.id)
@@ -294,14 +298,9 @@ export function AccountMenu({
       // The injected action publishes its localized failure through account state.
     }).finally(() => { setBusy(false) })
   }
-  const openPage = (page: UouoWorkPage): void => {
-    setMenuNotice(null)
-    setOpenPanel(null)
-    setIsStatusPickerOpen(false)
-    setBusy(true)
+  const navigateToPlatformPage = useCallback(async (page: UouoWorkPage): Promise<void> => {
     if (openPlatformPage === undefined) {
       setMenuNotice('openFailed')
-      setBusy(false)
       return
     }
     let tab: Window | null = null
@@ -309,17 +308,44 @@ export function AccountMenu({
       tab = window.open('about:blank', '_blank')
       if (tab !== null) tab.opener = null
     }
-    void openPlatformPage(page).then((url) => {
+    try {
+      const url = await openPlatformPage(page)
       if (url !== undefined) {
+        if (!(await probeServiceUrl(url))) {
+          if (tab !== null && !tab.closed) tab.close()
+          retryOfficeRef.current = () => navigateToPlatformPage(page)
+          setOfficeUnavailable(true)
+          return
+        }
+        retryOfficeRef.current = null
+        setOfficeUnavailable(false)
         if (tab !== null && !tab.closed) tab.location.replace(url)
         else window.location.assign(url)
       }
       handleClose()
-    }).catch(() => {
+    } catch {
       if (tab !== null && !tab.closed) tab.close()
-      setMenuNotice('openFailed')
-    }).finally(() => { setBusy(false) })
+      retryOfficeRef.current = () => navigateToPlatformPage(page)
+      setOfficeUnavailable(true)
+    }
+  }, [handleClose, isDesktop, openPlatformPage])
+  const openPage = (page: UouoWorkPage): void => {
+    setMenuNotice(null)
+    setOpenPanel(null)
+    setIsStatusPickerOpen(false)
+    setBusy(true)
+    void navigateToPlatformPage(page).finally(() => { setBusy(false) })
   }
+  const retryOffice = useCallback((): void => {
+    const retry = retryOfficeRef.current
+    if (retry === null) return
+    setBusy(true)
+    void retry().finally(() => { setBusy(false) })
+  }, [])
+  const leaveOfficeUnavailable = useCallback((): void => {
+    retryOfficeRef.current = null
+    setOfficeUnavailable(false)
+  }, [])
   const closePanel = useCallback((panel: 'language' | 'theme'): void => {
     setOpenPanel(null)
     const trigger = panel === 'language' ? languageTriggerRef.current : themeTriggerRef.current
@@ -642,6 +668,11 @@ export function AccountMenu({
       start={start}
       cancel={cancel}
       close={closeLogin} />}
+    {officeUnavailable && <ServiceUnavailableOverlay
+      onBack={leaveOfficeUnavailable}
+      onRetry={retryOffice}
+      busy={busy}
+    />}
   </div>
 }
 

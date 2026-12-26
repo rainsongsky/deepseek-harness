@@ -28,7 +28,9 @@ const STATUS_FAILURES: ReadonlyMap<number, SpeechFailureCode> = new Map<number, 
 const MESSAGE_LIMIT = 200
 
 const recognized = z.object({ text: z.string(), duration_ms: z.number().optional() })
-const failure = z.object({ error: z.object({ message: z.string() }) })
+const failure = z.object({ error: z.object({
+  message: z.string(), code: z.string().optional(), type: z.string().optional(),
+}) })
 
 class ResponseTooLarge extends Error {}
 
@@ -98,5 +100,11 @@ function classify(status: number, text: string): AttemptOutcome {
   }
   const message = failure.safeParse(json)
   const detail = message.success ? `: ${message.data.error.message.slice(0, MESSAGE_LIMIT)}` : ''
+  // DeepSeek's ASR endpoint can answer authentication failures with non-401 statuses (observed: HTTP 550).
+  // Classify them as credential rejection so the UI names the invalid DeepSeek key instead of a generic retry.
+  const error = message.success ? message.data.error : undefined
+  if (error !== undefined && (error.code === 'authentication_error' || error.type === 'authentication_error')) {
+    return { kind: 'credentials-rejected', diagnostic: `HTTP ${status}${detail}` }
+  }
   return { kind: 'failed', code: STATUS_FAILURES.get(status) ?? 'service-error', diagnostic: `HTTP ${status}${detail}` }
 }

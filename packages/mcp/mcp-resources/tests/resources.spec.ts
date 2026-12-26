@@ -385,3 +385,34 @@ describe('MCP resource tools', () => {
     expect(globalRequest).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('MCP resource plugin contribution policy', () => {
+  it('hides servers whose contributing plugin the session scope disables', async () => {
+    const ctx = await setup()
+    const entries: unknown[] = []
+    ctx.provide('loader', { entries: () => entries })
+    ctx.provide('pluginManager', {
+      contributionAllowed(scope: unknown, origin: { id?: string }): boolean {
+        return (scope as { id?: string }).id !== 'u2' || origin.id !== 'mcp-bundle'
+      },
+    })
+    const request = vi.fn<McpResourceProvider['request']>().mockResolvedValue({ resources: [] })
+    await ctx.plugin(Object.assign((inner: Context) => {
+      const entry = { options: { id: 'mcp-bundle', name: './mcp-bundle.js' } }
+      ;(inner.fiber as unknown as { entry?: unknown }).entry = entry
+      entries.push(entry)
+      inner.mcpResources.register('docs', { request })
+    }, { inject: ['mcpResources'] }))
+
+    const u1 = { id: 'u1' } as Agent
+    const u2 = { id: 'u2' } as Agent
+    expect(renderPrompt(await ctx.systemPrompt.assemble({ scope: u1 }))).toContain('server argument: ["docs"]')
+    expect(renderPrompt(await ctx.systemPrompt.assemble({ scope: u2 }))).not.toContain('MCP resource servers')
+    expect((await call(ctx, 'list_mcp_resources', { server: 'docs' }, u1)).isError).toBe(false)
+    expect(await call(ctx, 'list_mcp_resources', { server: 'docs' }, u2))
+      .toMatchObject({ isError: true, error: { message: expect.stringContaining('unavailable in this agent\'s scope') } })
+    expect(request).toHaveBeenCalledTimes(1)
+    // Unscoped assembly keeps the host-union list.
+    expect(renderPrompt(await ctx.systemPrompt.assemble())).toContain('server argument: ["docs"]')
+  })
+})

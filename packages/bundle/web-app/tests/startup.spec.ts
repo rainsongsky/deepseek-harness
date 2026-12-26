@@ -18,7 +18,7 @@ import { apply, WEB_STARTUP_SERVICE, type WebStartupValues } from '../src/startu
 interface Observed {
   exits: number[]
   out: string
-  readerConfig?: unknown
+  readerConfig?: WebStartupValues
 }
 
 const disposers: (() => Promise<void>)[] = []
@@ -115,14 +115,12 @@ describe('web command-line provider', () => {
     expect(observed.exits).toEqual([])
   })
 
-  // The webserver suite owns the wildcard spellings; the CLI only has to
-  // refuse them by address value before any consumer activates.
-  it.each(['0.0.0.0', '::ffff:0.0.0.0'])('rejects wildcard --host %s before activating consumers', async (host) => {
+  // Wildcard bind addresses are allowed by explicit operator choice.
+  it.each(['0.0.0.0', '::ffff:0.0.0.0'])('accepts wildcard --host %s and publishes it to consumers', async (host) => {
     const { values, observed } = await bootProvider(['--host', host])
-    expect(observed.out).toContain(`error: --host ${host} is an unspecified (wildcard) address`)
-    expect(values).toBeUndefined()
-    expect(observed.readerConfig).toBeUndefined()
-    expect(observed.exits).toEqual([1])
+    expect(values?.host).toBe(host)
+    expect(observed.readerConfig?.host).toBe(host)
+    expect(observed.exits).toEqual([])
   })
 
   it('leaves deployment values to each consumer when flags omit them', async () => {

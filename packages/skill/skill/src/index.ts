@@ -17,7 +17,8 @@ import { errorMessage } from '@deepseek-ai/dsh-error'
 import { SkillError } from './error.ts'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { NamedEntries, ScopedLayers, scopeChainOf, scopeOf } from '@deepseek-ai/dsh-scope'
-import type { ScopeKey, ScopeLayer } from '@deepseek-ai/dsh-scope'
+import { contributionGateOf, contributionOriginOf, contributionVisible } from '@deepseek-ai/dsh-scope'
+import type { ContributionOrigin, ScopeKey, ScopeLayer } from '@deepseek-ai/dsh-scope'
 import z from '@deepseek-ai/schemastery'
 import type Schema from '@deepseek-ai/schemastery'
 
@@ -402,6 +403,8 @@ export class SkillRegistry extends Service {
   /** Stable identities for cache keys; scope keys are opaque identity-compared objects. */
   private readonly scopeIds = new WeakMap<ScopeKey, number>()
   private nextScopeId = 1
+  /** Owning Loader row of each registered provider entry and runtime skill definition. */
+  private readonly origins = new WeakMap<object, ContributionOrigin>()
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'skills')
@@ -441,10 +444,13 @@ export class SkillRegistry extends Service {
       }
       const order = this.nextProviderOrder
       this.nextProviderOrder += 1
+      const entry = { provider, order }
+      const origin = contributionOriginOf(this.ctx)
+      if (origin !== undefined) this.origins.set(entry, origin)
       return this.layers.effect(
         this.ctx,
         (layer) => {
-          const undo = layer.providers.insert(name, { provider, order })
+          const undo = layer.providers.insert(name, entry)
           registration = { layer, name }
           return () => {
             registration = undefined
@@ -482,6 +488,8 @@ export class SkillRegistry extends Service {
       invocation: skill.invocation ?? { modelInvocable: true, userInvocable: true },
       provider: skill.provider ?? RUNTIME_PROVIDER,
     }
+    const origin = contributionOriginOf(this.ctx)
+    if (origin !== undefined) this.origins.set(definition, origin)
     return this.layers.effect(
       this.ctx,
       (layer) => {
@@ -562,7 +570,8 @@ export class SkillRegistry extends Service {
       // The chain is part of the key rather than assumed stable: a blank-session
       // recompose re-parents an existing scope without touching this registry,
       // and only a chain-bearing key makes the next read see the new preset.
-      const key = this.collectCacheKey(options.cwd, options.sessionId, scopeChainOf(options.scope), revision)
+      const policy = this.contributionRevision()
+      const key = this.collectCacheKey(options.cwd, options.sessionId, scopeChainOf(options.scope), revision, policy)
       // No provider watches a non-local execution host's files, so a lookup there is discovered again each time.
       const remote = options.host !== undefined
       const cached = remote ? undefined : this.collectCache.get(key)
@@ -604,7 +613,7 @@ export class SkillRegistry extends Service {
     return { entries: merged, cacheable }
   }
 
-  private async collectLayer(layer: SkillLayer, options: SkillLookupOptions): Promise<LayerCollectResult> {
+  private async collectLayer(layer: SkillLayer, options: SkillViewOptions): Promise<LayerCollectResult> {
     const collected = await this.listLayerCandidates(layer, options)
     collected.entries.sort(compareIndexedCandidates)
     const seen = new Set<string>()
@@ -621,12 +630,15 @@ export class SkillRegistry extends Service {
     return { entries: result, cacheable: collected.cacheable }
   }
 
-  private async listLayerCandidates(layer: SkillLayer, options: SkillLookupOptions): Promise<LayerCollectResult> {
+  private async listLayerCandidates(layer: SkillLayer, options: SkillViewOptions): Promise<LayerCollectResult> {
     throwIfAborted(options.signal)
+    const gate = contributionGateOf(this.ctx)
+    const viewScope = options.scope ?? options.sessionId
     const candidates: IndexedCandidate[] = []
     let cacheable = true
     let runtimeOrder = 0
     for (const skill of [...layer.runtime.values()].sort((a, b) => compareCodePoints(a.name, b.name))) {
+      if (!contributionVisible(gate, viewScope, this.origins.get(skill))) continue
       candidates.push({
         candidate: runtimeCandidate(skill),
         provider: RUNTIME_SKILL_PROVIDER,
@@ -636,7 +648,9 @@ export class SkillRegistry extends Service {
       })
       runtimeOrder += 1
     }
-    for (const { provider, order } of [...layer.providers.values()]) {
+    for (const entry of [...layer.providers.values()]) {
+      if (!contributionVisible(gate, viewScope, this.origins.get(entry))) continue
+      const { provider, order } = entry
       let localOrder = 0
       let output: unknown
       try {
@@ -680,8 +694,21 @@ export class SkillRegistry extends Service {
     return id
   }
 
-  private collectCacheKey(cwd: string | undefined, sessionId: SessionId | undefined, chain: ScopeKey[], revision: number): string {
-    return JSON.stringify({ cwd, sessionId, scopes: chain.map(key => this.scopeId(key)), revision })
+  private collectCacheKey(
+    cwd: string | undefined, sessionId: SessionId | undefined, chain: ScopeKey[], revision: number, policy: number,
+  ): string {
+    return JSON.stringify({ cwd, sessionId, scopes: chain.map(key => this.scopeId(key)), revision, policy })
+  }
+
+  /** Revision of the account-scoped plugin policy, so catalogs recompute when a scope switches one. */
+  private contributionRevision(): number {
+    try {
+      const manager = (this.ctx as unknown as { get?: (name: string) => unknown }).get?.('pluginManager') as
+        { contributionRevision?: () => number } | undefined
+      return typeof manager?.contributionRevision === 'function' ? manager.contributionRevision() : 0
+    } catch (_error) {
+      return 0
+    }
   }
 
   /** Notify catalog observers without making their refresh work load-bearing. */

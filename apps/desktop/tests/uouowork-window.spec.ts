@@ -4,6 +4,10 @@ const browser = vi.hoisted(() => ({
   fetch: vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(),
   windows: [] as Array<{ close: () => void }>,
   loadedUrls: [] as string[],
+  loadedFiles: [] as string[],
+  bridgeScripts: [] as string[],
+  officeEvents: new Map<string, Array<(...args: unknown[]) => void>>(),
+  officeLoadError: null as Error | null,
   partitionCookieList: vi.fn(async () => [] as Array<Record<string, unknown>>),
   setDefaultCookie: vi.fn(async (_details: Record<string, unknown>) => {}),
   clearDefaultStorageData: vi.fn(async (_details: Record<string, unknown>) => {}),
@@ -11,6 +15,7 @@ const browser = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
+  app: { getAppPath: () => '/app', getLocale: () => 'zh-CN' },
   BrowserWindow: class {
     private closedListener: (() => void) | undefined
     private destroyed = false
@@ -36,8 +41,22 @@ vi.mock('electron', () => ({
   },
   WebContentsView: class {
     webContents = {
-      setWindowOpenHandler: vi.fn(), on: vi.fn(), isDestroyed: vi.fn(() => false), close: vi.fn(), focus: vi.fn(),
-      loadURL: vi.fn(async (url: string) => { browser.loadedUrls.push(url) }),
+      setWindowOpenHandler: vi.fn(),
+      on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+        const list = browser.officeEvents.get(event) ?? []
+        list.push(listener)
+        browser.officeEvents.set(event, list)
+      }),
+      isDestroyed: vi.fn(() => false),
+      close: vi.fn(),
+      focus: vi.fn(),
+      getURL: vi.fn(() => browser.loadedFiles.at(-1) ?? browser.loadedUrls.at(-1) ?? ''),
+      loadURL: vi.fn(async (url: string) => {
+        if (browser.officeLoadError !== null) throw browser.officeLoadError
+        browser.loadedUrls.push(url)
+      }),
+      loadFile: vi.fn(async (file: string) => { browser.loadedFiles.push(file) }),
+      executeJavaScript: vi.fn(async (script: string) => { browser.bridgeScripts.push(script) }),
     }
     setBounds = vi.fn()
     setVisible = vi.fn()
@@ -62,6 +81,10 @@ afterEach(() => {
   vi.clearAllMocks()
   browser.windows.length = 0
   browser.loadedUrls.length = 0
+  browser.loadedFiles.length = 0
+  browser.bridgeScripts.length = 0
+  browser.officeEvents.clear()
+  browser.officeLoadError = null
   browser.partitionCookieList.mockResolvedValue([])
 })
 
@@ -209,4 +232,71 @@ it('does not report a programmatic authorization close as user cancellation', as
   windows.closeAuthorization()
 
   expect(onUserClose).not.toHaveBeenCalled()
+})
+
+const handoff = {
+  ticket: 'T'.repeat(43), verifier: 'V'.repeat(43), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+}
+
+it('shows a friendly local page instead of a blank Office view when the Uouo Work service is unreachable', async () => {
+  const { BrowserWindow } = await import('electron')
+  const owner = new BrowserWindow({ width: 800, height: 600 })
+  const windows = new DesktopUouoWorkWindows(() => {})
+  browser.officeLoadError = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+
+  await windows.openOffice(owner, 'https://dev.uouo.work', 'b0ae56c5-44bc-4a57-8bcb-d39c7742ad4f', handoff)
+
+  expect(browser.loadedFiles.at(-1)).toContain('service-unavailable.html')
+  expect(browser.bridgeScripts.at(-1)).toContain('window.uouoDesktop')
+  expect(browser.bridgeScripts.at(-1)).toContain('uouo-unavailable-retry')
+  expect(browser.bridgeScripts.at(-1)).toContain('uouo-unavailable-return-agent')
+  expect(windows.isOfficeOpen()).toBe(true)
+  expect(owner.contentView.removeChildView).not.toHaveBeenCalled()
+})
+
+it('shows the friendly page when a loaded Office view fails to reload', async () => {
+  const { BrowserWindow } = await import('electron')
+  const owner = new BrowserWindow({ width: 800, height: 600 })
+  const windows = new DesktopUouoWorkWindows(() => {})
+  await windows.openOffice(owner, 'https://dev.uouo.work', null, handoff)
+  expect(browser.loadedUrls).toHaveLength(1)
+
+  const listeners = browser.officeEvents.get('did-fail-load') ?? []
+  expect(listeners.length).toBeGreaterThan(0)
+  listeners[0]?.({}, -102, 'ERR_CONNECTION_REFUSED', 'https://dev.uouo.work/messages', true)
+
+  await Promise.resolve()
+  expect(browser.loadedFiles.at(-1)).toContain('service-unavailable.html')
+  expect(windows.isOfficeOpen()).toBe(true)
+})
+
+it('returns to the Agent view when the user clicks Back to Agent on the fallback page', async () => {
+  const { BrowserWindow } = await import('electron')
+  const owner = new BrowserWindow({ width: 800, height: 600 })
+  const windows = new DesktopUouoWorkWindows(() => {})
+  browser.officeLoadError = new Error('network down')
+  await windows.openOffice(owner, 'https://dev.uouo.work', null, handoff)
+
+  const listeners = browser.officeEvents.get('did-navigate-in-page') ?? []
+  expect(listeners.length).toBeGreaterThan(0)
+  listeners[0]?.({}, 'file:///app/renderer/service-unavailable.html#uouo-unavailable-return-agent', true)
+
+  expect(windows.isOfficeOpen()).toBe(false)
+  expect(owner.contentView.removeChildView).toHaveBeenCalledOnce()
+  expect(owner.focus).toHaveBeenCalled()
+})
+
+it('reopens Office with a fresh handoff when the user clicks Try again on the fallback page', async () => {
+  const { BrowserWindow } = await import('electron')
+  const owner = new BrowserWindow({ width: 800, height: 600 })
+  const onRetryOffice = vi.fn()
+  const windows = new DesktopUouoWorkWindows(() => {}, () => false, onRetryOffice)
+  browser.officeLoadError = new Error('network down')
+  await windows.openOffice(owner, 'https://dev.uouo.work', null, handoff)
+
+  const listeners = browser.officeEvents.get('did-navigate-in-page') ?? []
+  listeners[0]?.({}, 'file:///app/renderer/service-unavailable.html#uouo-unavailable-retry', true)
+
+  expect(windows.isOfficeOpen()).toBe(false)
+  expect(onRetryOffice).toHaveBeenCalledOnce()
 })

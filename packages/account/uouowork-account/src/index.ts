@@ -3,6 +3,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { dirname } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -59,10 +60,11 @@ import type {
 import { sessionTenantDomainSpec } from './session-tenants.ts'
 import type { UouoSessionTenantBinding } from './session-tenants.ts'
 import {
-  OWN_SESSION_ROLE, OWN_WORKSPACE_ROLE, OWNER_USER_ACCOUNT_SCOPE_ROLE, OWNER_USER_GLOBAL_ROLE,
+  OWN_SESSION_ROLE, OWN_SESSION_WORKSPACE_FILES_ROLE, OWN_WORKSPACE_ROLE,
+  OWNER_USER_ACCOUNT_SCOPE_ROLE, OWNER_USER_GLOBAL_ROLE,
   USER_ACCOUNT_SCOPE_ROLE, USER_GLOBAL_ROLE,
   USER_TENANT_GLOBAL_ROLE,
-  uouoworkAccountScopeId, workspaceBindingsForTenant,
+  uouoworkAccountScopeId, workspaceBindingsForTenant, workspaceFilesCondition,
 } from './access-roles.ts'
 
 export { UouoAccountError } from './error.ts'
@@ -696,13 +698,28 @@ export class UouoWorkAccount extends TypertRemoteService {
       role: USER_ACCOUNT_SCOPE_ROLE,
       resource: { kind: 'uouoworkAccountScope', id: uouoworkAccountScopeId(principal.userId, tenant.tenantId, tenant.origin) },
     })
+    const ownedWorkspaces = this.ctx.workspaceRegistry.list()
     bindings.push(...workspaceBindingsForTenant(
-      this.ctx.workspaceRegistry.list(),
+      ownedWorkspaces,
       brandString<WorkspaceOwnerId>(principal.userId),
       brandString<WorkspaceOwnerTenantId>(tenant.tenantId),
       tenant.origin,
     ))
+    const ownedRoots = ownedWorkspaces
+      .filter(workspace => workspace.ownerUserId === brandString<WorkspaceOwnerId>(principal.userId)
+        && workspace.ownerTenantId === brandString<WorkspaceOwnerTenantId>(tenant.tenantId)
+        && workspace.ownerOrigin === tenant.origin)
+      .flatMap(workspace => [workspace.path, dirname(workspace.path)])
+    const filesCondition = workspaceFilesCondition(ownedRoots)
     const seenSessions = new Set<string>()
+    const addSessionBindings = (sessionId: SessionId): void => {
+      bindings.push({ role: OWN_SESSION_ROLE, resource: { kind: 'session', id: sessionId } })
+      bindings.push({
+        role: OWN_SESSION_WORKSPACE_FILES_ROLE,
+        resource: { kind: 'session', id: sessionId },
+        condition: filesCondition,
+      })
+    }
     const owner = this.activeOwnerScope()
     if (owner !== undefined && owner.userId === principal.userId && owner.origin === tenant.origin) {
       bindings.push({ role: OWNER_USER_GLOBAL_ROLE, resource: { kind: 'global' } })
@@ -714,7 +731,7 @@ export class UouoWorkAccount extends TypertRemoteService {
         },
       })
       const legacyIds = new Set(this.ownerLegacyWorkspaceIds(tenant.tenantId))
-      for (const workspace of this.ctx.workspaceRegistry.list()) {
+      for (const workspace of ownedWorkspaces) {
         if (!legacyIds.has(workspace.id)) continue
         bindings.push({ role: OWN_WORKSPACE_ROLE, resource: { kind: 'workspace', id: workspace.id } })
         for (const sessionId of workspace.sessionIds) {
@@ -722,7 +739,7 @@ export class UouoWorkAccount extends TypertRemoteService {
           const binding = this.sessionTenants.get(sessionId)
           if (binding !== undefined && binding.tenantId !== tenant.tenantId) continue
           seenSessions.add(sessionId)
-          bindings.push({ role: OWN_SESSION_ROLE, resource: { kind: 'session', id: sessionId } })
+          addSessionBindings(sessionId)
         }
       }
     }
@@ -730,7 +747,7 @@ export class UouoWorkAccount extends TypertRemoteService {
       if (seenSessions.has(sessionId)) continue
       if (binding.ownerKind === 'uouowork-user' && binding.userId === principal.userId
         && binding.origin === tenant.origin && binding.tenantId === tenant.tenantId) {
-        bindings.push({ role: OWN_SESSION_ROLE, resource: { kind: 'session', id: sessionId } })
+        addSessionBindings(sessionId)
       }
     }
     return bindings
@@ -2176,8 +2193,11 @@ export class UouoWorkAccount extends TypertRemoteService {
         throw new UouoAccountError('Uouo Work could not confirm the Task message outcome; read Task status before retrying.', 'UOUO_API_FAILED', { cause: error })
       }
       if (response.status === 401) {
-        this.expireSession(session.token)
-        throw this.signedOutError()
+        if (await this.isSessionUnauthorized(session.token, path)) {
+          this.expireSession(session.token)
+          throw this.signedOutError()
+        }
+        throw new UouoAccountError(`Uouo Work returned HTTP 401 at ${path}.`, 'UOUO_API_FAILED', { transient: true })
       }
       if (!response.ok) {
         const responseCode = await this.readPlatformErrorCode(response)
@@ -2884,8 +2904,11 @@ export class UouoWorkAccount extends TypertRemoteService {
     }
     if (response.status === 401 && path !== '/api/v1/auth/harness/exchange') {
       const token = authorizationToken(init.headers)
-      if (token !== undefined) this.expireSession(token)
-      throw this.signedOutError()
+      if (token !== undefined && await this.isSessionUnauthorized(token, path)) {
+        this.expireSession(token)
+        throw this.signedOutError()
+      }
+      throw new UouoAccountError(`Uouo Work returned HTTP 401 at ${path}.`, 'UOUO_API_FAILED', { transient: true })
     }
     if (response.status === 409 && path.endsWith('/execute')) {
       throw new UouoAccountError('This capability requires an Agent confirmation flow.', 'UOUO_CAPABILITY_REQUIRES_AGENT_CONFIRMATION')
@@ -2932,6 +2955,27 @@ export class UouoWorkAccount extends TypertRemoteService {
     return parsed.data
   }
 
+  /** Confirm a 401 really means the Platform grant expired before clearing stored credentials.
+   * A single path-level 401 must not sign out the whole Harness account and flash a login dialog.
+   * @param token - bearer token from the failed request.
+   * @param failedPath - request path that returned 401.
+   * @returns true only when a lightweight authenticated probe also reports 401.
+   */
+  private async isSessionUnauthorized(token: string, failedPath: string): Promise<boolean> {
+    if (this.lifetime.signal.aborted || failedPath === '/api/v1/harness/avatar') return true
+    try {
+      const probe = await fetch(new URL(`${this.apiPathPrefix}/api/v1/harness/avatar`, this.origin), {
+        headers: bearerHeaders(token),
+        redirect: 'error',
+        signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(Math.min(this.requestTimeout, 5_000))]),
+      })
+      await probe.arrayBuffer()
+      return probe.status === 401
+    } catch {
+      return false
+    }
+  }
+
   private async readPlatformErrorCode(response: Response): Promise<string | undefined> {
     let payload: unknown
     try { payload = await response.json() }
@@ -2970,11 +3014,9 @@ export class UouoWorkAccount extends TypertRemoteService {
     }
   }
 
-  private selectTenant(tenantId: UouoTenantId | null): void {
-    if (this.activeTenantId === tenantId) return
-    this.activeTenantId = tenantId
-    const state = this.currentState()
-    const userId = state.userId
+  /** Keep the scoped-preference owner in sync with one account's active tenant. */
+  private updatePreferenceScope(state: AccountState): void {
+    const tenantId = state.activeTenantId
     this.preferenceScope = state.session === undefined || tenantId === null
       ? undefined
       : {
@@ -2982,6 +3024,17 @@ export class UouoWorkAccount extends TypertRemoteService {
         tenantId: state.tenants.some(tenant => tenant.tenantId === tenantId) ? tenantId : null,
         origin: this.origin,
       }
+  }
+
+  private selectTenant(tenantId: UouoTenantId | null): void {
+    const state = this.currentState()
+    if (this.activeTenantId === tenantId) {
+      this.updatePreferenceScope(state)
+      return
+    }
+    this.activeTenantId = tenantId
+    const userId = state.userId
+    this.updatePreferenceScope(state)
     if (userId !== undefined) this.invalidateUserAccess(userId)
     this.notifyWorkspaceAccessScopeChanged()
     try {
@@ -3016,6 +3069,7 @@ export class UouoWorkAccount extends TypertRemoteService {
       await this.restoreCredentialSession(undefined, entry.key)
     }
     await this.restoreSessionBindings()
+    this.notifyWorkspaceAccessScopeChanged()
   }
 
   private async restoreCredentialSession(
@@ -3063,6 +3117,7 @@ export class UouoWorkAccount extends TypertRemoteService {
         ...(tenant.role === undefined ? {} : { role: tenant.role }),
       }))
       this.activeTenantId = stored.activeTenantId === null ? null : brandString<UouoTenantId>(stored.activeTenantId)
+      this.updatePreferenceScope(this.currentState())
       this.loginAt = Date.now()
       this.scheduleExpiry(session)
       this.changed()

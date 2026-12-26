@@ -412,7 +412,10 @@ const scheduleSearchDataSchema = z.object({
     localEndsAt: z.string().max(40).nullable().optional(),
   }).strict()).max(50),
   total: z.number().int().nonnegative(), limit: z.number().int().min(1).max(50), offset: z.number().int().min(0),
-  queryContext: z.object({ asOf: z.iso.datetime(), timezone: z.string().max(80).nullable() }).strict(),
+  queryContext: z.object({
+    asOf: z.iso.datetime(), timezone: z.string().max(80).nullable(),
+    startDate: z.iso.date().optional(), endDate: z.iso.date().optional(),
+  }).strict(),
 }).strict()
 const calendarConflictDataSchema = z.object({
   conflicts: z.array(z.object({
@@ -571,6 +574,9 @@ export const LEGACY_CAPABILITY_ID_BY_CANONICAL: Readonly<Record<string, string>>
   'uouowork.member.remove': 'business.members.remove',
   'uouowork.member.search': 'business.members.search',
   'uouowork.member.update': 'business.members.update',
+  'uouowork.organization.summary': 'business.organization.summary',
+  'uouowork.message.unread_list': 'room.unread.list',
+  'uouowork.message.group_filter': 'room.group.filter',
   'uouowork.message.broadcast': 'room.message.broadcast',
   'uouowork.message.edit': 'room.message.edit',
   'uouowork.message.redact': 'room.message.redact',
@@ -715,6 +721,7 @@ export const DIRECT_EXECUTABLE_CAPABILITY_IDS: ReadonlySet<string> = withCanonic
   'business.workflows.search', 'business.workflows.detail',
   'calendar.conflicts.read',
   'business.supply_chain.records.list', 'business.supply_chain.records.detail',
+  'business.organization.summary',
   'business.members.search', 'business.members.detail',
   'business.departments.search', 'business.departments.detail',
   'business.automations.search', 'business.automations.detail',
@@ -724,7 +731,7 @@ export const DIRECT_EXECUTABLE_CAPABILITY_IDS: ReadonlySet<string> = withCanonic
   'app.draft.inspect',
   'google.drive.search', 'google.docs.read', 'google.mail.search', 'google.mail.read',
   'microsoft.drive.search', 'microsoft.drive.read', 'microsoft.mail.search', 'microsoft.mail.read',
-  'group.public.search', 'group.list', 'group.read', 'group.members.status.read', 'room.messages.search',
+  'group.public.search', 'group.list', 'group.read', 'group.members.status.read', 'room.unread.list', 'room.group.filter', 'room.messages.search',
   'partner.read',
   'master.customer.search', 'master.location.search', 'master.partner.read', 'master.product.read',
   'master.product.search', 'master.supplier.search', 'master.uom.list', 'master.warehouse.search',
@@ -777,7 +784,11 @@ export function parseCapabilityResult(capabilityId: string, payload: unknown): U
       return {
         capabilityId: capabilityId as 'business.schedules.search' | 'uouowork.schedule.search', kind: 'schedule-search',
         total: parsed.data.total, limit: parsed.data.limit, offset: parsed.data.offset,
-        queryContext: parsed.data.queryContext,
+        queryContext: {
+          asOf: parsed.data.queryContext.asOf, timezone: parsed.data.queryContext.timezone,
+          ...(parsed.data.queryContext.startDate === undefined ? {} : { startDate: parsed.data.queryContext.startDate }),
+          ...(parsed.data.queryContext.endDate === undefined ? {} : { endDate: parsed.data.queryContext.endDate }),
+        },
         records: parsed.data.records.map(record => ({
           scheduleId: record.scheduleId, title: record.title, scheduleType: record.scheduleType,
           startsAt: record.startsAt, endsAt: record.endsAt, timezone: record.timezone,

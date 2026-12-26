@@ -105,6 +105,26 @@ export function findToolCandidate(
 }
 
 /**
+ * Remove definitions from one resolved candidate that a visibility policy excludes.
+ * @param candidate - candidate to filter, or undefined.
+ * @param keep - predicate returning whether a definition stays visible.
+ * @returns the remaining candidate, or undefined when nothing stays.
+ */
+export function filterToolCandidate(
+  candidate: ToolCandidate | undefined,
+  keep: (definition: ToolDefinition) => boolean,
+): ToolCandidate | undefined {
+  if (candidate === undefined) return undefined
+  if (candidate instanceof AmbiguousCandidate) {
+    const definitions = candidate.definitions.filter(keep)
+    if (definitions.length === 0) return undefined
+    if (definitions.length === 1) return definitions[0]
+    return new AmbiguousCandidate(definitions)
+  }
+  return keep(candidate) ? candidate : undefined
+}
+
+/**
  * Resolve one deciding candidate.
  * @param name - tool name being resolved.
  * @param candidate - the deciding place's candidate, if any.

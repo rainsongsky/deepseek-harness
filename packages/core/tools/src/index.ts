@@ -2,8 +2,8 @@
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { AnonymousEntries, NamedEntries, ScopedLayers, scopeOf, scopeChainOf } from '@deepseek-ai/dsh-scope'
-import type { ScopeKey, ScopeLayer } from '@deepseek-ai/dsh-scope'
+import { AnonymousEntries, NamedEntries, ScopedLayers, contributionOriginOf, scopeOf, scopeChainOf } from '@deepseek-ai/dsh-scope'
+import type { ContributionOrigin, ScopeKey, ScopeLayer } from '@deepseek-ai/dsh-scope'
 import type { AssembleContext } from '@deepseek-ai/dsh-system-prompt'
 import { ToolRegistryUnavailableError } from './registry.ts'
 import type { ToolRegistry, ToolBatchInput, ToolBatchResult } from './registry.ts'
@@ -11,7 +11,7 @@ import './events.ts'
 import { projectToolSchema } from './schema.ts'
 import { RUN_CODE_NAME, ToolCompositionError, ToolNotFoundError } from './contracts.ts'
 import type { ToolDefinition, ToolGuidance, ToolRestriction, ToolExecution, ToolGuard, ToolGuardDenial } from './contracts.ts'
-import { assertToolDefinition, collectToolCandidates, findToolCandidate, listToolCandidates, mergeToolCandidate, resolveToolCandidate, resolveToolList } from './entries.ts'
+import { assertToolDefinition, collectToolCandidates, filterToolCandidate, findToolCandidate, listToolCandidates, mergeToolCandidate, resolveToolCandidate, resolveToolList } from './entries.ts'
 import type { ToolCandidate, ToolSource } from './entries.ts'
 import type { ToolStep } from './step.ts'
 import { ToolExecutionPipeline } from './pipeline.ts'
@@ -134,6 +134,8 @@ export class ToolsService extends Service implements ToolRegistry {
   private readonly includedRoots = new WeakSet<ToolRegistry>()
   /** Registered tools with guidance by section name; their registrations render the shared section. */
   private readonly guidanceTools = new Map<string, ToolDefinition[]>()
+  /** Owning plugin row of each tool registered through this service, when one exists. */
+  private readonly toolOrigins = new WeakMap<ToolDefinition, ContributionOrigin>()
   /** The registrations each scope sees, which every selected root includes. */
   private readonly registrations: ToolSource = {
     get: (name, scope) => this.registered(name, scope),
@@ -167,6 +169,8 @@ export class ToolsService extends Service implements ToolRegistry {
    */
   register(tool: ToolDefinition): () => void {
     assertToolDefinition(tool)
+    const origin = contributionOriginOf(this.ctx)
+    if (origin !== undefined) this.toolOrigins.set(tool, origin)
     this.read(() => {
       const offered = findToolCandidate(undefined, this.ownLayer()?.includes.values() ?? [], tool.name, undefined)
       // A different definition already offered here makes the name ambiguous, which resolving reports.
@@ -302,6 +306,20 @@ export class ToolsService extends Service implements ToolRegistry {
    * @param scope - the viewing scope, or undefined for the unscoped view.
    * @returns visible candidates by name.
    */
+  /** Whether the contributing plugin scope enables a registration for the viewing scope. */
+  private contributionAllowed(scope: ScopeKey | undefined, definition: ToolDefinition): boolean {
+    const origin = this.toolOrigins.get(definition)
+    if (origin === undefined || scope === undefined) return true
+    const manager = (this.ctx as unknown as { get(name: string): unknown }).get('pluginManager') as {
+      contributionAllowed?: (scope: unknown, origin: ContributionOrigin) => boolean
+    } | undefined
+    try {
+      return manager?.contributionAllowed?.(scope, origin) ?? true
+    } catch (_error) {
+      return true
+    }
+  }
+
   private visible(scope: ScopeKey | undefined): Map<string, ToolCandidate> {
     return this.read(() => {
       const layers = this.layers.chainLayers(scope)
@@ -313,9 +331,14 @@ export class ToolsService extends Service implements ToolRegistry {
       }
       const visible = new Map<string, ToolCandidate>()
       for (const [name, candidate] of inherited) {
-        if (layers.every(layer => layer.admits(name))) visible.set(name, candidate)
+        if (!layers.every(layer => layer.admits(name))) continue
+        const kept = filterToolCandidate(candidate, definition => this.contributionAllowed(scope, definition))
+        if (kept !== undefined) visible.set(name, kept)
       }
-      for (const [name, candidate] of own?.candidates(scope) ?? []) visible.set(name, candidate)
+      for (const [name, candidate] of own?.candidates(scope) ?? []) {
+        const kept = filterToolCandidate(candidate, definition => this.contributionAllowed(scope, definition))
+        if (kept !== undefined) visible.set(name, kept)
+      }
       return visible
     })
   }
@@ -345,7 +368,7 @@ export class ToolsService extends Service implements ToolRegistry {
    * @throws ToolCompositionError when the deciding scope offers several definitions.
    */
   private registered(name: string, scope: ScopeKey | undefined): ToolDefinition | undefined {
-    return resolveToolCandidate(name, this.read(() => {
+    const candidate = this.read(() => {
       const layers = this.layers.chainLayers(scope)
       const own = this.layers.peek(scope)
       const owned = own?.candidate(name, scope)
@@ -357,7 +380,8 @@ export class ToolsService extends Service implements ToolRegistry {
         if (inherited !== undefined) return inherited
       }
       return this.layers.global.candidate(name, scope)
-    }))
+    })
+    return resolveToolCandidate(name, filterToolCandidate(candidate, definition => this.contributionAllowed(scope, definition)))
   }
 
   /**

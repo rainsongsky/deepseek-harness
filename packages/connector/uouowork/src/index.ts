@@ -90,7 +90,11 @@ export function apply(ctx: Context): void {
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'uouowork_capability',
-    description: 'Run one directly executable Uouo Work Skill capability (read or write) for the current Harness task. Load the relevant Skill first and use an exact capability ID listed for this Session; never guess IDs or reuse an ID from another tenant or user. For a write capability, confirm the exact target and payload with the user before calling. If an ID is absent or requires the Uouo Work Agent Task confirmation flow, the tool returns a recoverable capability_unavailable result with this Session’s directly executable IDs.',
+    description: 'Run one directly executable Uouo Work Skill capability (read or write) for the current Harness task. '
+      + 'Use this tool for all Uouo Work business data (schedules, sales, products, partners, etc.); `cordis_inspect` is only for runtime API discovery and has no "uouowork" provider. '
+      + 'Load the relevant Skill first and use an exact capability ID listed for this Session; never guess IDs or reuse an ID from another tenant or user. '
+      + 'For a write capability, confirm the exact target and payload with the user before calling. '
+      + 'If an ID is absent or requires the Uouo Work Agent Task confirmation flow, the tool returns a recoverable capability_unavailable result with this Session’s directly executable IDs.',
     parameters: {
       capability_id: { type: 'string', required: true, description: 'Exact capability ID listed by the current Session tenant skill or catalog. Do not infer aliases.' },
       input: { type: 'object', required: true, additionalProperties: true, description: 'Capability-specific JSON input validated by Uouo Work.' },

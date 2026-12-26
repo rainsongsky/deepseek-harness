@@ -86,7 +86,7 @@ async function fixture() {
 }
 
 describe('change summary route', () => {
-  it('serves the Host-held summary with the directory its paths are relative to, and 404 once it is gone', async () => {
+  it('serves the Host-held summary with the directory its paths are relative to, and 204 once it is gone', async () => {
     const { read, data, summary, cwd } = await fixture()
     expect(changesSummaryUrl(brandString<SessionId>('owner'), 9)).toBe('api/changes.summary?sessionId=owner&seq=9')
     const response = await read()
@@ -94,8 +94,8 @@ describe('change summary route', () => {
     expect(response.headers.get('cache-control')).toBe('no-store')
     // The snapshot ids stay on the Host.
     expect(await response.json()).toEqual({ turn: 1, cwd, total: 3, added: 3, deleted: 0, files: data.files })
-    expect((await read('?sessionId=owner&seq=8')).status).toBe(404)
-    expect((await read('?sessionId=other&seq=9')).status).toBe(404)
+    expect((await read('?sessionId=owner&seq=8')).status).toBe(204)
+    expect((await read('?sessionId=other&seq=9')).status).toBe(204)
     for (const bad of ['', '?seq=9', '?sessionId=owner', '?sessionId=owner&seq=x', '?sessionId=owner&seq=1.5']) {
       expect((await read(bad)).status).toBe(400)
     }
@@ -104,7 +104,7 @@ describe('change summary route', () => {
 })
 
 describe('change comparison route', () => {
-  it('serves the Host-computed comparison, 404 once it is gone, and 500 when the read fails', async () => {
+  it('serves the Host-computed comparison, 204 once it is gone, and 500 when the read fails', async () => {
     const { compare, comparison, diff } = await fixture()
     expect(changesDiffUrl(brandString<SessionId>('owner'), 9, 0)).toBe('api/changes.diff?sessionId=owner&seq=9&index=0')
     const response = await compare()
@@ -112,9 +112,9 @@ describe('change comparison route', () => {
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(await response.json()).toEqual(comparison)
     expect(diff).toHaveBeenLastCalledWith('owner', 9, 0, expect.any(AbortSignal))
-    expect((await compare('?sessionId=owner&seq=9&index=1')).status).toBe(404)
-    expect((await compare('?sessionId=owner&seq=8&index=0')).status).toBe(404)
-    expect((await compare('?sessionId=other&seq=9&index=0')).status).toBe(404)
+    expect((await compare('?sessionId=owner&seq=9&index=1')).status).toBe(204)
+    expect((await compare('?sessionId=owner&seq=8&index=0')).status).toBe(204)
+    expect((await compare('?sessionId=other&seq=9&index=0')).status).toBe(204)
     for (const bad of ['', '?seq=9&index=0', '?sessionId=owner&seq=9', '?sessionId=owner&seq=9&index=-1', '?sessionId=owner&seq=x&index=0']) {
       expect((await compare(bad)).status).toBe(400)
     }

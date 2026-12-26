@@ -1,6 +1,6 @@
 /** Reading and releasing the credential of each kind, and choosing the first kind that has one. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { accountScopedCredentialRef, credentialRef } from '@deepseek-ai/dsh-credentials'
 import { DeepSeekAuthError } from '@deepseek-ai/dsh-deepseek-auth'
 import { accountStub } from '../../deepseek-account/tests/account-stub.ts'
 import { candidate, disposeMounted, mount, request } from './harness.ts'
@@ -66,6 +66,41 @@ describe('the API key', () => {
     const ctx = await mount({ stored: { DEEPSEEK_API_KEY: 'sk-stored' } })
     const reason = new Error('cancelled')
     await expect(ctx.deepseekAuth.authorize(key, AbortSignal.abort(reason))).rejects.toBe(reason)
+  })
+})
+
+describe('the account-scoped API key', () => {
+  const scopeKey = '["https://dev.uouo.work:5174","tenant-1","user-1"]'
+  const scoped = accountScopedCredentialRef('DEEPSEEK_API_KEY', scopeKey)
+
+  it('is preferred over the bare DEEPSEEK_API_KEY when an account scope is active', async () => {
+    const ctx = await mount({ scopeKey, stored: { [scoped]: 'sk-account', DEEPSEEK_API_KEY: 'sk-global' } })
+    expect(await candidate(ctx.deepseekAuth.candidates(key)[0]).configured()).toBe(true)
+    expect(await ctx.deepseekAuth.authorize(key)).toEqual({
+      kind: 'api-key', endpoint: SEARCH, reference: scoped, headers: { authorization: 'Bearer sk-account' },
+    })
+  })
+
+  it('falls back to the bare DEEPSEEK_API_KEY when no scoped key is stored', async () => {
+    const ctx = await mount({ scopeKey, stored: { DEEPSEEK_API_KEY: 'sk-global' } })
+    expect(await candidate(ctx.deepseekAuth.candidates(key)[0]).configured()).toBe(true)
+    expect(await ctx.deepseekAuth.authorize(key)).toEqual({
+      kind: 'api-key', endpoint: SEARCH, reference: 'DEEPSEEK_API_KEY', headers: { authorization: 'Bearer sk-global' },
+    })
+  })
+
+  it('reports an unusable scoped key instead of silently falling back', async () => {
+    const ctx = await mount({ scopeKey, stored: { [scoped]: '   ', DEEPSEEK_API_KEY: 'sk-global' } })
+    const failure = await ctx.deepseekAuth.authorize(key).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(DeepSeekAuthError)
+    expect(failure).toMatchObject({ code: 'INVALID_CREDENTIAL' })
+    expect(String((failure as Error).message)).toContain(scoped)
+  })
+
+  it('is absent when neither scoped nor bare key is configured', async () => {
+    const ctx = await mount({ scopeKey, stored: {} })
+    expect(await candidate(ctx.deepseekAuth.candidates(key)[0]).configured()).toBe(false)
+    expect(await ctx.deepseekAuth.authorize(key)).toBeUndefined()
   })
 })
 

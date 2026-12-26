@@ -8,7 +8,8 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import type { Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { AnonymousEntries, NamedEntries, ScopedLayers, scopeTarget } from '@deepseek-ai/dsh-scope'
-import type { ScopeKey, ScopeLayer, Scoped } from '@deepseek-ai/dsh-scope'
+import { contributionGateOf, contributionOriginOf, contributionVisible } from '@deepseek-ai/dsh-scope'
+import type { ContributionOrigin, ScopeKey, ScopeLayer, Scoped } from '@deepseek-ai/dsh-scope'
 import { createMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextSnapshotSection, SystemMessage, ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { Session, SurfaceIntent } from '@deepseek-ai/dsh-session'
@@ -508,6 +509,8 @@ export class SystemPrompt extends Service {
   private readonly retirementOrder = { next: 0 }
   /** Visible owners captured per Session, including disposed definitions awaiting admission. */
   private readonly sessionSources = new WeakMap<Session, Map<string, SectionRegistration[]>>()
+  /** Owning Loader row of each registered section, context, tool provider, and variable. */
+  private readonly origins = new WeakMap<object, ContributionOrigin>()
   /** Initialized before dependent plugins activate. */
   private admission!: ProjectionHandle<SectionAdmissions>
 
@@ -554,6 +557,8 @@ export class SystemPrompt extends Service {
       throw new TypeError(`retirement for prompt section "${section.name}" requires nonempty literal text`)
     }
     const registration: SectionRegistration = { definition: section }
+    const origin = contributionOriginOf(this.ctx)
+    if (origin !== undefined) this.origins.set(registration, origin)
     const retirementOrder = this.retirementOrder
     return this.layers.effect(this.ctx, (layer) => {
       const registrations = layer.sections.get(section.name) ?? []
@@ -595,6 +600,8 @@ export class SystemPrompt extends Service {
     if (!Number.isFinite(context.order)) {
       throw new TypeError(`prompt context "${context.name}" order must be a finite number`)
     }
+    const origin = contributionOriginOf(this.ctx)
+    if (origin !== undefined) this.origins.set(context, origin)
     return this.layers.effect(
       this.ctx,
       layer => layer.contexts.insert(context.name, context),
@@ -624,6 +631,8 @@ export class SystemPrompt extends Service {
    * @returns the exact Cordis effect disposer.
    */
   tools(provider: (context: AssembleContext) => ToolProviderResult): () => void {
+    const origin = contributionOriginOf(this.ctx)
+    if (origin !== undefined) this.origins.set(provider, origin)
     return this.layers.effect(
       this.ctx,
       layer => layer.toolProviders.append(provider),
@@ -643,6 +652,8 @@ export class SystemPrompt extends Service {
     if (!VARIABLE_NAME.test(name)) {
       throw new Error(`invalid prompt variable name "${name}" (must match ${String(VARIABLE_NAME)})`)
     }
+    const origin = contributionOriginOf(this.ctx)
+    if (origin !== undefined) this.origins.set(provider, origin)
     return this.layers.effect(
       this.ctx,
       layer => layer.variables.insert(name, provider),
@@ -661,7 +672,15 @@ export class SystemPrompt extends Service {
    * @returns the accepted assembly with current runtime-context provider text.
    */
   refreshContext(assembly: PromptAssembly, context: AssembleContext = {}): PromptAssembly {
+    const gate = contributionGateOf(this.ctx)
     const providers = this.layers.merge(context.scope, layer => layer.contexts)
+    const blocked = new Set<string>()
+    for (const [name, entry] of providers) {
+      if (!contributionVisible(gate, context.scope, this.origins.get(entry))) {
+        providers.delete(name)
+        blocked.add(name)
+      }
+    }
     const suppressed = !this.layers.global.runtimeContextSuppressors.isEmpty()
       || this.layers.chainLayers(context.scope).some(layer => !layer.runtimeContextSuppressors.isEmpty())
     const required = new Map([...providers].filter(([, entry]) => entry.required === true))
@@ -669,6 +688,8 @@ export class SystemPrompt extends Service {
     for (const accepted of assembly.contexts) {
       const provider = providers.get(accepted.name)
       required.delete(accepted.name)
+      // A context whose only providers this scope disables withdraws instead of keeping its stale text.
+      if (blocked.has(accepted.name) && provider === undefined) continue
       if (suppressed && provider?.required !== true) continue
       contexts.push(provider === undefined ? accepted : resolveContext(provider, context))
     }
@@ -704,15 +725,23 @@ export class SystemPrompt extends Service {
     if (context.session !== undefined) this.sessionSources.set(context.session, retained)
 
     // Outer scopes are visited first; later registrations replace the effective definition.
+    const gate = contributionGateOf(this.ctx)
     const scopeLayers = this.layers.chainLayers(scope)
     const visibleLayers = [this.layers.global, ...scopeLayers]
     const sectionByName = new Map<string, PromptSection & { retire?: true }>()
     const visibleRegistrations = new Map<string, SectionRegistration[]>()
+    const blockedSections = new Map<string, PromptSection>()
     for (const layer of visibleLayers) {
       for (const [name, registrations] of layer.sections) {
+        const visible = registrations.filter(registration => contributionVisible(gate, scope, this.origins.get(registration)))
+        if (visible.length === 0) {
+          const blocked = registrations[registrations.length - 1]
+          if (blocked !== undefined) blockedSections.set(name, blocked.definition)
+          continue
+        }
         const inherited = visibleRegistrations.get(name) ?? []
-        visibleRegistrations.set(name, inherited.concat(registrations))
-        for (const registration of registrations) sectionByName.set(name, registration.definition)
+        visibleRegistrations.set(name, inherited.concat(visible))
+        for (const registration of visible) sectionByName.set(name, registration.definition)
       }
     }
     for (const [name, registrations] of visibleRegistrations) {
@@ -748,18 +777,34 @@ export class SystemPrompt extends Service {
         retire: true,
       })
     }
+    // A section the viewing scope disables after it was admitted withdraws like a disposed registration.
+    for (const [name, definition] of blockedSections) {
+      if (visibleRegistrations.has(name) || !admittedNames.has(name)) continue
+      sectionByName.set(name, {
+        name,
+        order: definition.order,
+        text: definition.retirement ?? `The earlier instructions from ${name} no longer apply.`,
+        interpolate: false,
+        retire: true,
+      })
+    }
 
     const runtimeContextSuppressed = visibleLayers.some(layer => !layer.runtimeContextSuppressors.isEmpty())
     const variables: Record<string, string | undefined> = {}
     for (const layer of visibleLayers) {
       for (const [name, provider] of layer.variables.entries()) {
+        if (!contributionVisible(gate, scope, this.origins.get(provider))) continue
         variables[name] = provider(context)
       }
     }
     const contextByName = this.layers.merge(scope, layer => layer.contexts)
+    for (const [name, entry] of contextByName) {
+      if (!contributionVisible(gate, scope, this.origins.get(entry))) contextByName.delete(name)
+    }
 
     // Keep all declared names for order validation, including tools restricted from this step.
-    const providers = visibleLayers.flatMap(layer => [...layer.toolProviders.values()])
+    const providers = visibleLayers.flatMap(layer =>
+      [...layer.toolProviders.values()].filter(provider => contributionVisible(gate, scope, this.origins.get(provider))))
     const collected: ToolSchema[] = []
     const knownNames = new Set<string>()
     for (const provider of providers) {

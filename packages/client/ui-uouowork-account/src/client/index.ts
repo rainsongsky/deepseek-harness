@@ -84,6 +84,12 @@ function currentHostOrigin(): string | null {
 const NS = 'uouowork.account'
 const TENANT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 
+function isWebAgentClientSession(): boolean {
+  if (typeof window === 'undefined') return false
+  const query = new URLSearchParams(window.location.search)
+  return query.get('dsh_client') === '1' && query.get('dsh_surface') === 'web'
+}
+
 function webAgentLaunchTenant(): string | null {
   if (typeof window === 'undefined') return null
   const query = new URLSearchParams(window.location.search)
@@ -572,6 +578,7 @@ export function apply(ctx: Context): void {
   const loginGateInjected: UouoWebLoginGateInjected = {
     hooks: { account: accountState },
     isDesktop: bridge !== undefined,
+    autoRecover: isWebAgentClientSession(),
     requestLogin,
     cancelLogin,
   }

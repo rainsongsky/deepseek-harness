@@ -678,3 +678,35 @@ describe('command attachments', () => {
     })
   })
 })
+
+describe('CommandRuntime plugin contribution policy', () => {
+  it('hides commands contributed by a plugin row the session scope disables', async () => {
+    const ctx = await mount()
+    const loaderEntries: unknown[] = []
+    ctx.provide('loader', { entries: () => loaderEntries })
+    const { agent: u1 } = await mintAgentScope(ctx, 'u1')
+    const { agent: u2 } = await mintAgentScope(ctx, 'u2')
+    ctx.provide('pluginManager', {
+      contributionAllowed(scope: unknown, origin: { id?: string; root?: boolean }): boolean {
+        if (origin.root === false) return true
+        return (scope as { id?: string }).id !== u2.id || origin.id !== 'cmd-bundle'
+      },
+    })
+    ctx.commands.register(command('plain', 'plain command'))
+    await ctx.plugin(Object.assign((inner: Context) => {
+      const entry = { options: { id: 'cmd-bundle', name: './cmd-bundle.js' } }
+      ;(inner.fiber as unknown as { entry?: unknown }).entry = entry
+      loaderEntries.push(entry)
+      inner.commands.register(command('plugin-cmd', 'plugin command'))
+    }, { inject: ['commands'] }))
+
+    const signal = new AbortController().signal
+    expect(ctx.commands.list(u1).map(item => item.name).sort()).toEqual(['plain', 'plugin-cmd'])
+    expect(ctx.commands.list(u2).map(item => item.name)).toEqual(['plain'])
+    expect(ctx.commands.find(u2, 'plugin-cmd')).toBeUndefined()
+    expect(await ctx.commands.execute(u2, '/plugin-cmd', [], signal)).toBeUndefined()
+    expect((await ctx.commands.execute(u1, '/plugin-cmd', [], signal))?.result).toEqual({ kind: 'success', text: 'plugin command' })
+    // The unscoped host-union view keeps every registered command.
+    expect(ctx.commands.list({ id: 'unscoped' as SessionId } as Agent).map(item => item.name)).toContain('plain')
+  })
+})

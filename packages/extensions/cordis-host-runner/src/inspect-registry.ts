@@ -168,7 +168,10 @@ export class CordisInspectRegistryService extends Service {
     if (platform === 'host') {
       const registration = this.providers.get(providerId)
       if (registration === undefined) {
-        throw new InspectError(`Host Cordis inspect provider "${providerId}" is not registered`, 'INSPECT_PROVIDER_NOT_FOUND')
+        throw new InspectError(
+          `Host Cordis inspect provider "${providerId}" is not registered${uouoworkRedirectHint(providerId)}`,
+          'INSPECT_PROVIDER_NOT_FOUND',
+        )
       }
       const method = findMethod(registration.manifest, methodName)
       validateInput('Host', providerId, method, input)
@@ -231,7 +234,10 @@ export class CordisInspectRegistryService extends Service {
   ): Promise<JsonValue> {
     const provider = this.clientManifest?.find(candidate => candidate.id === providerId)
     if (provider === undefined) {
-      throw new InspectError(`Client Cordis inspect provider "${providerId}" is not registered`, 'INSPECT_PROVIDER_NOT_FOUND')
+      throw new InspectError(
+        `Client Cordis inspect provider "${providerId}" is not registered${uouoworkRedirectHint(providerId)}`,
+        'INSPECT_PROVIDER_NOT_FOUND',
+      )
     }
     const method = findMethod(provider, methodName)
     validateInput('Client', providerId, method, input)
@@ -303,6 +309,13 @@ export class CordisInspectRegistryService extends Service {
       this.pending.delete(requestId)
     }
   }
+}
+
+/** Clarify the common mistake of treating the Uouo Work capability provider as a Cordis inspect provider. */
+function uouoworkRedirectHint(providerId: string): string {
+  return providerId === 'uouowork'
+    ? '. Use the uouowork_capability tool with an exact capability ID (for example "uouowork.schedule.search") instead.'
+    : ''
 }
 
 /** Whether a rejection is the caller's cancellation rather than a failure of its own. */

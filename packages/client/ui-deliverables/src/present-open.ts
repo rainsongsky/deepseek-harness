@@ -6,9 +6,39 @@ import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-session-query'
+import type { PeerScope } from '@deepseek-ai/dsh-client-connection'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import { CHANGES_DIFF_PATH, CHANGES_OPEN_PATH, CHANGED_FILES_PATH, type ChangesSummary } from './changes.ts'
 import { isPresentedData, isPresentedFile, PRESENT_OPEN_PATH, PRESENT_HOST_PATH, type PresentedHost } from './presented.ts'
+
+/** Structural view of the Host access service this route needs. */
+interface SessionEventAccess {
+  /** Decide whether `peer` may read one Session's events. */
+  decide(request: {
+    readonly principal: PeerScope['principal']
+    readonly action: 'session/events'
+    readonly resources: readonly { readonly kind: 'session'; readonly id: SessionId }[]
+  }): { readonly kind: 'allow' } | { readonly kind: 'deny'; readonly reason: string }
+}
+
+/** Admit a signed-in Uouo Work account to read-only metadata; native Host opening stays owner-only. */
+function isUouoUser(peer: PeerScope): boolean {
+  const kind: unknown = Reflect.get(peer.principal, 'kind')
+  return kind === 'uouowork-user'
+}
+
+/** Admit a non-owner Peer to a Session-scoped read when RemoteAccess allows its events. */
+function authorizeSessionRead(ctx: Context, request: Request, peer: PeerScope): boolean {
+  const remoteAccess = ctx.get('remoteAccess') as SessionEventAccess | undefined
+  if (remoteAccess === undefined) return false
+  const id = new URL(request.url).searchParams.get('sessionId')
+  if (id === null || id.length === 0) return false
+  return remoteAccess.decide({
+    principal: peer.principal,
+    action: 'session/events',
+    resources: [{ kind: 'session', id: id as SessionId }],
+  }).kind === 'allow'
+}
 
 /**
  * Register the deliverables routes inside Connection's authentication fence:
@@ -19,11 +49,17 @@ import { isPresentedData, isPresentedFile, PRESENT_OPEN_PATH, PRESENT_HOST_PATH,
 export function registerPresentOpen(ctx: Context): void {
   ctx.connection.fetch.register({
     path: PRESENT_HOST_PATH, methods: ['GET'], requestBody: 'buffered',
-    fetch: () => Promise.resolve(Response.json(ctx.desktopFiles.hostDesktop() satisfies PresentedHost,
-      { headers: { 'cache-control': 'no-store' } })),
+    authorize: (_request, peer) => isUouoUser(peer),
+    fetch: (_request, peer) => Promise.resolve(Response.json(
+      peer !== undefined && isUouoUser(peer)
+        ? { name: '', available: false, fileManager: null } satisfies PresentedHost
+        : ctx.desktopFiles.hostDesktop() satisfies PresentedHost,
+      { headers: { 'cache-control': 'no-store' } },
+    )),
   })
   ctx.connection.fetch.register({
     path: CHANGED_FILES_PATH, methods: ['GET'], requestBody: 'buffered',
+    authorize: (request, peer) => authorizeSessionRead(ctx, request, peer),
     fetch: request => Promise.resolve(handleChangesSummary(ctx, request)),
   })
   const lifetime = new AbortController()
@@ -32,8 +68,13 @@ export function registerPresentOpen(ctx: Context): void {
     lifetime.abort()
     await Promise.allSettled(pending)
   })
+  ctx.connection.fetch.register({
+    path: CHANGES_DIFF_PATH, methods: ['GET'], requestBody: 'buffered',
+    authorize: (request, peer) => authorizeSessionRead(ctx, request, peer),
+    fetch: request => handleChangesDiff(ctx, request),
+  })
   const routes = [
-    [PRESENT_OPEN_PATH, ['GET', 'POST'], handlePresentOpen], [CHANGES_OPEN_PATH, ['GET', 'POST'], handleChangesOpen], [CHANGES_DIFF_PATH, ['GET'], handleChangesDiff],
+    [PRESENT_OPEN_PATH, ['GET', 'POST'], handlePresentOpen], [CHANGES_OPEN_PATH, ['GET', 'POST'], handleChangesOpen],
   ] as const
   for (const [path, methods, handler] of routes) {
     ctx.connection.fetch.register({
@@ -125,14 +166,14 @@ async function handlePresentOpen(ctx: Context, request: Request): Promise<Respon
   }
 }
 
-/** The summary one `workspace/changes` event announced, without its snapshot ids; 404 once the Host no longer serves it. */
+/** The summary one `workspace/changes` event announced, without its snapshot ids; 204 once the Host no longer serves it. */
 function handleChangesSummary(ctx: Context, request: Request): Response {
   const query = new URL(request.url).searchParams
   const id = query.get('sessionId')
   const seq = coordinate(query.get('seq'))
   if (!id || seq === undefined) return new Response('Invalid change summary coordinates.', { status: 400 })
   const summary = ctx.workspaceChanges.summary(id as SessionId, seq)
-  if (summary === undefined) return new Response('Change summary unavailable.', { status: 404 })
+  if (summary === undefined) return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } })
   const { turn, cwd, files, total, added, deleted } = summary
   return Response.json({ turn, cwd, files, total, added, deleted } satisfies ChangesSummary, { headers: { 'cache-control': 'no-store' } })
 }
@@ -147,14 +188,14 @@ function changedFileCoordinates(request: Request): { id: SessionId; seq: number;
   return { id: id as SessionId, seq, index }
 }
 
-/** One listed file's comparison; 404 once the Host no longer serves the summary or the index names no file. */
+/** One listed file's comparison; 204 once the Host no longer serves the summary or the index names no file. */
 async function handleChangesDiff(ctx: Context, request: Request): Promise<Response> {
   const coordinates = changedFileCoordinates(request)
   if (coordinates instanceof Response) return coordinates
   const { id, seq, index } = coordinates
   try {
     const diff = await ctx.workspaceChanges.diff(id, seq, index, request.signal)
-    if (diff === undefined) return new Response('Change comparison unavailable.', { status: 404 })
+    if (diff === undefined) return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } })
     return Response.json(diff, { headers: { 'cache-control': 'no-store' } })
   } catch (error: unknown) {
     request.signal.throwIfAborted()

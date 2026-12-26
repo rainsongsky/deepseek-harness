@@ -643,9 +643,10 @@ async function main(): Promise<void> {
   }
   let showWelcome: () => Promise<void> = async () => {}
   let handleUouoModeAction: (action: UouoModeAction) => Promise<void> = async () => {}
+  let retryUouoOffice: () => void = () => {}
   const uouoWindows = new DesktopUouoWorkWindows((action) => {
     void handleUouoModeAction(action).catch((error: unknown) => { console.error('desktop Uouo mode action failed', error) })
-  }, owner => isMandatory() || updateOverlays.input(owner).blocked)
+  }, owner => isMandatory() || updateOverlays.input(owner).blocked, () => retryUouoOffice())
   const backend = new DesktopBackendController((onFailure) => {
     const hostTlsCert = process.env.DSH_DESKTOP_HOST_TLS_CERT || undefined
     const hostTlsKey = process.env.DSH_DESKTOP_HOST_TLS_KEY || undefined
@@ -2172,6 +2173,11 @@ async function main(): Promise<void> {
       return
     }
     await uouoWindows.openOffice(owner, await welcomeBackend.account.getServiceOrigin(), account.activeTenantId, handoff, page, action)
+  }
+  retryUouoOffice = () => {
+    void openOfficeMode().catch((error: unknown) => {
+      console.error('desktop Uouo Office retry failed', error instanceof Error ? error.name : 'non-error rejection')
+    })
   }
   toggleUouoOffice = async () => {
     if (uouoWindows.isOfficeOpen()) uouoWindows.closeOffice(true)

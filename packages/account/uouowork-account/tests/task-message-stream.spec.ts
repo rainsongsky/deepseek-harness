@@ -34,6 +34,25 @@ describe('Uouo Work Task message stream', () => {
       .toThrow('Uouo Work returned an invalid capability result.')
   })
 
+  it('parses schedule date-range queryContext with occurrence fields', () => {
+    const result = {
+      total: 1, limit: 20, offset: 0,
+      queryContext: { asOf: '2026-12-26T11:58:06.048Z', timezone: 'Asia/Shanghai', startDate: '2026-12-28', endDate: '2027-01-03' },
+      records: [{ scheduleId: 'f931d020-f1d0-42bd-baed-b2e0a1cae5e2', title: '周一早会', scheduleType: 'meeting',
+        startsAt: '2026-12-28T01:30:00.000Z', endsAt: '2026-12-28T02:30:00.000Z', timezone: 'Asia/Shanghai',
+        partnerId: null, partnerName: null, status: 'scheduled', participantCount: 3, updatedAt: '2026-12-25T07:58:52.164Z',
+        occurrenceDate: '2026-12-28', localStartsAt: '2026-12-28T09:30:00', localEndsAt: '2026-12-28T10:30:00' }],
+    }
+    expect(parseCapabilityResult('uouowork.schedule.search', result)).toMatchObject({
+      capabilityId: 'uouowork.schedule.search', kind: 'schedule-search', total: 1,
+      queryContext: { asOf: '2026-12-26T11:58:06.048Z', timezone: 'Asia/Shanghai', startDate: '2026-12-28', endDate: '2027-01-03' },
+      records: [{ title: '周一早会', occurrenceDate: '2026-12-28', localStartsAt: '2026-12-28T09:30:00' }],
+    })
+    expect(() => parseCapabilityResult('uouowork.schedule.search', {
+      ...result, queryContext: { ...result.queryContext, startDate: '2026/12/28' },
+    })).toThrow('Uouo Work returned an invalid capability result.')
+  })
+
   it('parses only bounded calendar busy intervals', () => {
     const result = { conflicts: [{ startsAt: '2026-12-18T09:00:00.000Z', endsAt: '2026-12-18T09:30:00.000Z', allDay: false }] }
     expect(parseCapabilityResult('calendar.conflicts.read', result)).toMatchObject({

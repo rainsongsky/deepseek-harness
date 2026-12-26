@@ -26,15 +26,20 @@ function accountState(overrides: Partial<UouoAccountUiState> = {}): UouoAccountU
   }
 }
 
-async function mount(account: UouoAccountUiState) {
+interface MountOptions {
+  autoRecover?: boolean
+  requestLogin?: (openBrowser: (url: string) => void) => Promise<void>
+}
+
+async function mount(account: UouoAccountUiState, options: MountOptions = {}) {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
   const actEnvironment = Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT')
   Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, value: true })
-  await act(async () => { root.render(gate(account)) })
+  await act(async () => { root.render(gate(account, options)) })
   const rerender = async (next: UouoAccountUiState): Promise<void> => {
-    await act(async () => { root.render(gate(next)) })
+    await act(async () => { root.render(gate(next, options)) })
   }
   const unmount = async (): Promise<void> => {
     await act(async () => { root.unmount() })
@@ -45,12 +50,13 @@ async function mount(account: UouoAccountUiState) {
   return { container, rerender, unmount }
 }
 
-function gate(account: UouoAccountUiState) {
+function gate(account: UouoAccountUiState, options: MountOptions = {}) {
   return <UouoWebLoginGate
     {...({} as UouoWebLoginGateProps)}
     useAccount={select => select(account)}
     isDesktop={false}
-    requestLogin={async () => {}}
+    autoRecover={options.autoRecover ?? false}
+    requestLogin={options.requestLogin ?? (async () => {})}
     cancelLogin={async () => {}}
     t={key => zh[key as keyof typeof zh] ?? key}
   />
@@ -82,5 +88,54 @@ it('shows a neutral blocking status while loading, then asks only confirmed sign
     expect(view.container.querySelector('[role="dialog"]')).toBeNull()
   } finally {
     await view.unmount()
+  }
+})
+
+it('silently re-authorizes Web Agent sessions instead of flashing a sign-in dialog', async () => {
+  window.sessionStorage.clear()
+  const requestLogin = vi.fn(async () => {})
+  const view = await mount(accountState({
+    snapshot: { status: 'signed-out', user: null, tenants: [], activeTenantId: null, attempt: null },
+    loading: false,
+  }), { autoRecover: true, requestLogin })
+  try {
+    expect(requestLogin).toHaveBeenCalledTimes(1)
+    expect(view.container.querySelector('[role="dialog"][aria-label="登录 uouo.work"]')).toBeNull()
+    expect(view.container.querySelector('[role="status"]')).not.toBeNull()
+  } finally {
+    await view.unmount()
+    window.sessionStorage.clear()
+  }
+})
+
+it('falls back to the sign-in dialog once silent re-authorization fails', async () => {
+  window.sessionStorage.clear()
+  const requestLogin = vi.fn(async () => { throw new Error('authorization refused') })
+  const view = await mount(accountState({
+    snapshot: { status: 'signed-out', user: null, tenants: [], activeTenantId: null, attempt: null },
+    loading: false,
+  }), { autoRecover: true, requestLogin })
+  try {
+    expect(requestLogin).toHaveBeenCalledTimes(1)
+    expect(view.container.querySelector('[role="dialog"][aria-label="登录 uouo.work"]')).not.toBeNull()
+  } finally {
+    await view.unmount()
+    window.sessionStorage.clear()
+  }
+})
+
+it('does not auto-recover while Web sign-out is pending', async () => {
+  window.sessionStorage.clear()
+  const requestLogin = vi.fn(async () => {})
+  const view = await mount(accountState({
+    snapshot: { status: 'signed-out', user: null, tenants: [], activeTenantId: null, attempt: null },
+    loading: false, logoutPending: true,
+  }), { autoRecover: true, requestLogin })
+  try {
+    expect(requestLogin).not.toHaveBeenCalled()
+    expect(view.container.querySelector('[role="dialog"]')).toBeNull()
+  } finally {
+    await view.unmount()
+    window.sessionStorage.clear()
   }
 })

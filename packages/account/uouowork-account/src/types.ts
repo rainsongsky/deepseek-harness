@@ -546,7 +546,12 @@ export type UouoCapabilityResult =
     readonly total: number
     readonly limit: number
     readonly offset: number
-    readonly queryContext: { readonly asOf: string; readonly timezone: string | null }
+    readonly queryContext: {
+      readonly asOf: string
+      readonly timezone: string | null
+      readonly startDate?: string
+      readonly endDate?: string
+    }
     readonly records: readonly UouoScheduleSearchRecord[]
   }
   | {
